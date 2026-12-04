@@ -433,6 +433,25 @@ def remove_repository(user_id: str, repo_id: str) -> dict:
     return {"ok": True}
 
 
+def delete_repository_permanently(user_id: str, repo_id: str) -> dict:
+    """Forget a folder for good. Chats stay as plain chats; files on disk are not touched."""
+    row = get_owned(user_id, repo_id, include_removed=True)
+    if not row:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    with get_db_ctx() as conn:
+        conn.execute(
+            "UPDATE chat_sessions SET repository_id = NULL WHERE repository_id = ?",
+            (repo_id,),
+        )
+        conn.execute(
+            "DELETE FROM repositories WHERE id = ? AND user_id = ?",
+            (repo_id, user_id),
+        )
+        conn.commit()
+    _dlog("repository_deleted", user_id=user_id, repo_id=repo_id)
+    return {"ok": True, "deleted": True}
+
+
 def list_directories(path: str) -> dict:
     """In-app folder browser. Local installs only; the router is 404 when hosted."""
     raw = (path or "").strip()

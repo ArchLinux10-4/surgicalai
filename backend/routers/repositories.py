@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from services.folder_picker import NO_NATIVE_PICKER_MESSAGE, native_picker_available, open_directory_dialog
 from services.repositories import (
+    delete_repository_permanently,
     list_directories,
     list_repositories,
     open_repository,
@@ -151,8 +152,10 @@ def patch_repo(repo_id: str, body: PatchBody, request: Request):
 
 
 @router.delete("/{repo_id}")
-def delete_repo(repo_id: str, request: Request):
+def delete_repo(repo_id: str, request: Request, permanent: bool = False):
     _guard_local_only()
+    if permanent:
+        return delete_repository_permanently(_user_id(request), repo_id)
     return remove_repository(_user_id(request), repo_id)
 
 

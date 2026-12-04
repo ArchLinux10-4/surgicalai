@@ -614,7 +614,7 @@ export const api = {
     browseNative: (path?: string) => request<{ path: string }>('/repositories/browse', { method: 'POST', body: JSON.stringify({ path: path || '' }) }),
     open: (path: string, name?: string) => request<import('../types').Repository>('/repositories/open', { method: 'POST', body: JSON.stringify({ path, name }) }),
     update: (id: string, body: Record<string, unknown>) => request<import('../types').Repository>(`/repositories/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-    remove: (id: string) => request(`/repositories/${id}`, { method: 'DELETE' }),
+    remove: (id: string, permanent = false) => request(`/repositories/${id}${permanent ? '?permanent=true' : ''}`, { method: 'DELETE' }),
     status: (id: string) => request<{ id: string; missing: boolean; status: string; branch: string; dirty: boolean }>(`/repositories/${id}/status`),
     gitReadiness: (id: string) => request<{
       ok: boolean
