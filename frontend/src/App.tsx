@@ -4,6 +4,9 @@ import './buildux/ingest'
 const BuildPreview = import.meta.env.DEV
   ? React.lazy(() => import('./buildux/dev/BuildPreview.tsx'))
   : null
+const PlanPreview = import.meta.env.DEV
+  ? React.lazy(() => import('./lib/dev/PlanPreview.tsx'))
+  : null
 import { Layout } from './components/Layout'
 import { MobileLayout } from './components/mobile/MobileLayout'
 import { SettingsModal } from './components/SettingsModal'
@@ -53,6 +56,14 @@ export default function App() {
     return (
       <React.Suspense fallback={null}>
         <BuildPreview />
+      </React.Suspense>
+    )
+  }
+
+  if (PlanPreview && new URLSearchParams(window.location.search).get('plan') === '1') {
+    return (
+      <React.Suspense fallback={null}>
+        <PlanPreview />
       </React.Suspense>
     )
   }

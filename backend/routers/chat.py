@@ -16,6 +16,7 @@ from services.session_auth import (
     require_credit_pause_access,
     get_request_user_id,
 )
+from services.best_practices import PLAN_BEST_PRACTICES
 
 
 def _resolve_chat_key(user_id: str, key_type: str) -> str:
@@ -127,7 +128,8 @@ _PLAN_DIRECTIVE = (
     "for the user's request. Reference specific files, functions, and line "
     "numbers from the provided code. Use this structure:\n"
     "## Overview\nBrief summary of the approach.\n\n"
-    "## Best practices\nConventions, error handling, tests, and what not to touch.\n\n"
+    + PLAN_BEST_PRACTICES
+    + "\n\n"
     "## Steps\n"
     "1. **File: path** — what to change and why.\n"
     "   Include a fenced code example of the code that should be written for "
@@ -152,8 +154,8 @@ _PLAN_DIRECTIVE = (
 )
 
 _PLAN_JSON_TRAILER = (
-    "\n\n[PLAN MODE — required] Include ## Best practices and a fenced code "
-    "example under each step. Unless you are asking clarifying questions as "
+    "\n\n[PLAN MODE — required] Follow the Best practices section rules above. "
+    "Include a fenced code example under each step. Unless you are asking clarifying questions as "
     "allowed in the PLAN QUESTIONS section, end with a ```implementation_plan "
     "JSON fence listing every step as {\"filename\",\"symbol\",\"description\"}. "
     "Do NOT produce <surgical_edit> tags."

@@ -770,7 +770,8 @@ def plan_build_user_request(session_id: str, steps: list[dict]) -> str:
         + "Saved implementation checklist (execute every step; this list is authoritative):\n"
         + checklist
         + "\n\nImplement the attached implementation_plan steps exactly. "
-        + "Do not invent a different plan and do not emit an implementation_plan fence."
+        + "Do not invent a different plan and do not emit an implementation_plan fence. "
+        + "Follow the plan's Best practices section."
     )
 
 
