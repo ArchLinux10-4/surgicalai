@@ -1,4 +1,9 @@
 import React, { useEffect } from 'react'
+import './buildux/ingest'
+
+const BuildPreview = import.meta.env.DEV
+  ? React.lazy(() => import('./buildux/dev/BuildPreview.tsx'))
+  : null
 import { Layout } from './components/Layout'
 import { MobileLayout } from './components/mobile/MobileLayout'
 import { SettingsModal } from './components/SettingsModal'
@@ -43,6 +48,14 @@ export default function App() {
       .then((s) => { setSettings(s); setSettingsLoaded(true) })
       .catch(() => setSettingsLoaded(true))
   }, [isAuthenticated])
+
+  if (BuildPreview && new URLSearchParams(window.location.search).get('buildux') === '1') {
+    return (
+      <React.Suspense fallback={null}>
+        <BuildPreview />
+      </React.Suspense>
+    )
+  }
 
   // ── Routing for unauthenticated users ──────────────────────────────────────
   // /login  → LoginPage (terminal design)

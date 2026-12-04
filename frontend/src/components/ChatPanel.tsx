@@ -27,6 +27,7 @@ import { BrowserTab } from '../browser/BrowserTab'
 import { BrowserApplyReload } from '../browser/BrowserApplyReload'
 import { planStatusBadge, planTabKey, shouldQueueAfterStart } from '../lib/planTab'
 import { PlanQuestionsCard } from './PlanQuestionsCard'
+import { BuildLiveStack, BuildRunHeader } from '../buildux'
 import { normalizeQuestions } from '../lib/planQuestions'
 import { useTaskPolling } from '../hooks/useTaskPolling'
 import type { SessionFile, SmartResult } from '../types'
@@ -3546,6 +3547,7 @@ export function ChatPanel() {
         <PlanPane placement="tab" />
       ) : (
       <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto" style={{ overflowAnchor: 'none' }}>
+        <BuildRunHeader sessionId={activeSessions} />
         {messages.length === 0 && !isStreaming ? (
           <div className="min-h-full flex flex-col">
             <EmptyState onUpload={() => fileInputRef.current?.click()} />
@@ -3628,6 +3630,7 @@ export function ChatPanel() {
                 <InlineDiffCard result={provisionalEdits[activeSessions]} sessionId={activeSessions} />
               </div>
             )}
+            <BuildLiveStack sessionId={activeSessions} isStreaming={isStreaming} />
             {isStreaming && (
               <StreamingBubble content={streamingMessage} progress={streamProgress} progressHistory={progressHistory} thinkingText={thinkingText} isThinking={isThinking} isBuildingEdit={isBuildingEdit} webSearchLive={webSearchLive} sessionId={activeSessions || undefined} model={settings?.architect_model} phase={streamPhase} mode={effectiveMode} />
             )}

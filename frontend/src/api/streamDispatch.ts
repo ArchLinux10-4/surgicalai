@@ -238,6 +238,10 @@ export function dispatchStreamChunk(chunk: StreamEvent, h: StreamHandlers) {
     case 'qa_done':
       h.onQaDone?.(chunk)
       return
+    case 'build_steps':
+    case 'build_step':
+    case 'build_edit':
+      return
     default:
       if (TASK_TYPES.has(chunk.type)) {
         h.onTask?.(chunk)

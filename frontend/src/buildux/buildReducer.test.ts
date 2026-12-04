@@ -1,0 +1,262 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  cardsVisible,
+  reduceRuns,
+  stepCursor,
+  withServerTasks,
+  type RunEvent,
+} from './buildReducer.ts'
+import type { BuildRun } from './types.ts'
+
+function runOf(runs: Record<string, BuildRun | null>, id: string): BuildRun {
+  const value = runs[id]
+  if (!value) throw new Error(`missing run ${id}`)
+  return value
+}
+
+function fold(events: RunEvent[]) {
+  return events.reduce((runs, event) => reduceRuns(runs, event), {} as Record<string, any>)
+}
+
+function ev(partial: RunEvent): RunEvent {
+  return partial
+}
+
+describe('build reducer', () => {
+  it('stays hidden until a build signal and then follows edit_live', () => {
+    const runs = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'edit', message: 'Rename the button' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 1, chunk: { type: 'progress', content: 'Reading the file' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 3, streamSeq: 1, chunk: { type: 'phase', phase: 'analyze' } }),
+    ])
+    assert.equal(runs.s.visible, false)
+    assert.equal(runs.s.title, 'Rename the button')
+    const shown = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'edit', message: 'Rename the button' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 1, chunk: { type: 'phase', phase: 'code' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 3, streamSeq: 1, chunk: { type: 'edit_live', op: 'open', id: 'le_1_1', filename: 'Button.tsx', symbol: 'Button', mode: 'symbol', start_line: 4, original: 'const label = "Save"' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 4, streamSeq: 1, chunk: { type: 'edit_live', op: 'delta', id: 'le_1_1', field: 'new_code', text: 'const label = "Apply"' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 5, streamSeq: 1, chunk: { type: 'edit_live', op: 'close', id: 'le_1_1' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 6, streamSeq: 1, chunk: { type: 'edit_live', op: 'discard', id: 'missing' } }),
+    ])
+    assert.equal(shown.s.visible, true)
+    assert.equal(shown.s.cards.length, 1)
+    assert.equal(shown.s.cards[0].id, '1:le_1_1')
+    assert.equal(shown.s.cards[0].status, 'done')
+    assert.equal(shown.s.cards[0].live.newCode, 'const label = "Apply"')
+    const cursor = stepCursor(shown.s)
+    assert.equal(cursor.n, 2)
+    assert.equal(cursor.label, 'Writing the change')
+    const settled = reduceRuns({ s: shown.s }, ev({
+      type: 'chunk', sessionId: 's', now: 7, streamSeq: 1, chunk: { type: 'smart_result' },
+    }))
+    const settledRun = runOf(settled, 's')
+    assert.equal(cardsVisible(settledRun, settledRun.cards[0]), false)
+    assert.equal(settledRun.status, 'working')
+    const done = runOf(reduceRuns(settled, ev({ type: 'end', sessionId: 's', now: 8, streamSeq: 1, reason: 'done' })), 's')
+    assert.equal(done.status, 'done')
+    assert.equal(stepCursor(done).n, 3)
+    assert.equal(stepCursor(done).total, 3)
+  })
+
+  it('ignores ask mode and namespaces cards per stream', () => {
+    let runs = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'ask', message: 'why?' } }),
+    ])
+    assert.equal(runs.s, undefined)
+    runs = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 4, meta: { kind: 'smart', mode: 'agent', message: 'do it' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 4, chunk: { type: 'task_plan', tasks: [{ id: 't1', title: 'One' }] } }),
+      ev({ type: 'end', sessionId: 's', now: 3, streamSeq: 4, reason: 'done' }),
+      ev({ type: 'start', sessionId: 's', now: 4, streamSeq: 5, meta: { kind: 'task', taskId: 't1' } }),
+      ev({ type: 'start', sessionId: 's', now: 5, streamSeq: 6, meta: { kind: 'task', taskId: 't2' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 6, streamSeq: 5, chunk: { type: 'edit_live', op: 'open', id: 'le_1_1', filename: 'a.ts' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 7, streamSeq: 6, chunk: { type: 'edit_live', op: 'open', id: 'le_1_1', filename: 'b.ts' } }),
+    ])
+    assert.deepEqual(runs.s.cards.map((card: { id: string }) => card.id), ['5:le_1_1', '6:le_1_1'])
+    assert.equal(runs.s.cards[0].stepId, 't1')
+    assert.equal(runs.s.status, 'working')
+  })
+
+  it('tracks a multi-edit build, merged labels, and skipped steps', () => {
+    const runs = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'edit', message: 'Update the form' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 1, chunk: { type: 'phase', phase: 'code' } }),
+      ev({
+        type: 'chunk', sessionId: 's', now: 3, streamSeq: 1,
+        chunk: { type: 'build_steps', steps: [
+          { id: 0, filename: 'Form.tsx', symbol: 'Form', merged: 2 },
+          { id: 2, filename: 'Form.tsx', symbol: 'submit', merged: 1 },
+        ] },
+      }),
+      ev({
+        type: 'chunk', sessionId: 's', now: 4, streamSeq: 1,
+        chunk: { type: 'plan_updated', tasks: [{ filename: 'Form.tsx', symbol: 'Form', title: 'Refresh the form' }] },
+      }),
+      ev({ type: 'chunk', sessionId: 's', now: 5, streamSeq: 1, chunk: { type: 'build_step', id: 0, status: 'running', kind: 'edit' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 6, streamSeq: 1, chunk: { type: 'progress', content: '⏳ Still editing Form... (15s)' } }),
+      ev({
+        type: 'chunk', sessionId: 's', now: 7, streamSeq: 1,
+        chunk: {
+          type: 'build_edit', id: 'b0', step: 0, filename: 'Form.tsx', symbol: 'Form', kind: 'edit',
+          added: 1, removed: 1,
+          hunks: [{ old_start: 3, new_start: 3, rows: [
+            { t: 'del', o: 3, n: null, x: 'old' },
+            { t: 'add', o: null, n: 3, x: 'new' },
+          ] }],
+        },
+      }),
+      ev({ type: 'chunk', sessionId: 's', now: 8, streamSeq: 1, chunk: { type: 'build_step', id: 0, status: 'done', kind: 'edit' } }),
+    ])
+    assert.equal(runs.s.kind, 'edit')
+    assert.equal(runs.s.hasBuildSteps, true)
+    assert.equal(runs.s.steps[0].label, 'Refresh the form +2 merged')
+    assert.equal(runs.s.detail, 'Still editing Form... (15s)')
+    assert.equal(stepCursor(runs.s).n, 2)
+    assert.equal(stepCursor(runs.s).label, 'Edit submit')
+    assert.equal(runs.s.cards[0].id, '1:b0:0')
+    assert.equal(runs.s.cards[0].stepId, '0')
+    assert.equal(runs.s.added, 1)
+    const finished = runOf(reduceRuns({ s: runs.s }, ev({ type: 'end', sessionId: 's', now: 9, streamSeq: 1, reason: 'done' })), 's')
+    assert.equal(finished.steps[1].status, 'skipped')
+    assert.equal(finished.status, 'partial')
+  })
+
+  it('finalizes a plan run from coverage without rewriting step statuses', () => {
+    const runs = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 2, meta: { kind: 'plan', runId: 'pr' }, planTitle: 'Checkout plan' }),
+      ev({
+        type: 'chunk', sessionId: 's', now: 2, streamSeq: 2,
+        chunk: { type: 'build_steps', steps: [{ id: 0, filename: 'a.py', symbol: 'run', merged: 1 }] },
+      }),
+      ev({ type: 'chunk', sessionId: 's', now: 3, streamSeq: 2, chunk: { type: 'build_step', id: 0, status: 'done', kind: 'create' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 4, streamSeq: 2, chunk: { type: 'plan_coverage', tasks: [{ id: 'other', status: 'blocked' }] } }),
+    ])
+    assert.equal(runs.s.kind, 'plan')
+    assert.equal(runs.s.title, 'Checkout plan')
+    assert.equal(runs.s.steps[0].status, 'done')
+    assert.equal(runs.s.steps[0].kind, 'create')
+    assert.equal(runs.s.steps[0].label, 'Create a.py')
+    assert.equal(runs.s.status, 'done')
+  })
+
+  it('keeps an agent run open across task streams until tasks_complete', () => {
+    let runs = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'agent', message: 'Ship it' } }),
+      ev({
+        type: 'chunk', sessionId: 's', now: 2, streamSeq: 1,
+        chunk: { type: 'task_plan', tasks: [
+          { id: 'a', title: 'First' },
+          { id: 'b', title: 'Second' },
+          { id: 'c', title: 'Third' },
+        ] },
+      }),
+      ev({ type: 'end', sessionId: 's', now: 3, streamSeq: 1, reason: 'done' }),
+    ])
+    assert.equal(runs.s.status, 'working')
+    assert.equal(runs.s.visible, true)
+    for (const [seq, id] of [[2, 'a'], [3, 'b'], [4, 'c']] as const) {
+      runs = reduceRuns(runs, ev({ type: 'start', sessionId: 's', now: 10 + seq, streamSeq: seq, meta: { kind: 'task', taskId: id } }))
+      runs = reduceRuns(runs, ev({ type: 'chunk', sessionId: 's', now: 11 + seq, streamSeq: seq, chunk: { type: 'task_start', id } }))
+      runs = reduceRuns(runs, ev({ type: 'chunk', sessionId: 's', now: 12 + seq, streamSeq: seq, chunk: { type: 'task_done', id } }))
+      runs = reduceRuns(runs, ev({ type: 'end', sessionId: 's', now: 13 + seq, streamSeq: seq, reason: 'done' }))
+      if (id !== 'c') assert.equal(runs.s.status, 'working')
+    }
+    runs = reduceRuns(runs, ev({ type: 'chunk', sessionId: 's', now: 40, streamSeq: 4, chunk: { type: 'tasks_complete', status: 'done' } }))
+    assert.equal(runs.s.status, 'done')
+    assert.equal(runs.s.steps.every((step: { status: string }) => step.status === 'done'), true)
+  })
+
+  it('derives a server run from polled tasks and shows no cards', () => {
+    const runs = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'agent', message: 'Server' } }),
+      ev({
+        type: 'chunk', sessionId: 's', now: 2, streamSeq: 1,
+        chunk: { type: 'task_plan', server_run: true, tasks: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }] },
+      }),
+      ev({ type: 'chunk', sessionId: 's', now: 3, streamSeq: 1, chunk: { type: 'edit_live', op: 'open', id: 'le_1_1', filename: 'a.ts' } }),
+    ])
+    const view = withServerTasks(runs.s, [
+      { id: 'a', title: 'A', status: 'done' },
+      { id: 'b', title: 'B', status: 'running', progress: 'Editing B' },
+    ])
+    assert.equal(view.visible, true)
+    assert.equal(view.status, 'working')
+    assert.equal(view.steps[1].status, 'running')
+    assert.equal(view.detail, 'Editing B')
+    assert.equal(view.cards.length, 0)
+    const done = withServerTasks(runs.s, [
+      { id: 'a', title: 'A', status: 'done' },
+      { id: 'b', title: 'B', status: 'blocked' },
+    ])
+    assert.equal(done.status, 'partial')
+  })
+
+  it('stops on abort and does not let a later done overwrite it', () => {
+    const runs = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'edit', message: 'Go' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 1, chunk: { type: 'edit_start' } }),
+      ev({ type: 'end', sessionId: 's', now: 3, streamSeq: 1, reason: 'aborted' }),
+      ev({ type: 'end', sessionId: 's', now: 4, streamSeq: 1, reason: 'done' }),
+    ])
+    assert.equal(runs.s.status, 'stopped')
+  })
+
+  it('keeps two sessions apart and settles only the stream that finished', () => {
+    const runs = fold([
+      ev({ type: 'start', sessionId: 'a', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'edit', message: 'A' } }),
+      ev({ type: 'start', sessionId: 'b', now: 1, streamSeq: 2, meta: { kind: 'smart', mode: 'edit', message: 'B' } }),
+      ev({ type: 'chunk', sessionId: 'a', now: 2, streamSeq: 1, chunk: { type: 'edit_start' } }),
+      ev({ type: 'chunk', sessionId: 'b', now: 2, streamSeq: 2, chunk: { type: 'phase', phase: 'code' } }),
+      ev({ type: 'chunk', sessionId: 'a', now: 3, streamSeq: 1, chunk: { type: 'edit_live', op: 'open', id: 'le_1_1', filename: 'a.ts' } }),
+      ev({ type: 'chunk', sessionId: 'b', now: 3, streamSeq: 2, chunk: { type: 'edit_live', op: 'open', id: 'le_1_1', filename: 'b.ts' } }),
+      ev({ type: 'chunk', sessionId: 'a', now: 4, streamSeq: 1, chunk: { type: 'smart_result' } }),
+    ])
+    assert.equal(cardsVisible(runs.a, runs.a.cards[0]), false)
+    assert.equal(cardsVisible(runs.b, runs.b.cards[0]), true)
+    assert.equal(runs.a.title, 'A')
+    assert.equal(runs.b.title, 'B')
+  })
+
+  it('records plan failure and a visible stream error', () => {
+    const failed = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'plan', runId: 'r' }, planTitle: 'Plan' }),
+      ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 1, chunk: { type: 'build_steps', steps: [{ id: 0, filename: 'a.py', symbol: 'run', merged: 1 }] } }),
+      ev({ type: 'chunk', sessionId: 's', now: 3, streamSeq: 1, chunk: { type: 'plan_failed', reason: 'coverage' } }),
+    ])
+    assert.equal(failed.s.status, 'failed')
+    assert.equal(failed.s.error, 'coverage')
+    const errored = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'edit', message: 'Go' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 1, chunk: { type: 'edit_start' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 3, streamSeq: 1, chunk: { type: 'error', content: 'model down' } }),
+    ])
+    assert.equal(errored.s.status, 'failed')
+    assert.equal(errored.s.error, 'model down')
+  })
+
+  it('ignores chunks from a stream that a newer run replaced', () => {
+    const runs = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'edit', message: 'First' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 1, chunk: { type: 'edit_start' } }),
+      ev({ type: 'start', sessionId: 's', now: 3, streamSeq: 2, meta: { kind: 'smart', mode: 'edit', message: 'Second' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 4, streamSeq: 1, chunk: { type: 'edit_live', op: 'open', id: 'le_1_1', filename: 'stale.ts' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 5, streamSeq: 2, chunk: { type: 'edit_live', op: 'open', id: 'le_1_1', filename: 'fresh.ts' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 6, streamSeq: 2, chunk: { type: 'plan_coverage' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 7, streamSeq: 2, chunk: { type: 'smart_result' } }),
+    ])
+    assert.equal(runs.s.title, 'Second')
+    assert.equal(runs.s.cards.length, 1)
+    assert.equal(runs.s.cards[0].filename, 'fresh.ts')
+    assert.equal(cardsVisible(runs.s, runs.s.cards[0]), false)
+  })
+
+  it('drops a run when the user dismisses it', () => {
+    const runs = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'edit', message: 'Go' } }),
+      ev({ type: 'dismiss', sessionId: 's', now: 2 }),
+    ])
+    assert.equal(runs.s, null)
+  })
+})
