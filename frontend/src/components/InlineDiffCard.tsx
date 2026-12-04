@@ -667,6 +667,31 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
     sessionFilesForId.find(f => f.filename === (fileData.filename || filename))?.id ||
     ''
   const [applying, setApplying] = useState(false)
+  // "Save to folder": Apply updates the chat copy. In a folder chat the file
+  // only reaches disk when auto-apply is on, so the card offers the write too.
+  const diskState = sessionFilesForId.find(f => f.id === effectiveFileId)?.disk_state ?? null
+  const [savingDisk, setSavingDisk] = useState(false)
+  const saveToFolder = async () => {
+    if (!effectiveFileId || savingDisk) return
+    setSavingDisk(true)
+    try {
+      let result = await api.sessionFiles.apply(sessionId, [effectiveFileId], false)
+      if (result.conflicts?.length) {
+        const why = result.conflicts[0].reason === 'missing'
+          ? 'is missing from the folder'
+          : 'changed on disk after this chat loaded it'
+        if (!window.confirm(`${filename} ${why}. Save anyway and overwrite it? A backup is kept when backups are on.`)) return
+        result = await api.sessionFiles.apply(sessionId, [effectiveFileId], true)
+      }
+      if (result.applied?.length) toast.success(`Saved ${filename} to the folder`)
+      else toast.info('Nothing to save')
+    } catch (e: any) {
+      toast.error('Save to folder failed', e?.message)
+    } finally {
+      setSavingDisk(false)
+      api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {})
+    }
+  }
   const [applyProgress, setApplyProgress] = useState<ApplyProgress | null>(null)
   const [applyStartedAt, setApplyStartedAt] = useState(0)
   // Cmd+Y ownership: every FileChangeCard used to register a global
@@ -1367,6 +1392,24 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
             </button>
           )}
 
+          {diskState && diskState !== 'applied' && (
+            <button
+              type="button"
+              onClick={saveToFolder}
+              disabled={savingDisk || applying}
+              data-save-folder-btn
+              className="flex items-center gap-1 px-2 py-1 bg-accent/10 text-accent border border-accent/30 rounded-lg text-[11px] font-semibold hover:bg-accent/20 transition-colors disabled:opacity-50"
+              title={diskState === 'pending'
+                ? 'Write this file to your folder. Apply only updated the chat copy.'
+                : 'This file differs from the folder. Save asks before overwriting.'}
+            >
+              <FileDownload sx={{ fontSize: 12 }} />
+              {savingDisk ? 'Saving…' : 'Save to folder'}
+            </button>
+          )}
+          {diskState === 'applied' && allApplied && (
+            <span className="text-[11px] text-muted px-1" title="This file matches the folder">In folder</span>
+          )}
           {allApplied ? (
             <span className="flex items-center gap-1.5 text-[12px] text-success font-semibold px-1">
               <CheckCircle sx={{ fontSize: 13 }} /> All applied
