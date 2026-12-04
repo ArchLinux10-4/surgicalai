@@ -3036,6 +3036,8 @@ async def execute_task(req: dict, request: Request):
                             _d = {**_d, "task_id": task_id}
                             _task_trail.observe(_d)
                             yield _sse(_d)
+                        elif _ct in ("edit_live", "build_edit"):
+                            yield _sse({**_d, "task_id": task_id})
                         elif _ct == "thinking":
                             # Forward the model's extended thinking so the UI can
                             # show a per-task expandable reasoning trail (parity
