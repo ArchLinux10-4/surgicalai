@@ -133,6 +133,20 @@ async function planBuild(sessionId: string) {
   await send(tap, { type: 'build_step', id: 0, status: 'done', kind: 'edit' })
   await send(tap, { type: 'build_step', id: 1, status: 'running', kind: 'edit' })
   await send(tap, { type: 'progress', content: '⏳ Still editing tax... (15s)' })
+  await send(tap, {
+    type: 'edit_live', op: 'open', id: 'le_2_0', step: 1, filename: 'cart.py', symbol: 'tax',
+    mode: 'snippet', start_line: 12, original: null,
+  })
+  await send(tap, { type: 'edit_live', op: 'delta', id: 'le_2_0', step: 1, field: 'new_code', text: 'return subtotal * 0.08' })
+  await send(tap, { type: 'edit_live', op: 'close', id: 'le_2_0', step: 1, mode: 'snippet' })
+  const landed = hunk(12, [
+    ['del', 'return 0'],
+    ['add', 'return subtotal * 0.08'],
+  ])
+  await send(tap, {
+    type: 'build_edit', id: 'b1', step: 1, filename: 'cart.py', symbol: 'tax', kind: 'edit',
+    added: landed.added, removed: landed.removed, truncated: false, hunks: [landed.hunk],
+  })
   await send(tap, { type: 'thinking_start' })
 }
 

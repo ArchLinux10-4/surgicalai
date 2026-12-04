@@ -129,6 +129,7 @@ export type EditLiveEvent = {
   text?: string
   reason?: string
   capped?: boolean
+  step?: number
 }
 
 /** Fire-and-forget clientLog bridge for wrappers defined in this file.

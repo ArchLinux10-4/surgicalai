@@ -205,7 +205,7 @@ def test_pipeline_hooks_are_present_and_guarded():
     src = _file(_PIPELINE)
     assert 'get_setting("build_ux_events", "true")' in src
     assert "def _build_step(" in src
-    assert src.count("_bs = _build_step(") == 8
+    assert src.count("_bs = _build_step(") == 9
     assert "yield sse(build_steps_event" in src
     assert src.count("build_edit_event(") >= 2
     # The seed and every call site sit in their own try/except, and the
@@ -218,7 +218,7 @@ def test_pipeline_hooks_are_present_and_guarded():
     close_window = src[close_at:close_at + 500]
     assert "except Exception:" in close_window
     rest = src
-    for _ in range(8):
+    for _ in range(9):
         at = rest.index("_bs = _build_step(")
         window = rest[max(0, at - 120):at + 420]
         assert "try:" in window

@@ -70,6 +70,8 @@ import asyncio
 import json as _json
 import time
 
+from services.plan_step_stream import stream_chat_text
+
 try:  # pragma: no cover - import guard only
     from database import _dlog as _db_dlog
 except Exception:  # pragma: no cover
@@ -522,6 +524,8 @@ async def execute_single_edit_grok(
     user_id: str = "",
     max_wait_s: float = 120.0,
     large_file_window: int = 400,
+    *,
+    on_text=None,
 ):
     """Grok analogue of pipeline.py's `_execute_single_edit` (Plan→Execute
     orchestration inside run_natural_pipeline_stream). Same contract: returns
@@ -619,29 +623,72 @@ async def execute_single_edit_grok(
 
     single_edit_timeout = max(5.0, float(max_wait_s))
     _t0 = time.time()
-    try:
-        response = await asyncio.wait_for(asyncio.to_thread(_call), timeout=single_edit_timeout)
-    except (asyncio.TimeoutError, TimeoutError):
-        _dlog("grok_execute_single_edit_timeout", dlog=dlog,
-              session_id=session_id, user_id=user_id,
-              filename=filename, symbol=symbol_name, timeout_sec=single_edit_timeout)
-        return None
-    except Exception as e:
-        _log_call_exception(e, dlog=dlog, session_id=session_id, user_id=user_id,
-                            model=model, phase="execute_single_edit_grok")
-        _dlog("grok_execute_single_edit_error", dlog=dlog,
-              session_id=session_id, user_id=user_id,
-              filename=filename, symbol=symbol_name, error=str(e)[:300])
-        return None
+    text = None
+    EDIT_OPEN, EDIT_CLOSE = "<surgical_edit>", "</surgical_edit>"
+    _finish_logged = "stop"
 
-    text = _extract_xai_text(response, dlog=dlog)
+    def _stream_log(event, **kwargs):
+        _dlog(event, dlog=dlog, **kwargs)
+
+    # A streamed call skips chat_create's truncation retry. A missing block
+    # or finish_reason=length falls back to the non-streaming call below.
+    if on_text is not None:
+        try:
+            text, _finish = await asyncio.wait_for(
+                stream_chat_text(
+                    chat_create, client, model, msgs, extra, on_text,
+                    single_edit_timeout, _stream_log,
+                ),
+                timeout=single_edit_timeout,
+            )
+            _finish_logged = _finish or "stop"
+            if (
+                EDIT_OPEN not in (text or "")
+                or EDIT_CLOSE not in (text or "")
+                or _finish_logged == "length"
+            ):
+                _dlog("grok_execute_single_edit_stream_fallback", dlog=dlog,
+                      session_id=session_id, user_id=user_id,
+                      filename=filename, symbol=symbol_name,
+                      finish_reason=_finish_logged, text_len=len(text or ""))
+                text = None
+        except (asyncio.TimeoutError, TimeoutError):
+            _dlog("grok_execute_single_edit_timeout", dlog=dlog,
+                  session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, timeout_sec=single_edit_timeout)
+            return None
+        except Exception as e:
+            _log_call_exception(e, dlog=dlog, session_id=session_id, user_id=user_id,
+                                model=model, phase="execute_single_edit_grok")
+            _dlog("grok_execute_single_edit_stream_error", dlog=dlog,
+                  session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, error=str(e)[:300])
+            text = None
+
+    if text is None:
+        _left = max(5.0, single_edit_timeout - (time.time() - _t0))
+        try:
+            response = await asyncio.wait_for(asyncio.to_thread(_call), timeout=_left)
+        except (asyncio.TimeoutError, TimeoutError):
+            _dlog("grok_execute_single_edit_timeout", dlog=dlog,
+                  session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, timeout_sec=single_edit_timeout)
+            return None
+        except Exception as e:
+            _log_call_exception(e, dlog=dlog, session_id=session_id, user_id=user_id,
+                                model=model, phase="execute_single_edit_grok")
+            _dlog("grok_execute_single_edit_error", dlog=dlog,
+                  session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, error=str(e)[:300])
+            return None
+        text = _extract_xai_text(response, dlog=dlog)
+        _finish_logged = _extract_xai_finish_reason(response, dlog=dlog)
+
     _dlog("grok_execute_single_edit_response", dlog=dlog,
           session_id=session_id, user_id=user_id,
           filename=filename, symbol=symbol_name,
           duration_s=round(time.time() - _t0, 1), text_len=len(text),
-          finish_reason=_extract_xai_finish_reason(response, dlog=dlog))
-
-    EDIT_OPEN, EDIT_CLOSE = "<surgical_edit>", "</surgical_edit>"
+          finish_reason=_finish_logged)
     start, end = text.find(EDIT_OPEN), text.find(EDIT_CLOSE)
     if start != -1 and end != -1:
         raw = text[start + len(EDIT_OPEN):end].strip()

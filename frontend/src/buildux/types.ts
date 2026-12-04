@@ -44,6 +44,7 @@ export interface BuildCard {
   id: string
   streamSeq: number
   stepId: string | null
+  planStep: string | null
   filename: string
   symbol: string
   kind: 'edit' | 'new_file'
