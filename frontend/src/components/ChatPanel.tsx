@@ -32,7 +32,9 @@ import { BuildLiveStack, BuildRunHeader, useBuildRun } from '../buildux'
 import { normalizeQuestions } from '../lib/planQuestions'
 import { useTaskPolling } from '../hooks/useTaskPolling'
 import type { SessionFile, SmartResult } from '../types'
-import { AccountTree, Add, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Biotech, Bolt, BugReport, Close, Delete, Description, DoneAll, LightbulbOutlined, Lock, Psychology, Search, Security, Send, Warning } from '@mui/icons-material';
+import { AccountTree, Add, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Biotech, Bolt, BugReport, Close, Delete, Description, DoneAll, FolderOpen, LightbulbOutlined, Lock, Psychology, Search, Security, Send, Warning } from '@mui/icons-material';
+import { ChatEmptyState } from './ChatEmptyState'
+import { isLocalInstall, openFolderChat } from '../lib/openFolder'
 import { VoiceButton } from './VoiceButton'
 import { validateFileSize } from '../utils/fileValidation'
 import { acquireApplyLock, releaseApplyLock } from '../lib/fileApplyLock'
@@ -1197,56 +1199,6 @@ function FileChip({ file, onRemove }: { file: SessionFile; onRemove: () => void 
   )
 }
 
-// ── Empty state ───────────────────────────────────────────
-function EmptyState({ onUpload }: { onUpload: () => void }) {
-  return (
-    <div className="flex flex-col items-center justify-center h-full px-8 py-12 text-center">
-      <div className="w-16 h-16 rounded-2xl bg-accent/10 border border-accent/20 flex items-center justify-center mb-5">
-        <Bolt sx={{ fontSize: 28 }} className="text-accent" />
-      </div>
-      <h2 className="text-base font-bold text-ink mb-2">SurgicalAI</h2>
-      <p className="text-sm text-muted leading-relaxed mb-6 max-w-xs">
-        Upload your code files, then describe what you want to change. The AI reads all your files and figures out exactly what to edit.
-      </p>
-
-      <button
-        onClick={onUpload}
-        className="flex items-center gap-2 px-4 py-2.5 bg-accent/20 text-accent border border-accent/30 rounded-xl text-sm font-semibold hover:bg-accent/30 transition-colors mb-6"
-      >
-        <AttachFile sx={{ fontSize: 15 }} /> Upload files to get started
-      </button>
-
-      <div className="w-full space-y-2 text-left">
-        {[
-          { ex: 'Upload settings.py', desc: 'then ask: "Add GPT-5 as a model option"' },
-          { ex: 'Upload auth.ts, api.ts', desc: 'then ask: "Add rate limiting to all endpoints"' },
-          { ex: 'Upload any code file', desc: 'then ask anything — edit, explain, review' },
-        ].map(({ ex, desc }) => (
-          <div key={ex} className="flex items-start gap-2.5 px-3 py-2 bg-surface/50 rounded-lg border border-border/50">
-            <Description sx={{ fontSize: 12 }} className="text-accent mt-0.5 flex-shrink-0" />
-            <div>
-              <div className="text-[12px] font-semibold text-ink/80">{ex}</div>
-              <div className="text-[11px] text-muted/70">{desc}</div>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="mt-6 w-full space-y-1.5 text-left">
-        <div className="text-[10px] text-faint uppercase tracking-wider font-semibold mb-1">Keyboard shortcuts</div>
-        {[
-          ['⌘↵', 'Send'], ['⌘K', 'Focus input'], ['⌘N', 'New chat'], ['⌘P', 'Upload files'], ['Esc', 'Stop'],
-        ].map(([key, desc]) => (
-          <div key={key} className="flex items-center gap-2">
-            <kbd className="px-1.5 py-0.5 rounded bg-surface border border-border text-[10px] font-mono text-muted">{key}</kbd>
-            <span className="text-[11px] text-muted/70">{desc}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
 /** Fold picked-element chips into the outgoing message text at send time
  *  only — the chips themselves never touch the textarea's visible value.
  *
@@ -1371,7 +1323,8 @@ export function ChatPanel() {
     browserOpen, setBrowserOpen, composerAppend,
     pickedElements, clearPickedElements, browserShots, clearBrowserShots,
     availableModels, refreshModels,
-    setSettingsOpen, setSettingsInitialTab,
+    setSettingsOpen, setSettingsInitialTab, setOpenFolderOpen,
+    repositories, setRepositories,
   } = useAppStore()
   const [provisionalEdits, setProvisionalEdits] = useState<Record<string, any>>({})
   const setProvisionalEdit = (sid: string, result: any) => {
@@ -1525,7 +1478,13 @@ export function ChatPanel() {
   const planRun = useBuildRun(activeSessions)
   const isPlanRun = planRun?.kind === 'plan'
   const hosted = !!settings?.is_hosted
+  const localInstall = isLocalInstall(settings)
   const view: 'chat' | 'browser' = browserOpen && !hosted ? 'browser' : 'chat'
+
+  useEffect(() => {
+    if (!localInstall) return
+    api.repositories.list(true).then(setRepositories).catch(() => {})
+  }, [localInstall, setRepositories])
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
   // Dismissible Agent+non-Claude warning banner — resets whenever the mode or
   // architect model changes, so it can't stay hidden after the condition that
@@ -1901,6 +1860,10 @@ export function ChatPanel() {
       if ((e.ctrlKey || e.metaKey) && e.key === 'k') { e.preventDefault(); textareaRef.current?.focus() }
       if ((e.ctrlKey || e.metaKey) && e.key === 'n') { e.preventDefault(); newChat() }
       if ((e.ctrlKey || e.metaKey) && e.key === 'p') { e.preventDefault(); fileInputRef.current?.click() }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'o' && isLocalInstall(useAppStore.getState().settings)) {
+        e.preventDefault()
+        setOpenFolderOpen(true)
+      }
       if (e.key === 'Escape' && isStreaming) {
         const sid = useAppStore.getState().activeSessions
         if (sid) {
@@ -3487,6 +3450,15 @@ export function ChatPanel() {
               </>
             )}
           </div>
+          {localInstall && (
+            <button
+              onClick={() => setOpenFolderOpen(true)}
+              className="p-1.5 rounded-lg hover:bg-overlay text-muted hover:text-ink transition-colors"
+              title="Open folder (⌘O)"
+            >
+              <FolderOpen sx={{ fontSize: 13 }} />
+            </button>
+          )}
           <button onClick={() => fileInputRef.current?.click()} className="p-1.5 rounded-lg hover:bg-overlay text-muted hover:text-ink transition-colors" title="Upload files">
             <AttachFile sx={{ fontSize: 13 }} />
           </button>
@@ -3513,7 +3485,24 @@ export function ChatPanel() {
         {!isPlanRun ? <BuildRunHeader sessionId={activeSessions} /> : null}
         {messages.length === 0 && !isStreaming ? (
           <div className="min-h-full flex flex-col">
-            <EmptyState onUpload={() => fileInputRef.current?.click()} />
+            <ChatEmptyState
+              onUpload={() => fileInputRef.current?.click()}
+              onOpenFolder={() => setOpenFolderOpen(true)}
+              onPrompt={(text) => { setInput(text); textareaRef.current?.focus() }}
+              onOpenRecentFolder={async (rootPath) => {
+                try {
+                  const repo = await openFolderChat(rootPath)
+                  toast.success('Opened folder', repo.name)
+                } catch (e: any) {
+                  toast.error('Could not open folder', e.message)
+                }
+              }}
+              onFilesAdded={() => {
+                if (activeSessions) {
+                  api.sessionFiles.list(activeSessions).then(setSessionFiles).catch(() => {})
+                }
+              }}
+            />
           </div>
         ) : (
           <div ref={contentRef} className="min-h-full flex flex-col justify-end py-2">

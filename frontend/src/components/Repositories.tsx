@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Close, FolderOpen, GitHub, Refresh } from '@mui/icons-material'
 import { api } from '../api/client'
+import { isLocalInstall, openFolderChat } from '../lib/openFolder'
 import { toast } from '../lib/toast'
 import { useAppStore } from '../stores/appStore'
 import type { RepoPreview, Repository } from '../types'
@@ -15,12 +16,26 @@ export function OpenFolderModal() {
   const [preview, setPreview] = useState<RepoPreview | null>(null)
   const [previewError, setPreviewError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [openingPath, setOpeningPath] = useState<string | null>(null)
   const [browsing, setBrowsing] = useState(false)
   const [fsPath, setFsPath] = useState('')
   const [entries, setEntries] = useState<{ name: string; path: string }[]>([])
   const [parent, setParent] = useState('')
+  const pathInputRef = useRef<HTMLInputElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
 
-  const localInstall = !!settings && !settings.is_hosted
+  const localInstall = isLocalInstall(settings)
+
+  const loadFs = useCallback(async (next: string) => {
+    try {
+      const res = await api.repositories.browseFs(next)
+      setFsPath(res.path)
+      setParent(res.parent || '')
+      setEntries(res.entries || [])
+    } catch (e: any) {
+      toast.error('Could not list that folder', e.message)
+    }
+  }, [])
 
   useEffect(() => {
     if (!open) return
@@ -33,7 +48,9 @@ export function OpenFolderModal() {
     if (!open || !localInstall) return
     api.repositories.list().then(setRepositories).catch(() => {})
     loadFs('')
-  }, [open, localInstall])
+    const t = window.setTimeout(() => pathInputRef.current?.focus(), 0)
+    return () => clearTimeout(t)
+  }, [open, localInstall, loadFs, setRepositories])
 
   useEffect(() => {
     if (!open) return
@@ -47,19 +64,6 @@ export function OpenFolderModal() {
     return () => window.clearTimeout(handle)
   }, [path, open])
 
-  if (!open || !localInstall) return null
-
-  const loadFs = async (next: string) => {
-    try {
-      const res = await api.repositories.browseFs(next)
-      setFsPath(res.path)
-      setParent(res.parent || '')
-      setEntries(res.entries || [])
-    } catch (e: any) {
-      toast.error('Could not list that folder', e.message)
-    }
-  }
-
   const choose = (next: string) => {
     setPath(next)
     setPreview(null)
@@ -72,8 +76,6 @@ export function OpenFolderModal() {
       if (res.path) {
         const same = res.path === path.trim()
         choose(res.path)
-        // choose() clears the preview. If the picked path is already in the
-        // field, the path effect does not run again, so load the preview here.
         if (same) {
           const picked = res.path
           api.repositories.preview(picked)
@@ -95,13 +97,13 @@ export function OpenFolderModal() {
 
   const openPath = async (next: string) => {
     const target = next.trim()
-    if (!target) return
+    if (!target || busy) return
     setBusy(true)
+    setOpeningPath(target)
     try {
-      await api.repositories.open(target)
-      const list = await api.repositories.list()
-      setRepositories(list)
-      toast.success('Folder opened', target)
+      const repo = await openFolderChat(target)
+      setRepositories(useAppStore.getState().repositories)
+      toast.success('Opened folder', repo.name)
       setOpen(false)
       setPath('')
       setPreview(null)
@@ -109,17 +111,40 @@ export function OpenFolderModal() {
       toast.error('Could not open folder', e.message)
     } finally {
       setBusy(false)
+      setOpeningPath(null)
     }
   }
+
+  const trapTab = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Tab' || !dialogRef.current) return
+    const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+    )
+    const nodes = [...focusable].filter((el) => !el.hasAttribute('disabled'))
+    if (!nodes.length) return
+    const first = nodes[0]
+    const last = nodes[nodes.length - 1]
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault()
+      last.focus()
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault()
+      first.focus()
+    }
+  }
+
+  if (!open || !localInstall) return null
 
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4" onClick={() => setOpen(false)}>
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="open-folder-title"
         className="flex max-h-[min(640px,90vh)] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-modal outline-none"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={trapTab}
       >
         <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
           <div>
@@ -132,38 +157,59 @@ export function OpenFolderModal() {
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3">
+          <button
+            type="button"
+            className="btn-primary flex w-full items-center justify-center gap-2 px-3 py-2.5 text-[13px]"
+            onClick={browseNative}
+            disabled={browsing || busy}
+          >
+            <FolderOpen sx={{ fontSize: 16 }} />
+            {browsing ? 'Opening Finder…' : 'Choose folder…'}
+          </button>
+          {browsing && <p className="text-[11px] text-muted -mt-2">Finder is opening. If you do not see it, click Finder in the Dock.</p>}
+
           <div>
-            <label className="text-[11px] font-semibold text-muted" htmlFor="open-folder-path">Folder path</label>
-            <div className="mt-1 flex gap-2">
+            <label className="text-[11px] font-semibold text-muted" htmlFor="open-folder-path">Or paste a path</label>
+            <div className="mt-1">
               <input
                 id="open-folder-path"
+                ref={pathInputRef}
                 value={path}
                 onChange={(e) => setPath(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && path.trim() && !busy) {
+                    e.preventDefault()
+                    openPath(path)
+                  }
+                }}
                 placeholder="/Users/you/projects/app"
-                className="input flex-1 font-mono text-[12px]"
+                className="input w-full font-mono text-[12px]"
               />
-              <button type="button" className="btn-ghost shrink-0 border border-border px-3 text-[12px]" onClick={browseNative} disabled={browsing}>
-                {browsing ? 'Opening…' : 'Browse'}
-              </button>
             </div>
-            {browsing && <p className="mt-1 text-[11px] text-muted">Finder is opening so you can choose a folder. If you don't see it, click Finder in the Dock.</p>}
             {previewError && <p className="mt-1 text-[11px] text-danger">{previewError}</p>}
             {preview && (
               <div className="mt-2 rounded-lg border border-border bg-base/40 px-3 py-2 text-[12px]">
                 <div className="font-medium text-ink">{preview.name}</div>
                 <div className="mt-0.5 truncate font-mono text-[11px] text-faint">{preview.path}</div>
-                <div className="mt-1 text-muted">
-                  {preview.is_git
-                    ? <>Git{preview.branch ? ` · ${preview.branch}` : ''}{preview.dirty ? ' · uncommitted changes' : ''}</>
-                    : 'Not a git repository'}
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {preview.is_git ? (
+                    preview.branch ? (
+                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-overlay border border-border text-muted">{preview.branch}</span>
+                    ) : null
+                  ) : (
+                    <span className="text-[10px] px-2 py-0.5 rounded-md bg-overlay border border-border text-muted">Not a git repo</span>
+                  )}
+                  {preview.dirty && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-md bg-warning/10 border border-warning/30 text-warning">Uncommitted changes</span>
+                  )}
+                  {preview.suggested_github && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-md bg-overlay border border-border text-muted inline-flex items-center gap-1">
+                      <GitHub sx={{ fontSize: 11 }} />
+                      {preview.suggested_github.owner}/{preview.suggested_github.repo}
+                      {preview.github_match && <span className="text-accent">· linked</span>}
+                    </span>
+                  )}
                 </div>
-                {preview.suggested_github && (
-                  <div className="mt-1 flex items-center gap-1.5 text-muted">
-                    <GitHub sx={{ fontSize: 13 }} />
-                    <span>{preview.suggested_github.owner}/{preview.suggested_github.repo}</span>
-                    {preview.github_match && <span className="text-[10px] text-accent">Connected</span>}
-                  </div>
-                )}
               </div>
             )}
           </div>
@@ -199,7 +245,8 @@ export function OpenFolderModal() {
                   <button
                     key={repo.id}
                     type="button"
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-overlay"
+                    disabled={busy}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-overlay disabled:opacity-50"
                     onClick={() => openPath(repo.root_path)}
                   >
                     <FolderOpen sx={{ fontSize: 14 }} className="text-muted" />
@@ -207,7 +254,8 @@ export function OpenFolderModal() {
                       <span className="block truncate text-[12px] font-medium text-ink">{repo.name}</span>
                       <span className="block truncate font-mono text-[10px] text-faint">{repo.root_path}</span>
                     </span>
-                    {repo.missing && <span className="text-[10px] text-danger">Missing</span>}
+                    {openingPath === repo.root_path && <span className="text-[10px] text-muted">Opening…</span>}
+                    {repo.missing && openingPath !== repo.root_path && <span className="text-[10px] text-danger">Missing</span>}
                   </button>
                 ))}
               </div>
@@ -232,7 +280,7 @@ export function RepoChip({ sessionId, variant }: { sessionId: string | null; var
   const sessions = useAppStore(s => s.sessions)
   const settings = useAppStore(s => s.settings)
   const setOpen = useAppStore(s => s.setOpenFolderOpen)
-  const localInstall = !!settings && !settings.is_hosted
+  const localInstall = isLocalInstall(settings)
   useEffect(() => {
     if (!localInstall) return
     api.repositories.list(true).then(setRepositories).catch(() => {})
