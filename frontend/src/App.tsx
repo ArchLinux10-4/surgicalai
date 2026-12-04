@@ -7,6 +7,9 @@ const BuildPreview = import.meta.env.DEV
 const PlanPreview = import.meta.env.DEV
   ? React.lazy(() => import('./lib/dev/PlanPreview.tsx'))
   : null
+const EmptyPreview = import.meta.env.DEV
+  ? React.lazy(() => import('./lib/dev/EmptyPreview.tsx'))
+  : null
 import { Layout } from './components/Layout'
 import { MobileLayout } from './components/mobile/MobileLayout'
 import { SettingsModal } from './components/SettingsModal'
@@ -64,6 +67,14 @@ export default function App() {
     return (
       <React.Suspense fallback={null}>
         <PlanPreview />
+      </React.Suspense>
+    )
+  }
+
+  if (EmptyPreview && new URLSearchParams(window.location.search).get('empty') === '1') {
+    return (
+      <React.Suspense fallback={null}>
+        <EmptyPreview />
       </React.Suspense>
     )
   }

@@ -7,6 +7,7 @@ import { useAppStore } from '../../stores/appStore'
 import { api } from '../../api/client'
 import { toast } from '../../lib/toast'
 import { FolderOpen } from '@mui/icons-material'
+import { isLocalInstall } from '../../lib/openFolder'
 
 interface Props {
   onSelectSession: () => void
@@ -18,7 +19,7 @@ export function MobileSessionsPanel({ onSelectSession }: Props) {
     setActiveSession, setMessages, setSessionFiles,
     settings, repositories, setRepositories, setOpenFolderOpen,
   } = useAppStore()
-  const localInstall = !!settings && !settings.is_hosted
+  const localInstall = isLocalInstall(settings)
 
   const [search, setSearch]   = useState('')
   const [loading, setLoading] = useState(false)

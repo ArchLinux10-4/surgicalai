@@ -17,6 +17,7 @@ import { FileFilterTabs, NewBadge, FileKindGlyph, matchesFileFilter, fileCounts,
 import { applyStagedToFiles, latestStagedEdits, stagedCountsFor } from '../lib/stagedFiles'
 import { DownloadSessionButton } from './DownloadSessionButton'
 import { AddFromRepo, OpenFolderModal } from './Repositories'
+import { isLocalInstall } from '../lib/openFolder'
 
 // ── File icon helper ─────────────────────────────────────────────────────────
 const FILE_ICONS: Record<string, string> = {
@@ -323,7 +324,7 @@ function SessionList() {
   const { sessions, setSessions, activeSessions, setActiveSession, setMessages, streamingSessions, setSidebarPinned, settings, repositories, setRepositories, setOpenFolderOpen, setSettingsOpen, setSettingsInitialTab } = useAppStore()
   const [collapsedRepos, setCollapsedRepos] = useState<Set<string>>(new Set())
   const [menuRepoId, setMenuRepoId] = useState<string | null>(null)
-  const localInstall = !!settings && !settings.is_hosted
+  const localInstall = isLocalInstall(settings)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<any[]>([])
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
@@ -672,6 +673,7 @@ function SessionList() {
             className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-overlay px-2 py-1.5 text-[12px] font-semibold text-ink hover:border-accent/40 hover:text-accent transition-colors"
           >
             <FolderOpen sx={{ fontSize: 14 }} /> Open Folder
+            <kbd className="ml-auto text-[10px] opacity-50 font-mono">⌘O</kbd>
           </button>
         </div>
       ) : settings?.is_hosted ? (
