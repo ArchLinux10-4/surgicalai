@@ -653,6 +653,95 @@ def forced_edit_plan_from_run(session_id: str, run_id: str) -> list[dict]:
     return plan
 
 
+DEFER_REASON = (
+    "Deferred: time budget for this segment was reached, continuing in the next segment"
+)
+
+
+def is_retryable_reason(reason: str, verdict: str = "") -> bool:
+    """Whether a step may be retried in a follow-on segment."""
+    low = (reason or "").lower()
+    if verdict == "plan_coverage":
+        return True
+    if "time budget" in low or "timed out" in low:
+        return True
+    if "file changed since" in low:
+        return True
+    return False
+
+
+def follow_on_steps(
+    session_id: str,
+    run_id: str,
+    *,
+    eligible_keys: set[tuple[str, str]],
+) -> list[dict]:
+    """Subset of forced_edit_plan_from_run for automatic follow-on segments."""
+    norm_eligible = {
+        _norm_key(str(a or ""), str(b or "")) for a, b in eligible_keys
+    }
+    return [
+        s for s in forced_edit_plan_from_run(session_id, run_id)
+        if _norm_key(str(s.get("filename") or ""), str(s.get("symbol") or "")) in norm_eligible
+    ]
+
+
+def apply_segment_coverage(
+    session_id: str,
+    run_id: str,
+    coverage: dict,
+    segment_keys: set[tuple[str, str]],
+) -> list[dict]:
+    """Update only tasks in this segment; never touch cancelled tasks."""
+    missing = {
+        _norm_key(m.get("filename") or "", m.get("symbol") or "")
+        for m in (coverage or {}).get("missing") or []
+    }
+    pending = {}
+    for item in (coverage or {}).get("pending") or []:
+        pending[_norm_key(item.get("filename") or "", item.get("symbol") or "")] = (
+            item.get("reason") or "This step still needs work."
+        )
+    updated = []
+    for t in list_tasks(session_id, run_id):
+        if (t.get("source") or "") != "plan":
+            continue
+        key = _task_key(t)
+        if key not in segment_keys:
+            updated.append(t)
+            continue
+        if (t.get("status") or "") == "cancelled":
+            updated.append(t)
+            continue
+        if key in pending:
+            reason = plain_skip_reason({
+                "filename": t.get("filename") or "",
+                "symbol": t.get("symbol") or "",
+                "reason": pending[key],
+            })
+            update_task(t["id"], status="pending", verdict="", result_summary=reason)
+            t["status"] = "pending"
+            t["verdict"] = ""
+            t["result_summary"] = reason
+        elif key in missing:
+            update_task(
+                t["id"],
+                status="blocked",
+                verdict="plan_coverage",
+                result_summary="Planned step was not produced and was not skipped with a reason.",
+            )
+            t["status"] = "blocked"
+            t["verdict"] = "plan_coverage"
+        else:
+            update_task(t["id"], status="done", verdict="covered", result_summary="")
+            t["status"] = "done"
+            t["verdict"] = "covered"
+            t["result_summary"] = ""
+        updated.append(t)
+    updated.sort(key=lambda r: r.get("seq") or 0)
+    return updated
+
+
 _BUILD_RE = re.compile(
     r"\b(?:build|implement|execute|carry out)\b(?:\s+\w+){0,4}\s+\bplan\b",
     re.IGNORECASE,

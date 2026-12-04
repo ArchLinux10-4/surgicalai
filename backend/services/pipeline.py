@@ -18412,6 +18412,8 @@ async def run_natural_pipeline_stream(
     resume_file_content_snapshot: dict = None,
     resume_pause_id: str = None,
     plan_run_id: str = None,
+    segment_budget_s: float | None = None,
+    plan_step_timeouts: dict | None = None,
 ):
     """
     Natural conversation pipeline — Claude talks like Claude.
@@ -23083,7 +23085,12 @@ async def run_natural_pipeline_stream(
                 # so QA then finished at 899.8s, 0.1s before Railway severed
                 # the stream.  All work was lost.  Ship what already produced
                 # valid blocks; mark the rest skipped.
-                if _pipeline_over_budget():
+                _segment_over = (
+                    segment_budget_s is not None
+                    and (time.time() - _pipeline_t0) >= float(segment_budget_s)
+                )
+                if _pipeline_over_budget() or _segment_over:
+                    from services.plan_artifact import DEFER_REASON
                     _remaining_plan = _effective_plan[plan_idx:]
                     _dlog("plan_exec_deadline_skip",
                           session_id=session_id, user_id=user_id,
@@ -23091,17 +23098,32 @@ async def run_natural_pipeline_stream(
                           total_items=len(_effective_plan),
                           elapsed_s=round(time.time() - _pipeline_t0, 1),
                           deadline_s=PIPELINE_DEADLINE_S,
+                          segment_budget_s=segment_budget_s,
+                          segment_over=_segment_over,
                           remaining=[{"filename": ri.get("filename", ""),
                                       "symbol": ri.get("symbol", "")}
                                      for ri in _remaining_plan])
                     for ri in _remaining_plan:
+                        if _segment_over and not _pipeline_over_budget():
+                            _skip_reason = DEFER_REASON
+                        else:
+                            _skip_reason = (
+                                "Skipped — pipeline time budget reached "
+                                "before this edit could run"
+                            )
                         skipped_changes_struct.append({
                             "filename": ri.get("filename", ""),
                             "symbol": ri.get("symbol", ""),
-                            "reason": "Skipped — pipeline time budget reached before this edit could run",
+                            "reason": _skip_reason,
                         })
-                    yield sse({"type": "progress",
-                               "content": "⏱️ Time budget reached — shipping completed edits and skipping the rest."})
+                    if _segment_over and not _pipeline_over_budget():
+                        yield sse({"type": "build_deferred",
+                                   "content": {"remaining": len(_remaining_plan)}})
+                        yield sse({"type": "progress",
+                                   "content": "Segment time reached — continuing in the next segment."})
+                    else:
+                        yield sse({"type": "progress",
+                                   "content": "⏱️ Time budget reached — shipping completed edits and skipping the rest."})
                     break
 
                 p_filename = plan_item.get("filename", "")
@@ -23109,6 +23131,10 @@ async def run_natural_pipeline_stream(
                 p_description = plan_item.get("description", "")
                 if not p_filename or not p_symbol:
                     continue
+
+                _step_cap = float(
+                    (plan_step_timeouts or {}).get((p_filename, p_symbol), 120.0)
+                )
 
                 p_content = file_content_lookup_stream.get(p_filename, "")
                 if not p_content or plan_item.get("action") == "create":
@@ -23148,7 +23174,7 @@ async def run_natural_pipeline_stream(
                                 aclient, "claude-sonnet-5",
                                 p_filename, p_description, user_request,
                                 session_id, user_id,
-                                max_wait_s=max(5.0, min(120.0, _budget_left)),
+                                max_wait_s=max(5.0, min(_step_cap, _budget_left)),
                                 on_text=_step_stream.on_text if _step_stream else None,
                             ))
                             _create_start = time.monotonic()
@@ -23363,7 +23389,7 @@ async def run_natural_pipeline_stream(
                             p_filename, p_symbol, p_description,
                             p_content, p_smap, user_request,
                             session_id, user_id,
-                            max_wait_s=max(5.0, min(120.0, _budget_left)),
+                            max_wait_s=max(5.0, min(_step_cap, _budget_left)),
                             on_text=_on_text,
                         )
                     elif _is_grok_model(arch_model):
@@ -23383,7 +23409,7 @@ async def run_natural_pipeline_stream(
                             _chat_create, _dlog,
                             get_setting=get_setting,
                             session_id=session_id, user_id=user_id,
-                            max_wait_s=max(5.0, min(120.0, _budget_left)),
+                            max_wait_s=max(5.0, min(_step_cap, _budget_left)),
                             on_text=_on_text,
                         )
                     else:
@@ -23402,7 +23428,7 @@ async def run_natural_pipeline_stream(
                             _chat_create, _dlog,
                             get_setting=get_setting,
                             session_id=session_id, user_id=user_id,
-                            max_wait_s=max(5.0, min(120.0, _budget_left)),
+                            max_wait_s=max(5.0, min(_step_cap, _budget_left)),
                             on_text=_on_text,
                         )
                     _edit_task = asyncio.ensure_future(_edit_coro)

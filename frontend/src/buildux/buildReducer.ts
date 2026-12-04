@@ -416,6 +416,15 @@ function applyChunk(run: BuildRun, chunk: Chunk, streamSeq: number, now: number)
     upsertExecutionStep(run, String(chunk.task_id), String(chunk.filename || ''), String(chunk.symbol || ''), status, chunk.reason ? String(chunk.reason) : undefined)
     return
   }
+  if (type === 'build_segment') {
+    run.detail = `Segment ${chunk.segment ?? ''} · ${chunk.remaining ?? ''} steps remaining`
+    return
+  }
+  if (type === 'build_paused') {
+    reveal(run)
+    run.error = 'Anthropic credits paused this build. Add credits and press Build again.'
+    return
+  }
   if (type === 'plan_coverage') {
     finalize(run, 'done', now)
     return

@@ -156,10 +156,19 @@ export function PlanTracker({
     buildInFlight = true
     setBusy(true)
     const turnStarted = Date.now()
+    const reloadMessages = () => {
+      api.chat.getMessages(activeSessions).then((saved: any[]) => {
+        if (useAppStore.getState().activeSessions === activeSessions && saved?.length) {
+          useAppStore.getState().setMessages(saved)
+        }
+      }).catch(() => {})
+      api.sessionFiles.list(activeSessions).then(setSessionFiles).catch(() => {})
+      try { window.dispatchEvent(new CustomEvent('sai-applied-refresh')) } catch { /* noop */ }
+    }
     api.stream.implementPlan(
       activeSessions,
       planRunId,
-      (progress) => { /* progress already shown on Plan rows via events */ void progress },
+      (progress) => { void progress },
       (result) => {
         addMessage({
           id: Date.now().toString() + '_plan_impl',
@@ -175,7 +184,7 @@ export function PlanTracker({
       () => {
         buildInFlight = false
         setBusy(false)
-        api.sessionFiles.list(activeSessions).then(setSessionFiles).catch(() => {})
+        reloadMessages()
       },
       (err) => {
         buildInFlight = false
@@ -183,6 +192,7 @@ export function PlanTracker({
         toast.error('Implement failed', err)
       },
       applyPlanEvent,
+      reloadMessages,
     )
   }
   implementRef.current = () => { if (canImplement) implement() }
