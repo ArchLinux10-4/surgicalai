@@ -2,6 +2,7 @@ import type { StreamChunk, ProjectMemory, PromptTemplate, ImpactAnalysis, MultiF
 import { hydrateToolRows } from '../lib/toolActivity'
 import { dispatchStreamChunk, type StreamHandlers } from './streamDispatch'
 import type { StreamEvent } from './streamEvents'
+import { tapStreamStart } from '../buildux/streamTap.ts'
 
 const BASE = (import.meta.env.VITE_API_URL ?? '') + '/api'
 
@@ -747,6 +748,7 @@ export const api = {
         } = onThinking)
       }
       const controller = attachSteer(new AbortController(), () => sendToServer)
+      const tap = tapStreamStart(data.session_id, { kind: 'smart', mode: data.mode, message: data.message }, controller.signal)
       const tokens: string[] = []
       let doneCalled = false
       let _modelUsed = ''
@@ -755,6 +757,7 @@ export const api = {
       const fireDone = (sources?: any[]) => {
         if (doneCalled) return
         doneCalled = true
+        tap.end('done')
         if (sources?.length) onDoneSources?.(sources)
         onDone(tokens.join(''), _modelUsed)
       }
@@ -768,6 +771,7 @@ export const api = {
         } catch {
           return
         }
+        tap.chunk(chunk)
         const handlers: StreamHandlers = {
           onProgress,
           pushToken: (token) => { tokens.push(token); onToken(token) },
@@ -873,14 +877,16 @@ export const api = {
     ): SteerStream => {
       let sendToServer: ((msg: unknown) => void) | null = null
       const controller = attachSteer(new AbortController(), () => sendToServer)
+      const tap = tapStreamStart(data.session_id, { kind: 'task', taskId: data.task_id, runId: data.run_id }, controller.signal)
       let doneCalled = false
-      const fireDone = () => { if (!doneCalled) { doneCalled = true; onDone() } }
+      const fireDone = () => { if (!doneCalled) { doneCalled = true; tap.end('done'); onDone() } }
 
       // Transport-independent SSE line handler — shared by WS and fetch paths.
       const processLine = (line: string) => {
         if (!line.startsWith('data: ')) return
         try {
           const chunk = JSON.parse(line.slice(6))
+          tap.chunk(chunk)
           if (chunk.type === 'smart_result') onResult(JSON.parse(chunk.content))
           else if (chunk.type === 'done') fireDone()
           else if (chunk.type === 'error') onError(chunk.content)
@@ -1007,8 +1013,9 @@ export const api = {
       onPlan?: (event: any) => void,
     ): AbortController => {
       const controller = new AbortController()
+      const tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
       let doneCalled = false
-      const fireDone = () => { if (!doneCalled) { doneCalled = true; onDone() } }
+      const fireDone = () => { if (!doneCalled) { doneCalled = true; tap.end('done'); onDone() } }
       fetch(`${BASE}/chat/plans/implement`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
@@ -1028,6 +1035,7 @@ export const api = {
           if (!line.startsWith('data: ')) return
           try {
             const chunk = JSON.parse(line.slice(6))
+            tap.chunk(chunk)
             if (chunk.type === 'progress') onProgress(chunk.content)
             else if (chunk.type === 'smart_result') onResult(JSON.parse(chunk.content))
             else if (chunk.type === 'done') fireDone()

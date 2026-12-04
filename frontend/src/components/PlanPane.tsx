@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useAppStore } from '../stores/appStore'
 import { PlanTracker } from './PlanTracker'
+import { BuildLiveStack, BuildRunHeader } from '../buildux'
 
 const HEIGHT_KEY = 'surgicalai:planPaneHeight'
 
@@ -25,6 +26,7 @@ export function PlanPane({ compact = false, placement = 'dock' }: { compact?: bo
   const planPhase = useAppStore(s => s.planPhase)
   const planMarkdown = useAppStore(s => s.planMarkdown)
   const planVersion = useAppStore(s => s.planVersion)
+  const sessionId = useAppStore(s => s.activeSessions)
   const hasTasks = planPhase !== 'idle' && planTasks.length > 0
   const hasDoc = !!(planMarkdown || '').trim()
   const [collapsed, setCollapsed] = useState(false)
@@ -44,7 +46,11 @@ export function PlanPane({ compact = false, placement = 'dock' }: { compact?: bo
   if (placement === 'tab') {
     return (
       <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
-        <PlanTracker docked />
+        <BuildRunHeader sessionId={sessionId} />
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <PlanTracker docked />
+          <BuildLiveStack sessionId={sessionId} />
+        </div>
       </div>
     )
   }

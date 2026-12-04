@@ -60,4 +60,12 @@ describe('dispatchStreamChunk', () => {
     dispatchStreamChunk({ type: 'aws_done' } as any, handlers(calls))
     assert.deepEqual(calls, [])
   })
+
+  it('leaves build events to the stream tap', () => {
+    const calls: string[] = []
+    dispatchStreamChunk({ type: 'build_edit', id: 'b0' } as any, handlers(calls))
+    dispatchStreamChunk({ type: 'build_step', id: 0 } as any, handlers(calls))
+    dispatchStreamChunk({ type: 'build_steps', steps: [] } as any, handlers(calls))
+    assert.deepEqual(calls, [])
+  })
 })

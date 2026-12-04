@@ -22968,8 +22968,28 @@ async def run_natural_pipeline_stream(
                     "symbol": nxt.get("symbol") or "",
                 })
 
+            try:
+                _build_ux = get_setting("build_ux_events", "true") != "false"
+            except Exception:
+                _build_ux = False
+
+            def _build_step(plan_idx, status, kind, reason=""):
+                if not _build_ux:
+                    return None
+                try:
+                    from services.build_events import build_step_event
+                    return sse(build_step_event(plan_idx, status, kind, reason))
+                except Exception:
+                    return None
+
             yield sse({"type": "progress",
                        "content": f"Executing {len(_effective_plan)} planned edit(s)..."})
+            try:
+                if _build_ux:
+                    from services.build_events import build_steps_event, execution_steps
+                    yield sse(build_steps_event(execution_steps(_effective_plan, _grouped_plan)))
+            except Exception:
+                pass
             _missing_plan_names = []
             for _pi in _effective_plan:
                 _pfn = (_pi.get("filename") or "").strip()
@@ -23061,6 +23081,12 @@ async def run_natural_pipeline_stream(
                     _ev = _plan_step_event(p_filename, p_symbol, "running")
                     if _ev:
                         yield _ev
+                    try:
+                        _bs = _build_step(plan_idx, "running", "create")
+                        if _bs:
+                            yield _bs
+                    except Exception:
+                        pass
                     _created = None
                     _create_reason = ""
                     try:
@@ -23087,9 +23113,29 @@ async def run_natural_pipeline_stream(
                         new_file_blocks_raw.append(normalize_plan_new_file(_created, p_filename))
                         _plan_created_steps.append({"filename": p_filename, "symbol": p_symbol})
                         yield sse({"type": "progress", "content": f"✅ {p_filename} created"})
+                        try:
+                            if _build_ux:
+                                from services.build_events import build_edit_event
+                                _bev = build_edit_event(
+                                    step=plan_idx,
+                                    filename=p_filename,
+                                    symbol=p_symbol,
+                                    raw_edit=new_file_blocks_raw[-1],
+                                    kind="new_file",
+                                )
+                                if _bev:
+                                    yield sse(_bev)
+                        except Exception:
+                            pass
                         _ev = _plan_step_event(p_filename, p_symbol, "done")
                         if _ev:
                             yield _ev
+                        try:
+                            _bs = _build_step(plan_idx, "done", "create")
+                            if _bs:
+                                yield _bs
+                        except Exception:
+                            pass
                     else:
                         skipped_changes_struct.append({
                             "filename": p_filename,
@@ -23102,6 +23148,15 @@ async def run_natural_pipeline_stream(
                         )
                         if _ev:
                             yield _ev
+                        try:
+                            _bs = _build_step(
+                                plan_idx, "blocked", "create",
+                                _create_reason or f"Could not create {p_filename}.",
+                            )
+                            if _bs:
+                                yield _bs
+                        except Exception:
+                            pass
                     _adv = _advance_plan_step_event()
                     if _adv:
                         yield _adv
@@ -23189,6 +23244,12 @@ async def run_natural_pipeline_stream(
                 _ev = _plan_step_event(p_filename, p_symbol, "running")
                 if _ev:
                     yield _ev
+                try:
+                    _bs = _build_step(plan_idx, "running", "edit")
+                    if _bs:
+                        yield _bs
+                except Exception:
+                    pass
 
                 try:
                     # Run the edit as a task so we can emit progress heartbeats
@@ -23259,9 +23320,30 @@ async def run_natural_pipeline_stream(
                         _plan_answered_steps.append({"filename": p_filename, "symbol": p_symbol})
                         yield sse({"type": "progress",
                                    "content": f"✅ {p_symbol} complete"})
+                        try:
+                            if _build_ux:
+                                from services.build_events import build_edit_event
+                                _bev = build_edit_event(
+                                    step=plan_idx,
+                                    filename=p_filename,
+                                    symbol=p_symbol,
+                                    raw_edit=result_raw,
+                                    file_before=p_content,
+                                    repair=_repair_json,
+                                )
+                                if _bev:
+                                    yield sse(_bev)
+                        except Exception:
+                            pass
                         _ev = _plan_step_event(p_filename, p_symbol, "done")
                         if _ev:
                             yield _ev
+                        try:
+                            _bs = _build_step(plan_idx, "done", "edit")
+                            if _bs:
+                                yield _bs
+                        except Exception:
+                            pass
                         _adv = _advance_plan_step_event()
                         if _adv:
                             yield _adv
@@ -23411,6 +23493,15 @@ async def run_natural_pipeline_stream(
                         )
                         if _ev:
                             yield _ev
+                        try:
+                            _bs = _build_step(
+                                plan_idx, "blocked", "edit",
+                                "Focused edit call produced no valid edit block",
+                            )
+                            if _bs:
+                                yield _bs
+                        except Exception:
+                            pass
                         _adv = _advance_plan_step_event()
                         if _adv:
                             yield _adv
@@ -23426,6 +23517,12 @@ async def run_natural_pipeline_stream(
                     _ev = _plan_step_event(p_filename, p_symbol, "blocked", "symbol not found")
                     if _ev:
                         yield _ev
+                    try:
+                        _bs = _build_step(plan_idx, "blocked", "edit", "symbol not found")
+                        if _bs:
+                            yield _bs
+                    except Exception:
+                        pass
                     _adv = _advance_plan_step_event()
                     if _adv:
                         yield _adv
@@ -23444,6 +23541,15 @@ async def run_natural_pipeline_stream(
                     )
                     if _ev:
                         yield _ev
+                    try:
+                        _bs = _build_step(
+                            plan_idx, "blocked", "edit",
+                            f"timed out editing {p_symbol} in {p_filename}",
+                        )
+                        if _bs:
+                            yield _bs
+                    except Exception:
+                        pass
                     _adv = _advance_plan_step_event()
                     if _adv:
                         yield _adv

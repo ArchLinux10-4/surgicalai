@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { LiveEditCardState } from '../stores/appStore'
 import { liveDiff, splitLines, type DiffRow } from '../lib/liveDiff'
+import { isBuildUxEnabled } from '../buildux/flag'
 
 const ROW_WINDOW = 400
 
@@ -163,4 +164,9 @@ function LiveEditCardView({ card }: { card: LiveEditCardState }) {
   )
 }
 
-export const LiveEditCard = React.memo(LiveEditCardView)
+function LiveEditCardGate(props: { card: LiveEditCardState }) {
+  if (isBuildUxEnabled()) return null
+  return <LiveEditCardView {...props} />
+}
+
+export const LiveEditCard = React.memo(LiveEditCardGate)

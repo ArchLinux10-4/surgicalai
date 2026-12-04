@@ -18,6 +18,7 @@ import { AssistantMarkdown } from '../AssistantMarkdown'
 import { MobileDiffCard } from './MobileDiffCard'
 import { InlineDiffCard } from '../InlineDiffCard'
 import { LiveEditCard } from '../LiveEditCard'
+import { BuildLiveStack, BuildRunHeader } from '../../buildux'
 import { MobileModeSheet } from './MobileModeSheet'
 import {
   CHAT_MODES,
@@ -1963,6 +1964,7 @@ export function MobileChatPanel() {
         <PlanPane placement="tab" compact />
       ) : (
       <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto">
+        <BuildRunHeader sessionId={activeSessions} />
         {messages.length === 0 && !isStreaming ? (
           <EmptyHomeScreen />
         ) : (
@@ -2080,6 +2082,7 @@ export function MobileChatPanel() {
                 />
               </div>
             )}
+            <BuildLiveStack sessionId={activeSessions} isStreaming={isStreaming} />
             {isStreaming && (
               <StreamingBubble
                 text={streamingMsg}
