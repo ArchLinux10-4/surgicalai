@@ -22,13 +22,13 @@ const NO_PASTED: PastedBlock[] = []
 const NO_QUEUE: SteerQueueItem[] = []
 import { refreshRepoBranch } from './GitTerminalDock'
 import { AgentMissionControl } from './AgentMissionControl'
-import { PlanTracker, requestPlanBuild } from './PlanTracker'
-import { PlanPane } from './PlanPane'
+import { PlanCard } from './plan/PlanCard'
 import { BrowserTab } from '../browser/BrowserTab'
 import { BrowserApplyReload } from '../browser/BrowserApplyReload'
-import { planStatusBadge, planTabKey, shouldQueueAfterStart } from '../lib/planTab'
+import { shouldQueueAfterStart } from '../lib/planTab'
+import { isPlanReply } from '../lib/planCardModel'
 import { PlanQuestionsCard } from './PlanQuestionsCard'
-import { BuildLiveStack, BuildRunHeader } from '../buildux'
+import { BuildLiveStack, BuildRunHeader, useBuildRun } from '../buildux'
 import { normalizeQuestions } from '../lib/planQuestions'
 import { useTaskPolling } from '../hooks/useTaskPolling'
 import type { SessionFile, SmartResult } from '../types'
@@ -537,6 +537,8 @@ function CompactMarkerChip({ msg }: { msg: any }) {
 }
 
 function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { msg: any; sessionId: string; onRetryWithQA?: (reportText: string) => void; supersededKey?: string }) {
+  const planMarkdown = useAppStore((s) => s.planMarkdown)
+  const planTitle = useAppStore((s) => s.planTitle)
   const isUser = msg.role === 'user'
   const isSurgical = msg.message_type === 'surgical_result'
   const isNaturalResult = msg.message_type === 'natural_result'
@@ -584,6 +586,22 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { ms
   if (msg.role === 'assistant' && !msg.message_type && msg.content
       && /```plan_questions/i.test(msg.content) && !stripInternalTags(msg.content)) {
     return null
+  }
+
+  if (msg.role === 'assistant' && !msg.message_type && isPlanReply(msg.content || '', planMarkdown)) {
+    return (
+      <div className="flex items-start gap-3 px-4 py-3 group">
+        <AIAvatar />
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 mb-1">
+            <span className="text-[12px] font-semibold text-ink/80">SurgicalAI</span>
+            {msg._model && <span className="text-[9px] font-mono text-muted/60 bg-overlay/50 px-1.5 py-0.5 rounded">{msg._model}</span>}
+            <span className="text-[10px] text-faint opacity-0 group-hover:opacity-100 transition-opacity">{time}</span>
+          </div>
+          <p className="text-[13px] text-muted">Created plan: {planTitle || 'Plan'}</p>
+        </div>
+      </div>
+    )
   }
 
   let surgicalResult: SmartResult | null = null
@@ -1504,36 +1522,10 @@ export function ChatPanel() {
     return 'edit'
   }
   const [chatMode, setChatMode] = useState<ChatMode>(readChatMode)
-  const planTasks = useAppStore(s => s.planTasks)
-  const planPhase = useAppStore(s => s.planPhase)
-  const planRunId = useAppStore(s => s.planRunId)
-  const planMarkdown = useAppStore(s => s.planMarkdown)
-  const hasPlan = planPhase !== 'idle' && (planTasks.length > 0 || !!(planMarkdown || '').trim())
-  const [planTabHidden, setPlanTabHidden] = useState(false)
-  const [chatView, setChatView] = useState<'chat' | 'plan'>('chat')
+  const planRun = useBuildRun(activeSessions)
+  const isPlanRun = planRun?.kind === 'plan'
   const hosted = !!settings?.is_hosted
-  const view: 'chat' | 'plan' | 'browser' = browserOpen && !hosted ? 'browser' : chatView
-  useEffect(() => {
-    if (!activeSessions) return
-    try {
-      setPlanTabHidden(localStorage.getItem(planTabKey(activeSessions)) === '1')
-    } catch { setPlanTabHidden(false) }
-    setChatView('chat')
-  }, [activeSessions])
-  const openPlanTab = () => {
-    setPlanTabHidden(false)
-    setChatView('plan')
-    if (activeSessions) {
-      try { localStorage.removeItem(planTabKey(activeSessions)) } catch { /* ignore */ }
-    }
-  }
-  const closePlanTab = () => {
-    setPlanTabHidden(true)
-    setChatView('chat')
-    if (activeSessions) {
-      try { localStorage.setItem(planTabKey(activeSessions), '1') } catch { /* ignore */ }
-    }
-  }
+  const view: 'chat' | 'browser' = browserOpen && !hosted ? 'browser' : 'chat'
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
   // Dismissible Agent+non-Claude warning banner — resets whenever the mode or
   // architect model changes, so it can't stay hidden after the condition that
@@ -3372,46 +3364,22 @@ export function ChatPanel() {
           <span className="text-sm font-semibold text-ink">
             SurgicalAI
           </span>
-          {((hasPlan && !planTabHidden) || !hosted) && (
+          {!hosted && (
             <div className="flex items-center gap-0.5 ml-1">
               <button
                 type="button"
-                onClick={() => { setBrowserOpen(false); setChatView('chat') }}
+                onClick={() => { setBrowserOpen(false) }}
                 className={`text-[12px] font-semibold px-2 py-0.5 rounded-md ${view === 'chat' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
               >
                 Chat
               </button>
-              {hasPlan && !planTabHidden && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => { setBrowserOpen(false); setChatView('plan') }}
-                    className={`text-[12px] font-semibold px-2 py-0.5 rounded-md inline-flex items-center gap-1 ${view === 'plan' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
-                  >
-                    Plan
-                    {planStatusBadge(planPhase, planTasks) && (
-                      <span className="text-[10px] font-medium text-accent">{planStatusBadge(planPhase, planTasks)}</span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={closePlanTab}
-                    title="Close plan"
-                    className="text-[12px] text-muted hover:text-ink px-1"
-                  >
-                    ×
-                  </button>
-                </>
-              )}
-              {!hosted && (
-                <button
-                  type="button"
-                  onClick={() => setBrowserOpen(true)}
-                  className={`text-[12px] font-semibold px-2 py-0.5 rounded-md ${view === 'browser' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
-                >
-                  Browser
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setBrowserOpen(true)}
+                className={`text-[12px] font-semibold px-2 py-0.5 rounded-md ${view === 'browser' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
+              >
+                Browser
+              </button>
               {view === 'browser' && (
                 <button
                   type="button"
@@ -3423,15 +3391,6 @@ export function ChatPanel() {
                 </button>
               )}
             </div>
-          )}
-          {hasPlan && planTabHidden && (
-            <button
-              type="button"
-              onClick={() => { setBrowserOpen(false); openPlanTab() }}
-              className="text-[12px] font-semibold px-2 py-0.5 rounded-md text-muted hover:text-ink border border-border"
-            >
-              Plan
-            </button>
           )}
         </div>
         <div className="flex items-center gap-1.5">
@@ -3549,11 +3508,9 @@ export function ChatPanel() {
 
       {view === 'browser' ? (
         <BrowserTab />
-      ) : hasPlan && chatView === 'plan' && !planTabHidden ? (
-        <PlanPane placement="tab" />
       ) : (
       <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto" style={{ overflowAnchor: 'none' }}>
-        <BuildRunHeader sessionId={activeSessions} />
+        {!isPlanRun ? <BuildRunHeader sessionId={activeSessions} /> : null}
         {messages.length === 0 && !isStreaming ? (
           <div className="min-h-full flex flex-col">
             <EmptyState onUpload={() => fileInputRef.current?.click()} />
@@ -3630,7 +3587,7 @@ export function ChatPanel() {
                 }}
               />
             )}
-            <PlanTracker hintOnly emptyHint={effectiveMode === 'plan' && !planQuestionsToShow} />
+            <PlanCard />
             {activeSessions && provisionalEdits[activeSessions] && (
               <div className="px-4">
                 <InlineDiffCard result={provisionalEdits[activeSessions]} sessionId={activeSessions} />
@@ -3783,44 +3740,10 @@ export function ChatPanel() {
 
         {/* Persistent mode chip — always in direct line of sight before typing,
             so the active mode is never buried in a toolbar dropdown. */}
-        {planPhase === 'implementing' && (
-          <div className="mb-1.5 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={openPlanTab}
-              className="text-left text-[12px] text-accent font-medium"
-            >
-              {(() => {
-                const running = planTasks.find(t => t.status === 'running')
-                const index = running ? planTasks.indexOf(running) + 1 : planTasks.filter(t => t.status === 'done').length
-                const where = running ? ` · ${running.filename || running.title} · ${running.symbol}` : ''
-                return `Step ${index} of ${planTasks.length}${where} · View plan`
-              })()}
-            </button>
-            {planRunId && (
-              <button
-                type="button"
-                onClick={() => { api.stream.stopBuild(planRunId).catch(() => {}) }}
-                className="text-[12px] font-medium text-danger"
-              >
-                Stop
-              </button>
-            )}
-          </div>
-        )}
-        {(planPhase === 'ready' || planPhase === 'blocked') && planTasks.some(t => t.status === 'pending' || t.status === 'blocked') && (
-          <button
-            type="button"
-            onClick={() => { openPlanTab(); requestPlanBuild() }}
-            className="mb-1.5 text-left text-[12px] text-accent font-medium"
-          >
-            Build from plan · {planTasks.filter(t => t.status === 'pending' || t.status === 'blocked').length} step{planTasks.filter(t => t.status === 'pending' || t.status === 'blocked').length === 1 ? '' : 's'} left
-          </button>
-        )}
         <div className="mb-1.5 flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => { if (effectiveMode === 'plan' && hasPlan) openPlanTab() }}
+            onClick={() => setModeMenuOpen((v) => !v)}
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${MODE_COLOR[effectiveMode].bg} ${MODE_COLOR[effectiveMode].text}`}
           >
             {(() => { const I = MODE_META[effectiveMode].icon; return <I sx={{ fontSize: 11 }} /> })()}

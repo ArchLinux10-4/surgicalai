@@ -1,0 +1,198 @@
+import { useEffect, useState } from 'react'
+import Check from '@mui/icons-material/Check'
+import DescriptionOutlined from '@mui/icons-material/DescriptionOutlined'
+import ErrorOutline from '@mui/icons-material/ErrorOutline'
+import ExpandMore from '@mui/icons-material/ExpandMore'
+import { useAppStore } from '../../stores/appStore'
+import {
+  planAction,
+  planBody,
+  planOverview,
+  rowNote,
+  rowState,
+  rowText,
+  todoSummary,
+} from '../../lib/planCardModel'
+import { usePlanBuild } from '../../lib/usePlanBuild'
+import { AssistantMarkdown } from '../AssistantMarkdown'
+import type { PlanTask } from '../../types'
+
+const PRIMARY_BTN =
+  'text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-accent hover:bg-accent/90 disabled:opacity-50 min-h-[44px] sm:min-h-0'
+
+function basename(path: string): string {
+  const p = (path || '').trim()
+  if (!p) return ''
+  return p.split(/[/\\]/).pop() || p
+}
+
+function RowIcon({ state }: { state: ReturnType<typeof rowState> }) {
+  if (state === 'done') {
+    return (
+      <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center" aria-label="Done">
+        <Check sx={{ fontSize: 14 }} className="text-success" />
+      </span>
+    )
+  }
+  if (state === 'running') {
+    return (
+      <span
+        className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-accent border-t-transparent animate-spin motion-reduce:animate-none"
+        aria-label="In progress"
+      />
+    )
+  }
+  if (state === 'blocked') {
+    return (
+      <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center" aria-label="Needs work">
+        <ErrorOutline sx={{ fontSize: 14 }} className="text-danger" />
+      </span>
+    )
+  }
+  return (
+    <span
+      className="h-3.5 w-3.5 shrink-0 rounded-full border border-faint"
+      aria-label="Not started"
+    />
+  )
+}
+
+function TodoRow({ task, phase }: { task: PlanTask; phase: string }) {
+  const state = rowState(task, phase as any)
+  const note = rowNote(task, state)
+  const file = basename(task.filename)
+  return (
+    <li role="listitem" className="px-3 py-2.5 min-h-[44px] sm:min-h-0">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5">
+          <RowIcon state={state} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start gap-2">
+            <span className="text-[13px] text-ink leading-snug">{rowText(task)}</span>
+            {file ? (
+              <span className="ml-auto shrink-0 font-mono text-[10px] text-muted truncate max-w-[38%]" title={task.filename}>
+                {file}
+              </span>
+            ) : null}
+          </div>
+          {task.delivered && (task.added || task.removed) ? (
+            <div className="mt-0.5 text-[11px] font-mono text-muted tabular-nums">
+              +{task.added || 0} −{task.removed || 0}
+            </div>
+          ) : null}
+          {note ? (
+            <div className="mt-0.5 text-[11px] text-danger/90 leading-snug">{note}</div>
+          ) : null}
+        </div>
+      </div>
+    </li>
+  )
+}
+
+export function PlanCard() {
+  const planTasks = useAppStore((s) => s.planTasks)
+  const planPhase = useAppStore((s) => s.planPhase)
+  const planMarkdown = useAppStore((s) => s.planMarkdown)
+  const planTitle = useAppStore((s) => s.planTitle)
+  const { busy, downloading, build, stop, download } = usePlanBuild()
+  const [docOpen, setDocOpen] = useState(false)
+  const [todosOpen, setTodosOpen] = useState(planPhase !== 'complete')
+
+  useEffect(() => {
+    if (planPhase === 'complete') setTodosOpen(false)
+    else setTodosOpen(true)
+  }, [planPhase])
+
+  const hasDoc = !!(planMarkdown || '').trim()
+  const hasTasks = planPhase !== 'idle' && planTasks.length > 0
+  if (planPhase === 'idle' || (!hasTasks && !hasDoc)) return null
+
+  const action = planAction(planPhase, planTasks, busy)
+  const overview = planOverview(planMarkdown)
+  const body = planBody(planMarkdown)
+  const summary = todoSummary(planPhase, planTasks)
+
+  return (
+    <div className="mx-3 mb-2 rounded-xl border border-border bg-surface overflow-hidden animate-slide-up motion-reduce:animate-none">
+      <div className="flex items-center gap-2 px-3 py-2.5 border-b border-border/60">
+        <DescriptionOutlined sx={{ fontSize: 16 }} className="text-muted shrink-0" aria-hidden />
+        <span className="text-[11px] font-medium text-muted uppercase tracking-wide">Plan</span>
+        <span className="flex-1" />
+        {action.kind === 'stop' ? (
+          <button type="button" className="btn-danger min-h-[44px] sm:min-h-0" onClick={() => { void stop() }}>
+            {action.label}
+          </button>
+        ) : null}
+        {action.kind === 'build' || action.kind === 'retry' ? (
+          <button
+            type="button"
+            className={PRIMARY_BTN}
+            disabled={action.disabled}
+            onClick={build}
+          >
+            {busy ? 'Building…' : action.label}
+          </button>
+        ) : null}
+      </div>
+
+      <div className="px-3 py-3">
+        <h3 className="text-[14px] font-semibold text-ink leading-snug">{planTitle || 'Plan'}</h3>
+        {overview ? (
+          <p className="mt-1.5 text-[13px] text-muted leading-snug line-clamp-3">{overview}</p>
+        ) : null}
+        {body ? (
+          <button
+            type="button"
+            className="mt-2 text-[12px] font-medium text-accent hover:underline min-h-[44px] sm:min-h-0"
+            aria-expanded={docOpen}
+            onClick={() => setDocOpen((v) => !v)}
+          >
+            {docOpen ? 'Hide plan' : 'View plan'}
+          </button>
+        ) : null}
+      </div>
+
+      {docOpen && body ? (
+        <div className="border-t border-border px-3 py-2">
+          <AssistantMarkdown text={body} density="compact" />
+          <button
+            type="button"
+            className="btn-ghost mt-2"
+            disabled={downloading}
+            onClick={() => { void download() }}
+          >
+            {downloading ? '…' : 'Download .md'}
+          </button>
+        </div>
+      ) : null}
+
+      {hasTasks ? (
+        <div className="border-t border-border">
+          <button
+            type="button"
+            className="flex w-full min-h-[44px] items-center gap-2 px-3 py-2.5 text-left hover:bg-overlay/40 sm:min-h-0"
+            aria-expanded={todosOpen}
+            onClick={() => setTodosOpen((v) => !v)}
+          >
+            <ExpandMore
+              sx={{ fontSize: 18 }}
+              className="text-muted shrink-0"
+              style={{ transform: todosOpen ? 'rotate(180deg)' : undefined }}
+            />
+            <span className="text-[13px] font-medium text-ink" aria-live="polite">
+              {summary || 'To-dos'}
+            </span>
+          </button>
+          {todosOpen ? (
+            <ul className="divide-y divide-border/40" role="list">
+              {planTasks.map((t) => (
+                <TodoRow key={t.id} task={t} phase={planPhase} />
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}

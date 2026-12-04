@@ -1,0 +1,122 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  isPlanReply,
+  planAction,
+  planOverview,
+  rowState,
+  todoSummary,
+} from './planCardModel.ts'
+import type { PlanTask } from '../types/index.ts'
+
+const task = (partial: Partial<PlanTask> & Pick<PlanTask, 'id'>): PlanTask => ({
+  seq: 1,
+  title: 'title',
+  detail: '',
+  filename: 'a.ts',
+  symbol: 'X',
+  status: 'pending',
+  ...partial,
+})
+
+describe('planOverview', () => {
+  it('skips headings and returns first prose paragraph', () => {
+    const md = '# Dark mode\n\nAdds a theme store and persists the choice.\n\n- step 1'
+    assert.equal(planOverview(md), 'Adds a theme store and persists the choice.')
+  })
+
+  it('strips implementation_plan fence', () => {
+    const md = 'Intro line.\n```implementation_plan\n[]\n```'
+    assert.equal(planOverview(md), 'Intro line.')
+  })
+
+  it('clamps long overview', () => {
+    const long = 'x'.repeat(400)
+    assert.equal(planOverview(`# T\n\n${long}`, 50).length, 50)
+    assert.match(planOverview(`# T\n\n${long}`, 50), /…$/)
+  })
+})
+
+describe('rowState', () => {
+  it('maps task statuses', () => {
+    assert.equal(rowState(task({ id: '1', status: 'done' }), 'ready'), 'done')
+    assert.equal(rowState(task({ id: '1', status: 'running' }), 'implementing'), 'running')
+    assert.equal(rowState(task({ id: '1', status: 'blocked' }), 'ready'), 'blocked')
+    assert.equal(rowState(task({ id: '1', status: 'error' }), 'ready'), 'blocked')
+  })
+
+  it('treats pending with summary as blocked when not implementing', () => {
+    assert.equal(
+      rowState(task({ id: '1', status: 'pending', result_summary: 'missing' }), 'ready'),
+      'blocked',
+    )
+    assert.equal(
+      rowState(task({ id: '1', status: 'pending', result_summary: 'missing' }), 'implementing'),
+      'pending',
+    )
+  })
+})
+
+describe('planAction', () => {
+  const pending = [task({ id: '1', status: 'pending' })]
+
+  it('offers stop while implementing', () => {
+    assert.deepEqual(planAction('implementing', pending, true), {
+      kind: 'stop',
+      label: 'Stop',
+      disabled: false,
+    })
+  })
+
+  it('offers build when ready with pending', () => {
+    assert.deepEqual(planAction('ready', pending, false), {
+      kind: 'build',
+      label: 'Build',
+      disabled: false,
+    })
+  })
+
+  it('offers retry when some done and some pending', () => {
+    const tasks = [
+      task({ id: '1', status: 'done' }),
+      task({ id: '2', status: 'pending' }),
+    ]
+    assert.deepEqual(planAction('blocked', tasks, false), {
+      kind: 'retry',
+      label: 'Retry remaining',
+      disabled: false,
+    })
+  })
+
+  it('hides action when complete', () => {
+    assert.equal(planAction('complete', [task({ id: '1', status: 'done' })], false).kind, 'none')
+  })
+})
+
+describe('todoSummary', () => {
+  it('returns phase-appropriate labels', () => {
+    const tasks = [
+      task({ id: '1', status: 'done', delivered: true }),
+      task({ id: '2', status: 'pending' }),
+    ]
+    assert.equal(todoSummary('complete', tasks), 'All done')
+    assert.equal(todoSummary('implementing', tasks), 'Building 1 of 2')
+    assert.equal(todoSummary('ready', [task({ id: '1', status: 'pending' })]), '1 to-do')
+    assert.equal(
+      todoSummary('ready', [task({ id: '1', status: 'pending', result_summary: 'fail' })]),
+      '1 need work',
+    )
+  })
+})
+
+describe('isPlanReply', () => {
+  it('matches normalized plan document text', () => {
+    const doc = '# Plan\n\nSame body.\n```implementation_plan\n[]\n```'
+    const msg = '  # Plan \n\n Same body. '
+    assert.equal(isPlanReply(msg, doc), true)
+  })
+
+  it('rejects different revision', () => {
+    assert.equal(isPlanReply('Old plan text', 'New plan text'), false)
+  })
+})

@@ -1,0 +1,113 @@
+import type { PlanTask, PlanPhase } from '../types/index.ts'
+import { stripInternalTags } from './prepareAssistantMarkdown.ts'
+
+export type RowState = 'pending' | 'running' | 'done' | 'blocked'
+export type ActionKind = 'build' | 'retry' | 'stop' | 'none'
+
+export function planBody(markdown: string): string {
+  return stripInternalTags(markdown || '').trim()
+}
+
+function normalizeText(text: string): string {
+  return (text || '').replace(/\s+/g, ' ').trim()
+}
+
+export function planOverview(markdown: string, max = 280): string {
+  const body = planBody(markdown)
+  if (!body) return ''
+  const blocks = body.split(/\n\s*\n/)
+  for (const block of blocks) {
+    const line = block.split('\n').find((l) => {
+      const s = l.trim()
+      if (!s) return false
+      if (/^#{1,6}\s/.test(s)) return false
+      if (/^[-*+]\s/.test(s)) return false
+      if (/^>\s/.test(s)) return false
+      if (/^\|/.test(s)) return false
+      if (/^```/.test(s)) return false
+      if (/^\d+\.\s/.test(s)) return false
+      return true
+    })
+    if (!line) continue
+    const plain = line
+      .trim()
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    if (plain) {
+      if (plain.length <= max) return plain
+      return `${plain.slice(0, max - 1)}…`
+    }
+  }
+  return ''
+}
+
+export function rowState(t: PlanTask, phase: PlanPhase): RowState {
+  if (t.status === 'done') return 'done'
+  if (t.status === 'running') return 'running'
+  if (t.status === 'blocked' || t.status === 'error') return 'blocked'
+  if (t.status === 'pending' && (t.result_summary || '').trim() && phase !== 'implementing') {
+    return 'blocked'
+  }
+  return 'pending'
+}
+
+export function rowText(t: PlanTask): string {
+  return (t.detail || '').trim() || t.title || ''
+}
+
+export function rowNote(t: PlanTask, state: RowState): string {
+  if (state !== 'blocked') return ''
+  return (t.result_summary || '').trim() || 'This step was not produced.'
+}
+
+function needsWorkCount(tasks: PlanTask[]): number {
+  return tasks.filter(
+    (t) =>
+      t.status === 'blocked' ||
+      t.status === 'error' ||
+      (t.status === 'pending' && (t.result_summary || '').trim()),
+  ).length
+}
+
+export function planAction(
+  phase: PlanPhase,
+  tasks: PlanTask[],
+  busy: boolean,
+): { kind: ActionKind; label: string; disabled: boolean } {
+  if (phase === 'implementing') {
+    return { kind: 'stop', label: 'Stop', disabled: false }
+  }
+  if (phase === 'ready' || phase === 'blocked') {
+    const actionable = tasks.some((t) => t.status === 'pending' || t.status === 'blocked')
+    if (actionable) {
+      const retry = tasks.some((t) => t.status === 'done')
+      return {
+        kind: retry ? 'retry' : 'build',
+        label: retry ? 'Retry remaining' : 'Build',
+        disabled: busy,
+      }
+    }
+  }
+  return { kind: 'none', label: '', disabled: false }
+}
+
+export function todoSummary(phase: PlanPhase, tasks: PlanTask[]): string {
+  const total = tasks.length
+  const done = tasks.filter((t) => t.status === 'done').length
+  const delivered = tasks.filter((t) => t.delivered).length
+  const meter = phase === 'implementing' ? delivered || done : done
+  if (phase === 'complete') return 'All done'
+  if (phase === 'implementing') return `Building ${meter} of ${total}`
+  const open = needsWorkCount(tasks)
+  if (open > 0) return `${open} need work`
+  if (total > 0) return `${total} to-do${total === 1 ? '' : 's'}`
+  return ''
+}
+
+export function isPlanReply(messageContent: string, planMarkdown: string): boolean {
+  const a = normalizeText(stripInternalTags(messageContent || ''))
+  const b = normalizeText(stripInternalTags(planMarkdown || ''))
+  if (!a || !b) return false
+  return a === b
+}

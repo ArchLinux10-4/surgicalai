@@ -16552,8 +16552,10 @@ def grok_natural_system():
     return _NATURAL_HEAD + _NATURAL_TAIL
 
 
+from services.best_practices import BUILD_BEST_PRACTICES
+
 _NATURAL_TAG = _natural_tag("claude")
-_NATURAL_TAIL = "\n" + _CODE_QUALITY_SECTION
+_NATURAL_TAIL = "\n" + BUILD_BEST_PRACTICES + "\n" + _CODE_QUALITY_SECTION
 NATURAL_SYSTEM = _NATURAL_HEAD + _NATURAL_TAG + _NATURAL_TAIL
 
 
@@ -18115,6 +18117,8 @@ async def _execute_single_edit(
         "- The JSON must have: filename, symbol, description, new_code (and optionally old_code, "
         "or edit_start_line + edit_end_line)\n"
         "- Do NOT produce explanatory text outside the <surgical_edit> block\n"
+        "\n\n"
+        + BUILD_BEST_PRACTICES
     )
 
     # For large files, show a focused window around the target symbol

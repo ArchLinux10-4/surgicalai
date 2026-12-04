@@ -123,9 +123,9 @@ def build_grok_ask_plan_reinforcement(mode: str) -> str:
     )
     if label == "PLAN":
         plan_extra = (
-            " Include ## Best practices and fenced code examples of the code "
-            "that should be written under each step (in the markdown body, "
-            "before the fence). Those examples are illustrative only."
+            " Follow the Best practices section rules in the plan directive. "
+            "Include fenced code examples of the code that should be written under each step "
+            "(in the markdown body, before the fence). Those examples are illustrative only."
         )
         plan_json = (
             " Unless you are asking clarifying questions as allowed in the "

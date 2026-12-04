@@ -544,6 +544,8 @@ async def execute_single_edit_grok(
             sym_lines.append(f"  [{s.symbol_type.value}] {s.full_path:<45} L{s.start_line}\u2013{s.end_line}  ({size}L)")
         sym_index = "SYMBOL INDEX:\n" + "\n".join(sym_lines) + "\n\n"
 
+    from services.best_practices import BUILD_BEST_PRACTICES
+
     focused_system = (
         "You are SurgicalAI. Produce exactly ONE <surgical_edit> block for the requested change.\n\n"
         "Rules:\n"
@@ -556,6 +558,8 @@ async def execute_single_edit_grok(
         "- The JSON must have: filename, symbol, description, new_code (and optionally old_code, "
         "or edit_start_line + edit_end_line)\n"
         "- Do NOT produce explanatory text outside the <surgical_edit> block\n"
+        "\n\n"
+        + BUILD_BEST_PRACTICES
     )
 
     file_lines = file_content.splitlines()

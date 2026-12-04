@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { Check, EditOutlined, HelpOutline } from '@mui/icons-material'
+import { Check, EditOutlined } from '@mui/icons-material'
 import {
   MAX_CUSTOM_ANSWER_CHARS,
   formatAnswers,
@@ -172,8 +172,6 @@ export function PlanQuestionsCard({ questions, onSubmit, canAutoFocus }: Props) 
     }
   }
 
-  const dots = useMemo(() => Array.from({ length: total }, (_, i) => i), [total])
-
   if (!q) return null
 
   const customValue = answer?.kind === 'custom' ? answer.value ?? '' : ''
@@ -189,7 +187,7 @@ export function PlanQuestionsCard({ questions, onSubmit, canAutoFocus }: Props) 
       aria-label={total > 1 ? 'Clarifying questions' : 'Clarifying question'}
       onKeyDown={onRootKeyDown}
       className={
-        'mx-3 mb-2 rounded-xl border border-purple/40 bg-surface/70 backdrop-blur-sm overflow-hidden ' +
+        'mx-3 mb-2 rounded-xl border border-border bg-surface overflow-hidden ' +
         'animate-slide-up motion-reduce:animate-none'
       }
     >
@@ -198,26 +196,9 @@ export function PlanQuestionsCard({ questions, onSubmit, canAutoFocus }: Props) 
       </div>
 
       <div className="flex items-center gap-2 px-3.5 pt-2.5">
-        <HelpOutline sx={{ fontSize: 15 }} className="text-purple" aria-hidden />
-        <span className="text-[11px] font-bold uppercase tracking-wide text-purple">
-          {total > 1 ? 'Clarifying questions' : 'Quick question'}
+        <span className="text-[11px] font-medium text-muted">
+          {total > 1 ? `Question ${state.index + 1} of ${total}` : 'Question'}
         </span>
-        {total > 1 && (
-          <span className="flex items-center gap-1 ml-1" aria-hidden>
-            {dots.map((i) => (
-              <span
-                key={i}
-                className={
-                  'h-1.5 rounded-full transition-all duration-200 ' +
-                  (i === state.index ? 'w-4 bg-purple' : i < state.index ? 'w-1.5 bg-purple/60' : 'w-1.5 bg-border')
-                }
-              />
-            ))}
-          </span>
-        )}
-        {total > 1 && (
-          <span className="text-[11px] text-muted tabular-nums">{state.index + 1} of {total}</span>
-        )}
         <button
           type="button"
           onClick={skipAll}
@@ -251,27 +232,25 @@ export function PlanQuestionsCard({ questions, onSubmit, canAutoFocus }: Props) 
                     'w-full text-left flex items-start gap-2.5 rounded-lg border px-3 py-2 transition-all duration-150 outline-none ' +
                     'focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60 ' +
                     (selected
-                      ? 'border-purple bg-purple/10 ring-1 ring-purple/40'
-                      : 'border-border bg-base/40 hover:bg-overlay hover:border-purple/40') +
+                      ? 'border-ink/40 bg-overlay'
+                      : 'border-border bg-base/40 hover:bg-overlay hover:border-border') +
                     ` ${MIN_TOUCH}`
                   }
                 >
                   <span
                     className={
-                      'mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded border text-[10px] font-mono ' +
-                      (selected ? 'border-purple bg-purple text-base' : 'border-border text-muted')
+                      'mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded border text-[10px] font-semibold ' +
+                      (selected ? 'border-ink/50 bg-overlay text-ink' : 'border-border text-muted')
                     }
                     aria-hidden
                   >
-                    {selected ? <Check sx={{ fontSize: 13 }} /> : i + 1}
+                    {selected ? <Check sx={{ fontSize: 13 }} /> : String.fromCharCode(97 + i)}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[13px] font-semibold text-ink">{opt.label}</span>
                       {opt.recommended && (
-                        <span className="rounded-full border border-purple/30 bg-purple/10 px-1.5 py-px text-[10px] font-semibold text-purple">
-                          Recommended
-                        </span>
+                        <span className="text-[11px] text-muted">(recommended)</span>
                       )}
                     </span>
                     {opt.description && (
@@ -294,15 +273,15 @@ export function PlanQuestionsCard({ questions, onSubmit, canAutoFocus }: Props) 
                 'w-full text-left flex items-center gap-2.5 rounded-lg border px-3 py-2 transition-all duration-150 outline-none ' +
                 'focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60 ' +
                 (showInput
-                  ? 'border-purple bg-purple/10 ring-1 ring-purple/40'
-                  : 'border-dashed border-border bg-transparent hover:bg-overlay hover:border-purple/40') +
+                  ? 'border-ink/40 bg-overlay'
+                  : 'border-dashed border-border bg-transparent hover:bg-overlay hover:border-border') +
                 ` ${MIN_TOUCH}`
               }
             >
               <span
                 className={
                   'flex h-5 w-5 flex-shrink-0 items-center justify-center rounded border ' +
-                  (showInput ? 'border-purple bg-purple text-base' : 'border-border text-muted')
+                  (showInput ? 'border-ink/50 bg-overlay text-ink' : 'border-border text-muted')
                 }
                 aria-hidden
               >
@@ -352,16 +331,11 @@ export function PlanQuestionsCard({ questions, onSubmit, canAutoFocus }: Props) 
             type="button"
             onClick={advanceOrSend}
             disabled={submitted}
-            className={`text-[12px] font-semibold px-3 py-1.5 rounded-lg bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-50 ${MIN_TOUCH}`}
+            className={`text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-accent hover:bg-accent/90 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-50 ${MIN_TOUCH}`}
           >
-            {last ? (answeredCount > 0 ? 'Send answers' : 'Continue without answering') : 'Next'}
+            {last ? (answeredCount > 0 ? 'Send answers' : 'Continue without answering') : 'Continue'}
           </button>
         </div>
-        {!openTextOnly && q.options.length > 0 && (
-          <p className="mt-2 hidden text-[10px] text-faint sm:block">
-            Press 1{q.options.length > 1 ? ' or 2' : ''} to choose, Enter to continue, Esc to skip all.
-          </p>
-        )}
       </div>
     </div>
   )

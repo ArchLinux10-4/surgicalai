@@ -19,7 +19,7 @@ import { AssistantMarkdown } from '../AssistantMarkdown'
 import { MobileDiffCard } from './MobileDiffCard'
 import { InlineDiffCard } from '../InlineDiffCard'
 import { LiveEditCard } from '../LiveEditCard'
-import { BuildLiveStack, BuildRunHeader } from '../../buildux'
+import { BuildLiveStack, BuildRunHeader, useBuildRun } from '../../buildux'
 import { MobileModeSheet } from './MobileModeSheet'
 import {
   CHAT_MODES,
@@ -38,9 +38,8 @@ import { SessionFilesTray } from '../SessionFilesTray'
 import { GitHubBranchChip } from '../GitHubBranchChip'
 import { RepoChip } from '../Repositories'
 import { AgentMissionControl } from '../AgentMissionControl'
-import { PlanTracker } from '../PlanTracker'
-import { PlanPane } from '../PlanPane'
-import { planStatusBadge, planTabKey } from '../../lib/planTab'
+import { PlanCard } from '../plan/PlanCard'
+import { isPlanReply } from '../../lib/planCardModel'
 import { AwsTerminalDock } from '../AwsTerminalDock'
 import { LocalTerminalDock } from '../LocalTerminalDock'
 import { GitTerminalDock, refreshRepoBranch } from '../GitTerminalDock'
@@ -242,6 +241,8 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
   msg: any; sessionId: string
   sessionFiles: SessionFile[]; setSessionFiles: (f: SessionFile[]) => void
 }) {
+  const planMarkdown = useAppStore((s) => s.planMarkdown)
+  const planTitle = useAppStore((s) => s.planTitle)
   const isUser = msg.role === 'user'
   const isResult = msg.message_type === 'natural_result' || msg.message_type === 'surgical_result'
   const [narrativeOpen, setNarrativeOpen] = useState(false)
@@ -254,6 +255,17 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
   if (!isUser && !msg.message_type && msg.content
       && /```plan_questions/i.test(msg.content) && !stripPlanQuestionsFence(msg.content)) {
     return null
+  }
+
+  if (!isUser && !msg.message_type && isPlanReply(msg.content || '', planMarkdown)) {
+    return (
+      <div className="flex items-start gap-2.5 px-4 py-3">
+        <div className="w-7 h-7 rounded-full bg-[rgba(74,222,128,0.12)] border border-[rgba(74,222,128,0.25)] flex items-center justify-center flex-shrink-0 mt-0.5">
+          <span className="text-[#4ade80] text-[10px] font-bold">AI</span>
+        </div>
+        <p className="text-[13px] text-muted pt-1">Created plan: {planTitle || 'Plan'}</p>
+      </div>
+    )
   }
 
   let result: SmartResult | null = null
@@ -597,27 +609,8 @@ export function MobileChatPanel() {
   const setPlanTasks = useAppStore(s => s.setPlanTasks)
   const setPlanRunId = useAppStore(s => s.setPlanRunId)
   const setPlanPhase = useAppStore(s => s.setPlanPhase)
-  const planTasks = useAppStore(s => s.planTasks)
-  const planPhase = useAppStore(s => s.planPhase)
-  const planMarkdown = useAppStore(s => s.planMarkdown)
-  const hasPlan = planPhase !== 'idle' && (planTasks.length > 0 || !!(planMarkdown || '').trim())
-  const [planTabHidden, setPlanTabHidden] = useState(false)
-  const [chatView, setChatView] = useState<'chat' | 'plan'>('chat')
-  useEffect(() => {
-    if (!activeSessions) return
-    try { setPlanTabHidden(localStorage.getItem(planTabKey(activeSessions)) === '1') } catch { setPlanTabHidden(false) }
-    setChatView('chat')
-  }, [activeSessions])
-  const openPlanTab = () => {
-    setPlanTabHidden(false)
-    setChatView('plan')
-    if (activeSessions) { try { localStorage.removeItem(planTabKey(activeSessions)) } catch { /* ignore */ } }
-  }
-  const closePlanTab = () => {
-    setPlanTabHidden(true)
-    setChatView('chat')
-    if (activeSessions) { try { localStorage.setItem(planTabKey(activeSessions), '1') } catch { /* ignore */ } }
-  }
+  const planRun = useBuildRun(activeSessions)
+  const isPlanRun = planRun?.kind === 'plan'
 
   // Keep the task list in sync with the DB-backed source of truth while a run
   // is active (SSE is the instant channel; polling reconciles after drops).
@@ -1949,27 +1942,8 @@ export function MobileChatPanel() {
 
   return (
     <div className="flex flex-col h-full bg-base">
-      {hasPlan && (
-        <div className="flex items-center gap-1 px-3 py-2 border-b border-border shrink-0">
-          {!planTabHidden ? (
-            <>
-              <button type="button" onClick={() => setChatView('chat')} className={`text-[12px] font-semibold px-2 py-0.5 rounded-md ${chatView === 'chat' ? 'bg-overlay text-ink' : 'text-muted'}`}>Chat</button>
-              <button type="button" onClick={() => setChatView('plan')} className={`text-[12px] font-semibold px-2 py-0.5 rounded-md inline-flex items-center gap-1 ${chatView === 'plan' ? 'bg-overlay text-ink' : 'text-muted'}`}>
-                Plan
-                <span className="text-[10px] text-accent">{planStatusBadge(planPhase, planTasks)}</span>
-              </button>
-              <button type="button" onClick={closePlanTab} className="text-muted px-1" title="Close plan">×</button>
-            </>
-          ) : (
-            <button type="button" onClick={openPlanTab} className="text-[12px] font-semibold px-2 py-0.5 rounded-md border border-border text-muted">Plan</button>
-          )}
-        </div>
-      )}
-      {hasPlan && chatView === 'plan' && !planTabHidden ? (
-        <PlanPane placement="tab" compact />
-      ) : (
       <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto">
-        <BuildRunHeader sessionId={activeSessions} />
+        {!isPlanRun ? <BuildRunHeader sessionId={activeSessions} /> : null}
         {messages.length === 0 && !isStreaming ? (
           <EmptyHomeScreen />
         ) : (
@@ -1995,7 +1969,7 @@ export function MobileChatPanel() {
                 }}
               />
             )}
-            <PlanTracker hintOnly emptyHint={effectiveMode === 'plan' && !planQuestionsToShow} />
+            <PlanCard />
             {resumableRun && resumableRun.sid === activeSessions && !isStreaming && (
               <div className="mx-3 mb-2 flex items-center justify-between gap-3 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5">
                 <span className="text-[12px] text-ink leading-snug">
@@ -2111,7 +2085,6 @@ export function MobileChatPanel() {
         )}
         <div ref={bottomRef} />
       </div>
-      )}
 
       {/* Session file drawer — single docked source of truth atop the composer */}
       {activeSessions && hasFiles && (

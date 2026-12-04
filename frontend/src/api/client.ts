@@ -736,8 +736,8 @@ export const api = {
       onQaNote?: (note: any) => void,
       onQaDone?: (event: any) => void,
     ): SteerStream => {
-      // After onError: a SmartStreamHandlers object (ChatPanel_live) or the
-      // historical positional optional callbacks (ChatPanel / mobile).
+      // After onError: a SmartStreamHandlers object or the positional optional
+      // callbacks (ChatPanel / mobile).
       if (onThinking && typeof onThinking === 'object') {
         ({
           onThinking, onCompacting, onEditStart, onEditEnd, onTask,
