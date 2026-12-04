@@ -297,6 +297,22 @@ function SessionGroups({
               >
                 Restore
               </button>
+              <button
+                type="button"
+                className="text-[11px] font-semibold text-danger"
+                title="Forget this folder for good. Its chats stay as plain chats. Files on disk are not touched."
+                onClick={async () => {
+                  if (!window.confirm(`Remove "${repo.name}" for good?\n\nIts ${items.length} chat${items.length === 1 ? '' : 's'} will stay as plain chats. Files on disk are not touched.`)) return
+                  try {
+                    await api.repositories.remove(repo.id, true)
+                    onChanged()
+                  } catch (e: any) {
+                    toast.error('Could not remove folder', e.message)
+                  }
+                }}
+              >
+                Remove for good
+              </button>
             </div>
             {items.map(renderSession)}
           </div>

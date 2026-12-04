@@ -167,6 +167,35 @@ def test_remove_keeps_files_on_disk(env):
     assert client.get("/api/repositories").json() == []
 
 
+def test_permanent_delete_forgets_folder_and_detaches_chats(env):
+    client = env["client"]
+    folder = _repo(env["tmp"] / "gone")
+    opened = client.post("/api/repositories/open", json={"path": str(folder)}).json()
+    chat = client.post("/api/chat/sessions", json={
+        "title": "In folder", "repository_id": opened["id"],
+    }).json()
+    client.delete(f"/api/repositories/{opened['id']}")
+    assert client.get("/api/repositories?include_removed=true").json()[0]["removed"] is True
+    res = client.delete(f"/api/repositories/{opened['id']}?permanent=true")
+    assert res.status_code == 200
+    assert client.get("/api/repositories?include_removed=true").json() == []
+    assert (folder / "app.py").read_text(encoding="utf-8") == "print('one')\n"
+    with env["db"].get_db_ctx() as conn:
+        row = conn.execute(
+            "SELECT repository_id FROM chat_sessions WHERE id = ?", (chat["id"],)
+        ).fetchone()
+    assert row["repository_id"] is None
+    # The folder can be opened again afterwards.
+    again = client.post("/api/repositories/open", json={"path": str(folder)})
+    assert again.status_code == 200
+    # Another user cannot delete it.
+    other = client.delete(
+        f"/api/repositories/{again.json()['id']}?permanent=true",
+        headers={"X-Test-User": "user-b"},
+    )
+    assert other.status_code == 404
+
+
 def test_environment_block_only_for_scoped_local_chats(env, monkeypatch):
     import database as db
     from routers.chat import _load_effective_memory
