@@ -327,6 +327,10 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                         credit_pause_view = data.get("content")
                         if isinstance(credit_pause_view, dict):
                             credit_pause_id = credit_pause_view.get("pause_id")
+                    elif ctype == "done":
+                        # One terminal done per build, emitted by the supervisor.
+                        # Clients end the stream on the first done they see.
+                        continue
                     elif ctype == "edit_live":
                         await _emit_async(run, data, buffer=False)
                     else:

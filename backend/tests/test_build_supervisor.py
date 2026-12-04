@@ -194,6 +194,10 @@ def test_every_segment_message_reaches_the_client(sup_env, monkeypatch):
     messages = [c for c in chunks if '"build_message"' in c]
     assert len(messages) == calls["n"]
     assert sum('"build_segment"' in c for c in chunks) == calls["n"] - 1
+    # Clients end the stream on the first done: only one, and it comes last.
+    dones = [i for i, c in enumerate(chunks) if '"type": "done"' in c]
+    assert len(dones) == 1
+    assert dones[0] == len(chunks) - 1
 
 
 def test_edit_live_reaches_attached_tail_but_is_not_replayed(sup_env, monkeypatch):
