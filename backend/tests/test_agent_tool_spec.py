@@ -298,9 +298,14 @@ def test_git_diff_is_described_for_both_forms():
     from services.grok_agent_tools import _schema_request_repo
     enum = _schema_request_repo()["function"]["parameters"]["properties"]["tool"]["enum"]
     assert "git_diff" in enum
+    assert "find_files" in enum
     props = _schema_request_repo()["function"]["parameters"]["properties"]
+    assert "pattern" in props
     for field in ("scope", "base", "head", "view", "dots"):
         assert field in props
+    for text in (tag, function):
+        assert "find_files" in text
+        assert "case-insensitive" in text.lower()
     assert _schema_request_repo()["function"]["parameters"]["required"] == ["tool"]
 
     _kind, body = _context_body("request_repo", {

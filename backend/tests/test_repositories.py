@@ -453,11 +453,11 @@ def test_parse_repo_request_keeps_diff_fields_and_drops_unknown_ones():
         '"view":"patch","dots":"two","path":"a.py","extra":"ignored"}'
     )
     assert parsed == {
-        "tool": "git_diff", "path": "a.py", "terms": [],
+        "tool": "git_diff", "path": "a.py", "terms": [], "pattern": "",
         "scope": "range", "base": "origin/main", "head": "HEAD",
         "view": "patch", "dots": "two",
     }
     other = parse_repo_request('{"tool":"git_status","scope":"range"}')
-    assert other == {"tool": "git_status", "path": "", "terms": []}
+    assert other == {"tool": "git_status", "path": "", "terms": [], "pattern": ""}
     bad = parse_repo_request('{"tool":"rm"}')
     assert "git_diff" in bad["_error"]

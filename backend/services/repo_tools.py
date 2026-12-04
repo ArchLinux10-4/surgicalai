@@ -5,9 +5,12 @@ on Claude, GPT, and Gemini, and with the request_repo function on Grok.
 A read is copied into session_files so a later edit stays staged until Apply.
 Offline mode does not get these tools.
 """
+import fnmatch
 import json
 import os
 from pathlib import Path
+
+from fastapi import HTTPException
 
 from database import _dlog
 from services.limits import MAX_SEARCH_TERMS, SEARCH_HITS_PER_FILE, SEARCH_MAX_HITS, READ_MAX_CHARS
@@ -21,10 +24,12 @@ from services.repositories import (
 )
 from services.repo_apply import stage_path
 
-_TOOLS = ("list_repo_files", "read_repo_file", "search_repo", "git_status", "git_diff")
+_TOOLS = ("list_repo_files", "find_files", "read_repo_file", "search_repo", "git_status", "git_diff")
 _DIFF_FIELDS = ("scope", "base", "head", "view", "dots")
 _DIFF_FIELD_MAX = 200
 _MAX_LIST = 200
+_FIND_MAX = 50
+_ALL_FILES_LIMIT = 20000
 _MAX_HITS = SEARCH_MAX_HITS
 _MAX_RETURN = READ_MAX_CHARS
 
@@ -63,6 +68,7 @@ def parse_repo_request(raw: str):
         "tool": tool,
         "path": str(data.get("path") or "").strip(),
         "terms": [str(t) for t in terms if str(t).strip()][:MAX_SEARCH_TERMS],
+        "pattern": str(data.get("pattern") or "").strip()[:200],
     }
     try:
         start_line = int(data.get("start_line") or 0)
@@ -80,7 +86,7 @@ def parse_repo_request(raw: str):
     return parsed
 
 
-def _ignored_walk(root: str, prefix: str):
+def _ignored_walk(root: str, prefix: str, limit: int = _MAX_LIST):
     from routers.files import IGNORED_DIRS, IGNORED_EXTS
     base = resolve_inside(root, prefix) if prefix else Path(os.path.realpath(root))
     found = []
@@ -92,9 +98,52 @@ def _ignored_walk(root: str, prefix: str):
             full = Path(dirpath) / name
             rel = str(full.relative_to(os.path.realpath(root))).replace(os.sep, "/")
             found.append(rel)
-            if len(found) >= _MAX_LIST:
+            if len(found) >= limit:
                 return found
     return found
+
+
+def _all_files(root: str, prefix: str, limit: int = _ALL_FILES_LIMIT) -> list:
+    code, out, _err = _git(
+        root,
+        ["ls-files", "--cached", "--others", "--exclude-standard", "--", prefix or "."],
+        timeout=12,
+    )
+    if code == 0 and out:
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        if prefix:
+            p = prefix.rstrip("/")
+            lines = [ln for ln in lines if ln.startswith(p + "/") or ln == p]
+        return lines[:limit]
+    return _ignored_walk(root, prefix, limit=limit)
+
+
+def _find_files(root: str, pattern: str, prefix: str = "") -> str:
+    if not pattern:
+        return "find_files needs a pattern, for example PlanCard or **/*.tsx."
+    if prefix:
+        resolve_inside(root, prefix)
+    needle = pattern.lower()
+    is_glob = any(c in needle for c in "*?[")
+
+    def hit(rel: str) -> bool:
+        low = rel.lower()
+        base = low.rsplit("/", 1)[-1]
+        if is_glob:
+            return fnmatch.fnmatch(low, needle) or fnmatch.fnmatch(base, needle)
+        return needle in low
+
+    found = [f for f in _all_files(root, prefix) if hit(f)]
+    found.sort(key=lambda f: (needle not in f.rsplit("/", 1)[-1].lower(), len(f)))
+    if not found:
+        return (
+            f"No files match '{pattern}'. Try a shorter pattern, "
+            "or list_repo_files with a path."
+        )
+    text = "\n".join(found[:_FIND_MAX])
+    if len(found) > _FIND_MAX:
+        text += f"\n... {len(found) - _FIND_MAX} more. Narrow the pattern or set path."
+    return text
 
 
 def _list_files(root: str, prefix: str) -> str:
@@ -173,7 +222,10 @@ def _search(root: str, terms: list, prefix: str = "") -> str:
         for term in terms:
             code, out, _err = _git(
                 root,
-                ["grep", "-n", "-I", "-F", "-e", term, "--", scope, *exclude],
+                [
+                    "grep", "-n", "-I", "-i", "-F", "--untracked",
+                    "-e", term, "--", scope, *exclude,
+                ],
                 timeout=12,
             )
             if code not in (0, 1):
@@ -299,6 +351,12 @@ def execute_repo_tool(session_id: str, user_id: str, data: dict, session_files=N
             )
         if tool == "list_repo_files":
             return _list_files(root, data.get("path") or "")
+        if tool == "find_files":
+            pat = data.get("pattern") or ""
+            if not pat:
+                terms = data.get("terms") or []
+                pat = terms[0] if terms else ""
+            return _find_files(root, pat, data.get("path") or "")
         if tool == "search_repo":
             return _search(root, data.get("terms") or [], data.get("path") or "")
         if tool == "read_repo_file":
@@ -316,6 +374,14 @@ def execute_repo_tool(session_id: str, user_id: str, data: dict, session_files=N
                 return "That file looks binary, so it was not opened."
             if why == "unreadable":
                 return "That file could not be read."
+            if why == "missing":
+                base = path.rsplit("/", 1)[-1]
+                near = _find_files(root, base)
+                if near.startswith("No files match"):
+                    hint = "\nUse find_files with part of the name."
+                else:
+                    hint = f"\nSimilar paths:\n{near}"
+                return f"No such file: {path}.{hint}"
             staged = stage_path(session_id, user_id or repo.get("user_id") or "", repo["id"], path)
             content = staged.get("content") or ""
             filename = staged["filename"]

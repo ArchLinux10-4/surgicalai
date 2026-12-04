@@ -59,6 +59,7 @@ _REPO_LABELS = {
     "git_diff": ("Reading the diff", "Read the diff"),
     "git_log": ("Reading git history", "Read git history"),
     "list_repo_files": ("Listing repository files", "Listed repository files"),
+    "find_files": ("Finding files", "Found files"),
     "read_repo_file": ("Reading a repository file", "Read a repository file"),
     "search_repo": ("Searching the repository", "Searched the repository"),
 }

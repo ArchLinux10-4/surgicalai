@@ -972,6 +972,36 @@ def _parse_filereq_content(raw: str) -> list:
         return _kept
 
 
+def resolve_chat_file(name: str, lookup: dict):
+    """Return (filename, content, candidates). Exact name, then basename, then substring."""
+    if lookup.get(name):
+        return name, lookup[name], []
+    low = name.lower()
+    base = low.rsplit("/", 1)[-1]
+    cands = [k for k in lookup if k.lower().rsplit("/", 1)[-1] == base]
+    cands += [
+        k for k in lookup
+        if k not in cands and (low in k.lower() or k.lower() in low)
+    ]
+    if cands and lookup.get(cands[0]):
+        return cands[0], lookup[cands[0]], cands
+    return name, "", cands
+
+
+def file_not_found_message(name: str, cands: list, repo_open: bool) -> str:
+    msg = f"FILE NOT FOUND: '{name}'"
+    if cands:
+        msg += f" Did you mean: {', '.join(cands[:3])}?"
+    if repo_open:
+        msg += (
+            " It may be in the open folder. Call request_repo find_files with part of the name, "
+            "then read_repo_file with the path it returns."
+        )
+    else:
+        msg += " Only files already in this chat can be loaded."
+    return msg
+
+
 def _parse_search_content(raw: str):
     """Parse search_request tag content — JSON dict. Returns parsed dict or None."""
     try:
@@ -4611,8 +4641,13 @@ def _ask_plan_execute_tool_round(
         parse_github_request, execute_github_request, shape_github_result,
     )
     from services.github_context_tools import gh_error
+    from services.repo_tools import session_repo as _session_repo_for_filereq
 
     tool_parts = []
+    try:
+        _repo_open_ask_plan = _session_repo_for_filereq(session_id) is not None
+    except Exception:
+        _repo_open_ask_plan = False
 
     def _finish(kind, before):
         if activity is None:
@@ -4633,17 +4668,12 @@ def _ask_plan_execute_tool_round(
         _before = len(tool_parts)
         fr_names = _parse_filereq_content(fr_match.group(1))
         for fr_fn in fr_names[:5]:
-            fr_content = file_content_lookup.get(fr_fn, "")
-            if not fr_content:
-                fr_cands = [k for k in file_content_lookup
-                            if fr_fn.lower() in k.lower() or k.lower() in fr_fn.lower()]
-                if fr_cands:
-                    fr_fn = fr_cands[0]
-                    fr_content = file_content_lookup.get(fr_fn, "")
+            fr_fn, fr_content, fr_cands = resolve_chat_file(fr_fn, file_content_lookup)
             if fr_content:
                 tool_parts.append(f"FILE: {fr_fn} ({len(fr_content.splitlines())} lines)\n```\n{fr_content}\n```")
             else:
-                tool_parts.append(f"FILE NOT FOUND: '{fr_fn}'")
+                tool_parts.append(
+                    file_not_found_message(fr_fn, fr_cands, _repo_open_ask_plan))
         _dlog("ask_plan_file_fetched", session_id=session_id, user_id=user_id,
               tool_round=tool_round, requested=fr_names[:5])
         _finish("file", _before)
@@ -17545,22 +17575,14 @@ def _fetch_requested_files_context(text: str, file_content_lookup_stream: dict) 
     names = _parse_filereq_content(m.group(1))
     parts = []
     for fn in names[:5]:
-        content = file_content_lookup_stream.get(fn, "")
-        if not content:
-            cands = [
-                k for k in file_content_lookup_stream
-                if fn.lower() in k.lower() or k.lower() in fn.lower()
-            ]
-            if cands:
-                fn = cands[0]
-                content = file_content_lookup_stream.get(fn, "")
+        fn, content, cands = resolve_chat_file(fn, file_content_lookup_stream)
         if content:
             parts.append(
                 f"FILE: {fn} ({len(content.splitlines())} lines)\n"
                 f"```\n{content}\n```"
             )
         else:
-            parts.append(f"FILE NOT FOUND: '{fn}'")
+            parts.append(file_not_found_message(fn, cands, False))
     return "\n\n".join(parts)
 
 
@@ -21478,6 +21500,8 @@ async def run_natural_pipeline_stream(
                                   error=str(_pp_err)[:200])
                     for _fi, fn in enumerate(new_fnames):
                         _is_reretry = fn in _rerequestable
+                        _fn_found, content, _fr_cands = resolve_chat_file(
+                            fn, file_content_lookup_stream)
                         if _is_reretry:
                             # Force a fresh HITL pause: drop the wrong copy and skip
                             # GitHub (the file came from the user, not a repo). Spend
@@ -21487,8 +21511,8 @@ async def run_natural_pipeline_stream(
                             _dlog("agent_filereq_same_name_reretry",
                                   session_id=session_id, user_id=user_id, turn=_turn,
                                   filename=fn, attempt=same_name_retries[fn])
-                        else:
-                            content = file_content_lookup_stream.get(fn, "")
+                        elif content:
+                            fn = _fn_found
                         if not content:
                             # ── Step 2: Human-in-the-loop — pause and ask the
                             #    user to supply the file. Degrades to a "tell
@@ -21576,14 +21600,8 @@ async def run_natural_pipeline_stream(
                                     _fr_smap = None
                                 symbol_maps_by_name[fn] = (_fr_smap, _fr_entry)
                             else:
-                                _fr_msg = _fr_outcome.get("message") or (
-                                    f"FILE NOT FOUND: '{fn}' — not in uploaded files.")
-                                _fr_cands = [
-                                    k for k in file_content_lookup_stream
-                                    if fn.lower() in k.lower() or k.lower() in fn.lower()]
-                                if _fr_cands:
-                                    _fr_msg += (f" (Similar files available: "
-                                                f"{', '.join(_fr_cands[:3])}.)")
+                                _fr_msg = _fr_outcome.get("message") or file_not_found_message(
+                                    fn, _fr_cands, bool(_repo_ctx))
                                 file_result_parts.append(_fr_msg)
                                 # ── Proven bug (session e3f0e267) ──────────────
                                 # `requested_files.add(fn)` used to live ONLY
@@ -27942,23 +27960,8 @@ async def run_natural_pipeline_stream(
                         if _fr_match:
                             _fr_names = _parse_filereq_content(_fr_match.group(1))
                             for _fr_fn in _fr_names[:5]:
-                                _fr_content = file_content_lookup_stream.get(
-                                    _fr_fn, ""
-                                )
-                                if not _fr_content:
-                                    # Fuzzy match — find closest filename
-                                    _fr_cands = [
-                                        k for k in file_content_lookup_stream
-                                        if _fr_fn.lower() in k.lower()
-                                        or k.lower() in _fr_fn.lower()
-                                    ]
-                                    if _fr_cands:
-                                        _fr_fn = _fr_cands[0]
-                                        _fr_content = (
-                                            file_content_lookup_stream.get(
-                                                _fr_fn, ""
-                                            )
-                                        )
+                                _fr_fn, _fr_content, _fr_cands = resolve_chat_file(
+                                    _fr_fn, file_content_lookup_stream)
                                 if _fr_content:
                                     _fr_lines = _fr_content.splitlines()
                                     _react_parts.append(
@@ -27967,8 +27970,7 @@ async def run_natural_pipeline_stream(
                                     )
                                 else:
                                     _react_parts.append(
-                                        f"FILE NOT FOUND: '{_fr_fn}'"
-                                    )
+                                        file_not_found_message(_fr_fn, _fr_cands, False))
                             _dlog("qa_retry_correction_files_fetched",
                                   session_id=session_id, user_id=user_id,
                                   retry_round=_qa_retry_round, idx=idx,
@@ -29298,20 +29300,14 @@ async def run_natural_pipeline_stream(
                                               terms=_mw_sr_terms)
                             if _mw_fr:
                                 for _mw_fr_fn in _parse_filereq_content(_mw_fr.group(1))[:3]:
-                                    _mw_fr_content = file_content_lookup_stream.get(_mw_fr_fn, "")
-                                    if not _mw_fr_content:
-                                        _mw_fr_cands = [
-                                            k for k in file_content_lookup_stream
-                                            if _mw_fr_fn.lower() in k.lower()
-                                            or k.lower() in _mw_fr_fn.lower()]
-                                        if _mw_fr_cands:
-                                            _mw_fr_fn = _mw_fr_cands[0]
-                                            _mw_fr_content = file_content_lookup_stream.get(_mw_fr_fn, "")
+                                    _mw_fr_fn, _mw_fr_content, _mw_fr_cands = resolve_chat_file(
+                                        _mw_fr_fn, file_content_lookup_stream)
                                     if _mw_fr_content:
                                         _mw_react_parts.append(
                                             f"FILE: {_mw_fr_fn}\n```\n{_mw_fr_content}\n```")
                                     else:
-                                        _mw_react_parts.append(f"FILE NOT FOUND: '{_mw_fr_fn}'")
+                                        _mw_react_parts.append(
+                                            file_not_found_message(_mw_fr_fn, _mw_fr_cands, False))
                             if not _mw_react_parts:
                                 break  # no edit and no context request — genuine decline
 
