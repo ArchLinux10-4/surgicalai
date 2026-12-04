@@ -556,6 +556,89 @@ def test_credit_pause_releases_no_forward(sup_env, monkeypatch):
     assert ("p1", "superseded") in pause_updates
 
 
+def _edit_payload():
+    return {
+        "intent": "edit",
+        "changes_by_file": {
+            "a.ts": {
+                "filename": "a.ts",
+                "changes": [{
+                    "id": "c1",
+                    "symbol": {"name": "A", "full_path": "A", "symbol_type": "variable",
+                               "start_line": 1, "end_line": 1, "code": "export const A = 1\n"},
+                    "original_code": "export const A = 1\n",
+                    "new_code": "export const A = 2\n",
+                    "diff": "-export const A = 1\n+export const A = 2\n",
+                    "description": "x",
+                }],
+            },
+        },
+        "skipped_changes": [],
+        "new_files": [],
+    }
+
+
+def _saved_segment_messages(sid):
+    import database as db
+
+    with db.get_db_ctx() as conn:
+        rows = conn.execute(
+            "SELECT content FROM chat_messages WHERE session_id = ? AND content LIKE ?",
+            (sid, "__NATURAL_AND_RESULT__%"),
+        ).fetchall()
+    return [r["content"] for r in rows]
+
+
+def test_credit_pause_keeps_partial_edits_in_chat(sup_env, monkeypatch):
+    from services import build_supervisor as bs
+
+    sid, run_id = sup_env["sid"], sup_env["run_id"]
+
+    async def _fake(**kwargs):
+        yield 'data: {"type": "credit_paused", "content": {"pause_id": "p1"}}\n\n'
+        yield f'data: {json.dumps({"type": "smart_result", "content": json.dumps(_edit_payload())})}\n\n'
+        yield 'data: {"type": "done", "content": ""}\n\n'
+
+    monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _fake)
+    monkeypatch.setattr(
+        "services.anthropic_billing.update_credit_pause_status", lambda *a, **k: None,
+    )
+
+    async def _run():
+        await bs.start_build(sid, run_id, "u", user_request="build")
+        return await _collect(run_id)
+
+    chunks = asyncio.run(_run())
+    assert any('"build_paused"' in c for c in chunks)
+    assert any('"build_message"' in c for c in chunks)
+    assert len(_saved_segment_messages(sid)) == 1
+
+
+def test_stop_without_result_saves_no_empty_message(sup_env, monkeypatch):
+    from services import build_supervisor as bs
+
+    sid, run_id = sup_env["sid"], sup_env["run_id"]
+
+    async def _fake(**kwargs):
+        yield 'data: {"type": "progress", "content": "working"}\n\n'
+        await asyncio.sleep(0.2)
+        yield f'data: {json.dumps({"type": "smart_result", "content": json.dumps(_edit_payload())})}\n\n'
+        yield 'data: {"type": "done", "content": ""}\n\n'
+
+    monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _fake)
+
+    async def _run():
+        await bs.start_build(sid, run_id, "u", user_request="build")
+        await asyncio.sleep(0.05)
+        bs.request_stop(run_id)
+        return await _collect(run_id)
+
+    asyncio.run(_run())
+    # Stop is polled per chunk, so the segment is cut before smart_result; a
+    # stop with no result must not invent an empty message.
+    assert _saved_segment_messages(sid) == []
+
+
 def test_reattach_with_after(sup_env, monkeypatch):
     from services import build_supervisor as bs
 

@@ -219,11 +219,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
         _norm_key,
     )
     from services.build_apply import apply_segment_result
-    from services.build_plan_context import (
-        load_plan_context,
-        plan_step_result_events,
-        strip_defer_skips,
-    )
+    from services.build_plan_context import load_plan_context
     from services.task_planner import cancel_requested_for_run
     from routers.chat import (
         _load_effective_memory,
@@ -370,6 +366,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                         parsed["skipped_changes"] = skips
                     cov = compute_plan_coverage(steps, parsed)
                     apply_segment_coverage(session_id, run_id, cov, segment_keys)
+                    await _publish_segment(run, parsed, collected, only_if_content=True)
                 release_unshipped_plan_steps(
                     session_id, run_id, "Paused: Anthropic credits ran out",
                 )
@@ -420,28 +417,12 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             apply_segment_coverage(session_id, run_id, cov, segment_keys)
 
             if run.stop:
+                # Edits applied before the stop still get a message and diffs.
+                await _publish_segment(run, parsed, collected, only_if_content=True)
                 release_unshipped_plan_steps(session_id, run_id, "Stopped by you")
                 break
 
-            natural_text = "".join(collected).strip()
-            stripped = strip_defer_skips(parsed)
-            msg_id = str(uuid.uuid4())
-            content = "__NATURAL_AND_RESULT__:" + json.dumps({
-                "text": natural_text or f"Build segment {run.segment}",
-                "result": stripped,
-            })
-            with get_db_ctx() as db:
-                db.execute(
-                    "INSERT INTO chat_messages (id, session_id, role, content, metadata) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (msg_id, session_id, "assistant", content,
-                     json.dumps({"mode": "plan_implement", "plan_run_id": run_id})),
-                )
-                db.commit()
-
-            await _emit_async(run, {"type": "build_message", "message_id": msg_id})
-            for ev in plan_step_result_events(run_id, parsed):
-                await _emit_async(run, ev)
+            await _publish_segment(run, parsed, collected)
 
             _bump_attempts(run, parsed, segment_keys, steps)
 
@@ -495,6 +476,38 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
         run.finished_at = time.time()
         async with run.cond:
             run.cond.notify_all()
+
+
+async def _publish_segment(
+    run: BuildRun,
+    parsed: dict,
+    collected: list[str],
+    *,
+    only_if_content: bool = False,
+) -> None:
+    """Save the segment as a chat message and emit its diff events."""
+    from database import get_db_ctx
+    from services.build_plan_context import plan_step_result_events, strip_defer_skips
+
+    if only_if_content and not (parsed.get("changes_by_file") or parsed.get("new_files")):
+        return
+    natural_text = "".join(collected).strip()
+    msg_id = str(uuid.uuid4())
+    content = "__NATURAL_AND_RESULT__:" + json.dumps({
+        "text": natural_text or f"Build segment {run.segment}",
+        "result": strip_defer_skips(parsed),
+    })
+    with get_db_ctx() as db:
+        db.execute(
+            "INSERT INTO chat_messages (id, session_id, role, content, metadata) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (msg_id, run.session_id, "assistant", content,
+             json.dumps({"mode": "plan_implement", "plan_run_id": run.run_id})),
+        )
+        db.commit()
+    await _emit_async(run, {"type": "build_message", "message_id": msg_id})
+    for ev in plan_step_result_events(run.run_id, parsed):
+        await _emit_async(run, ev)
 
 
 def _count_done_steps(session_id: str, run_id: str) -> int:
