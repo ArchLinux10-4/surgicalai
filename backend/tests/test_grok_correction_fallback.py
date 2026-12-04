@@ -101,15 +101,18 @@ def test_grok_correction_does_not_import_pipeline_or_gpt_correction():
         assert bad not in src, f"unexpected import: {bad}"
 
 
-def test_gpt_correction_file_is_unmodified_by_this_change():
-    """Hard requirement: gpt_correction.py must not be touched at all. Compared
-    against HEAD via git rather than asserted in prose."""
-    out = subprocess.run(
-        ["git", "diff", "--name-only", "HEAD", "--",
-         "backend/services/gpt_correction.py"],
-        cwd=str(_BACKEND.parent), capture_output=True, text=True)
-    assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == "", f"gpt_correction.py was modified: {out.stdout}"
+def test_gpt_correction_streaming_stays_a_pipeline_free_fallback():
+    """Plan-step streaming adds an optional on_text path to gpt_correction.py.
+
+    The earlier Grok change was not allowed to edit this file. Streaming may.
+    The non-streaming call is still the fallback, and the module still must
+    not import the pipeline.
+    """
+    src = _GPT_CORRECTION_PATH.read_text()
+    assert "from services.pipeline" not in src
+    assert "import services.pipeline" not in src
+    assert "on_text=None" in src
+    assert "stream_chat_text" in src
 
 
 def test_backend_pipeline_dead_code_file_is_unmodified():

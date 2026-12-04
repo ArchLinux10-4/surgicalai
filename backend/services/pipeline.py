@@ -18009,6 +18009,8 @@ async def _execute_single_new_file(
     filename: str, description: str, user_request: str,
     session_id: str = "", user_id: str = "",
     max_wait_s: float = 120.0,
+    *,
+    on_text=None,
 ) -> str | None:
     """One <new_file> block for a plan step that creates a file."""
     focused_system = (
@@ -18025,6 +18027,7 @@ async def _execute_single_new_file(
     )
     try:
         chunks = []
+        _acc = ""
         async with asyncio.timeout(max(5.0, float(max_wait_s))):
             async with aclient.messages.stream(
                 model=model,
@@ -18034,6 +18037,12 @@ async def _execute_single_new_file(
             ) as stream:
                 async for piece in stream.text_stream:
                     chunks.append(piece)
+                    if on_text is not None:
+                        _acc += piece
+                        try:
+                            on_text(_acc)
+                        except Exception:
+                            pass
         text = "".join(chunks)
         start = text.find("<new_file>")
         end = text.find("</new_file>")
@@ -18063,6 +18072,8 @@ async def _execute_single_edit(
     file_content: str, symbol_map, user_request: str,
     session_id: str = "", user_id: str = "",
     max_wait_s: float = 120.0,
+    *,
+    on_text=None,
 ) -> str | None:
     """
     Focused single-symbol edit call for Plan→Execute orchestration.
@@ -18326,10 +18337,17 @@ async def _execute_single_edit(
         call_kwargs.update(_get_effort_kwargs(model))
 
         _chunks = []
+        _acc = ""
         async with _asyncio_se.timeout(SINGLE_EDIT_TIMEOUT):
             async with aclient.messages.stream(**call_kwargs) as _stream:
                 async for _t in _stream.text_stream:
                     _chunks.append(_t)
+                    if on_text is not None:
+                        _acc += _t
+                        try:
+                            on_text(_acc)
+                        except Exception:
+                            pass
 
         text = "".join(_chunks)
 
@@ -18451,7 +18469,8 @@ async def run_natural_pipeline_stream(
       thinking_*  — Claude extended thinking blocks
       edit_start  — entering an edit block (show indicator)
       edit_end    — edit block complete
-      edit_live   — partial code while an edit or new file is still being written
+      edit_live   — partial code while an edit or new file is still being written.
+                    Plan steps include "step" (the plan index) when stream_plan_edits is on.
       smart_result — structured edit result (diff cards)
       done        — stream complete
       error       — error message
@@ -22972,6 +22991,17 @@ async def run_natural_pipeline_stream(
                 _build_ux = get_setting("build_ux_events", "true") != "false"
             except Exception:
                 _build_ux = False
+            try:
+                _stream_plan = get_setting("stream_plan_edits", "true") != "false"
+            except Exception:
+                _stream_plan = False
+            _PlanStepLive = None
+            if _stream_plan:
+                try:
+                    from services.plan_step_stream import PlanStepLive as _PlanStepLive
+                except Exception:
+                    _PlanStepLive = None
+                    _stream_plan = False
 
             def _build_step(plan_idx, status, kind, reason=""):
                 if not _build_ux:
@@ -22981,6 +23011,14 @@ async def run_natural_pipeline_stream(
                     return sse(build_step_event(plan_idx, status, kind, reason))
                 except Exception:
                     return None
+
+            def _step_discard(reason, stream, idx):
+                try:
+                    if stream is not None:
+                        return [sse({**e, "step": idx}) for e in stream.discard(reason)]
+                except Exception:
+                    pass
+                return []
 
             yield sse({"type": "progress",
                        "content": f"Executing {len(_effective_plan)} planned edit(s)..."})
@@ -23089,6 +23127,7 @@ async def run_natural_pipeline_stream(
                         pass
                     _created = None
                     _create_reason = ""
+                    _step_stream = None
                     try:
                         if aclient is None:
                             _create_reason = (
@@ -23097,12 +23136,45 @@ async def run_natural_pipeline_stream(
                             )
                         else:
                             _budget_left = PIPELINE_DEADLINE_S - (time.time() - _pipeline_t0)
-                            _created = await _execute_single_new_file(
+                            try:
+                                if _stream_plan and _PlanStepLive is not None:
+                                    _step_stream = _PlanStepLive(
+                                        _live, ("plan", plan_idx), "new_file",
+                                        asyncio.get_running_loop(), dlog=_dlog,
+                                    )
+                            except Exception:
+                                _step_stream = None
+                            _create_task = asyncio.ensure_future(_execute_single_new_file(
                                 aclient, "claude-sonnet-5",
                                 p_filename, p_description, user_request,
                                 session_id, user_id,
                                 max_wait_s=max(5.0, min(120.0, _budget_left)),
-                            )
+                                on_text=_step_stream.on_text if _step_stream else None,
+                            ))
+                            _create_start = time.monotonic()
+                            _create_hb = _create_start
+                            _create_poll = 0.1 if _step_stream else None
+                            while not _create_task.done():
+                                _done_create, _ = await asyncio.wait(
+                                    {_create_task}, timeout=_create_poll,
+                                )
+                                if _step_stream:
+                                    try:
+                                        for _lev in _step_stream.drain():
+                                            yield sse({**_lev, "step": plan_idx})
+                                    except Exception:
+                                        pass
+                                if (
+                                    _step_stream and not _done_create
+                                    and (time.monotonic() - _create_hb) >= 15
+                                ):
+                                    _create_hb = time.monotonic()
+                                    _elapsed = int(_create_hb - _create_start)
+                                    yield sse({
+                                        "type": "progress",
+                                        "content": f"⏳ Still creating {p_filename}... ({_elapsed}s)",
+                                    })
+                            _created = _create_task.result()
                     except _PlanStepTimeout:
                         _create_reason = f"timed out creating {p_filename}"
                         yield sse({"type": "progress",
@@ -23113,6 +23185,14 @@ async def run_natural_pipeline_stream(
                         new_file_blocks_raw.append(normalize_plan_new_file(_created, p_filename))
                         _plan_created_steps.append({"filename": p_filename, "symbol": p_symbol})
                         yield sse({"type": "progress", "content": f"✅ {p_filename} created"})
+                        try:
+                            if _step_stream:
+                                for _lev in _step_stream.drain():
+                                    yield sse({**_lev, "step": plan_idx})
+                                for _lev in _step_stream.close(_created):
+                                    yield sse({**_lev, "step": plan_idx})
+                        except Exception:
+                            pass
                         try:
                             if _build_ux:
                                 from services.build_events import build_edit_event
@@ -23137,6 +23217,14 @@ async def run_natural_pipeline_stream(
                         except Exception:
                             pass
                     else:
+                        try:
+                            for _x in _step_discard(
+                                _create_reason or f"Could not create {p_filename}.",
+                                _step_stream, plan_idx,
+                            ):
+                                yield _x
+                        except Exception:
+                            pass
                         skipped_changes_struct.append({
                             "filename": p_filename,
                             "symbol": p_symbol,
@@ -23251,6 +23339,7 @@ async def run_natural_pipeline_stream(
                 except Exception:
                     pass
 
+                _step_stream = None
                 try:
                     # Run the edit as a task so we can emit progress heartbeats
                     # every 15s — prevents silent dead air during long API calls.
@@ -23258,6 +23347,16 @@ async def run_natural_pipeline_stream(
                     # budget so a hung call near the deadline cannot push past
                     # Railway's 900s SSE wall (session aaade983).
                     _budget_left = PIPELINE_DEADLINE_S - (time.time() - _pipeline_t0)
+                    try:
+                        if _stream_plan and _PlanStepLive is not None:
+                            _step_stream = _PlanStepLive(
+                                _live, ("plan", plan_idx), "edit",
+                                asyncio.get_running_loop(), dlog=_dlog,
+                            )
+                        _on_text = _step_stream.on_text if _step_stream else None
+                    except Exception:
+                        _step_stream = None
+                        _on_text = None
                     if aclient is not None:
                         _edit_coro = _execute_single_edit(
                             aclient, "claude-sonnet-5",  # R25: corrections always Claude
@@ -23265,6 +23364,7 @@ async def run_natural_pipeline_stream(
                             p_content, p_smap, user_request,
                             session_id, user_id,
                             max_wait_s=max(5.0, min(120.0, _budget_left)),
+                            on_text=_on_text,
                         )
                     elif _is_grok_model(arch_model):
                         # No Anthropic key AND the architect model is Grok —
@@ -23284,6 +23384,7 @@ async def run_natural_pipeline_stream(
                             get_setting=get_setting,
                             session_id=session_id, user_id=user_id,
                             max_wait_s=max(5.0, min(120.0, _budget_left)),
+                            on_text=_on_text,
                         )
                     else:
                         # No Anthropic key configured (GPT-only user) — fall
@@ -23302,15 +23403,27 @@ async def run_natural_pipeline_stream(
                             get_setting=get_setting,
                             session_id=session_id, user_id=user_id,
                             max_wait_s=max(5.0, min(120.0, _budget_left)),
+                            on_text=_on_text,
                         )
                     _edit_task = asyncio.ensure_future(_edit_coro)
                     _edit_start = time.monotonic()
+                    _hb_at = _edit_start
+                    _poll_s = 0.1 if _step_stream else 15
                     while not _edit_task.done():
                         _done_set, _ = await asyncio.wait(
-                            {_edit_task}, timeout=15
+                            {_edit_task}, timeout=_poll_s
                         )
-                        if not _done_set:
-                            _elapsed = int(time.monotonic() - _edit_start)
+                        if _step_stream:
+                            try:
+                                for _lev in _step_stream.drain():
+                                    yield sse({**_lev, "step": plan_idx})
+                            except Exception:
+                                pass
+                        if not _done_set and (
+                            _step_stream is None or (time.monotonic() - _hb_at) >= 15
+                        ):
+                            _hb_at = time.monotonic()
+                            _elapsed = int(_hb_at - _edit_start)
                             yield sse({"type": "progress",
                                        "content": f"⏳ Still editing {p_symbol}... ({_elapsed}s)"})
                     result_raw = _edit_task.result()
@@ -23320,6 +23433,14 @@ async def run_natural_pipeline_stream(
                         _plan_answered_steps.append({"filename": p_filename, "symbol": p_symbol})
                         yield sse({"type": "progress",
                                    "content": f"✅ {p_symbol} complete"})
+                        try:
+                            if _step_stream:
+                                for _lev in _step_stream.drain():
+                                    yield sse({**_lev, "step": plan_idx})
+                                for _lev in _step_stream.close(result_raw):
+                                    yield sse({**_lev, "step": plan_idx})
+                        except Exception:
+                            pass
                         try:
                             if _build_ux:
                                 from services.build_events import build_edit_event
@@ -23480,6 +23601,14 @@ async def run_natural_pipeline_stream(
                                   filename=p_filename, symbol=p_symbol,
                                   error=str(_chain_err))
                     else:
+                        try:
+                            for _x in _step_discard(
+                                "Focused edit call produced no valid edit block",
+                                _step_stream, plan_idx,
+                            ):
+                                yield _x
+                        except Exception:
+                            pass
                         skipped_changes_struct.append({
                             "filename": p_filename,
                             "symbol": p_symbol,
@@ -23507,6 +23636,11 @@ async def run_natural_pipeline_stream(
                             yield _adv
 
                 except _PlanSymbolNotFound:
+                    try:
+                        for _x in _step_discard("symbol not found", _step_stream, plan_idx):
+                            yield _x
+                    except Exception:
+                        pass
                     skipped_changes_struct.append({
                         "filename": p_filename,
                         "symbol": p_symbol,
@@ -23528,6 +23662,14 @@ async def run_natural_pipeline_stream(
                         yield _adv
 
                 except _PlanStepTimeout:
+                    try:
+                        for _x in _step_discard(
+                            f"timed out editing {p_symbol} in {p_filename}",
+                            _step_stream, plan_idx,
+                        ):
+                            yield _x
+                    except Exception:
+                        pass
                     skipped_changes_struct.append({
                         "filename": p_filename,
                         "symbol": p_symbol,
@@ -23555,6 +23697,14 @@ async def run_natural_pipeline_stream(
                         yield _adv
 
                 except _AnthropicCreditExhaustedError as _cred_err:
+                    try:
+                        for _x in _step_discard(
+                            "Paused — Anthropic credit balance too low",
+                            _step_stream, plan_idx,
+                        ):
+                            yield _x
+                    except Exception:
+                        pass
                     # Session cb380321: pause + persist remaining work instead of
                     # burning the rest of the plan on identical 400s and reporting
                     # "no valid edit block".
@@ -23633,18 +23783,38 @@ async def run_natural_pipeline_stream(
 
                 except Exception as exec_err:
                     # Credit errors are raised as AnthropicCreditExhaustedError
-                    # from _execute_single_edit and caught by the dedicated
+                    # from the focused edit call and caught by the dedicated
                     # handler above. Do NOT re-raise here — that skips the
                     # pause/persist path.
                     _dlog("plan_execute_error",
                           session_id=session_id, user_id=user_id,
                           filename=p_filename, symbol=p_symbol,
                           error=str(exec_err))
+                    _fail_reason = f"Edit execution failed: {str(exec_err)[:100]}"
                     skipped_changes_struct.append({
                         "filename": p_filename,
                         "symbol": p_symbol,
-                        "reason": f"Edit execution failed: {str(exec_err)[:100]}",
+                        "reason": _fail_reason,
                     })
+                    try:
+                        for _x in _step_discard(_fail_reason, _step_stream, plan_idx):
+                            yield _x
+                    except Exception:
+                        pass
+                    yield sse({"type": "progress",
+                               "content": f"{p_symbol} in {p_filename} failed."})
+                    _ev = _plan_step_event(p_filename, p_symbol, "blocked", _fail_reason)
+                    if _ev:
+                        yield _ev
+                    try:
+                        _bs = _build_step(plan_idx, "blocked", "edit", _fail_reason)
+                        if _bs:
+                            yield _bs
+                    except Exception:
+                        pass
+                    _adv = _advance_plan_step_event()
+                    if _adv:
+                        yield _adv
 
         for _ev in _tool_tracker.close_all():
             yield sse(_ev)

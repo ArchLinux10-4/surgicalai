@@ -57,6 +57,8 @@ FEATURE FLAG (settings table):
 import asyncio
 import time
 
+from services.plan_step_stream import stream_chat_text
+
 
 # ── Flag helper ──────────────────────────────────────────────────────────────
 
@@ -781,6 +783,8 @@ async def execute_single_edit_gpt(
     user_id: str = "",
     max_wait_s: float = 120.0,
     large_file_window: int = 400,
+    *,
+    on_text=None,
 ) -> str | None:
     """GPT analogue of pipeline.py's `_execute_single_edit` (Plan\u2192Execute
     orchestration inside run_natural_pipeline_stream). Same contract: returns
@@ -868,39 +872,73 @@ async def execute_single_edit_gpt(
          session_id=session_id, user_id=user_id,
          filename=filename, symbol=symbol_name, model=model, max_wait_s=max_wait_s)
 
+    _msgs = [
+        {"role": "system", "content": focused_system},
+        {"role": "user", "content": focused_user},
+    ]
+
     def _call():
-        return chat_create(
-            client, model=model,
-            messages=[
-                {"role": "system", "content": focused_system},
-                {"role": "user", "content": focused_user},
-            ],
-        )
+        return chat_create(client, model=model, messages=_msgs)
 
     single_edit_timeout = max(5.0, float(max_wait_s))
     _t0 = time.time()
-    try:
-        async with asyncio.timeout(single_edit_timeout):
-            response = await asyncio.to_thread(_call)
-    except TimeoutError:
-        dlog("gpt_execute_single_edit_timeout",
-             session_id=session_id, user_id=user_id,
-             filename=filename, symbol=symbol_name, timeout_sec=single_edit_timeout)
-        return None
-    except Exception as e:
-        dlog("gpt_execute_single_edit_error",
-             session_id=session_id, user_id=user_id,
-             filename=filename, symbol=symbol_name, error=str(e)[:300])
-        return None
+    text = None
+    EDIT_OPEN, EDIT_CLOSE = "<surgical_edit>", "</surgical_edit>"
+    _finish_logged = "stop"
+    # A streamed GPT call skips the truncation retry inside chat_create.
+    # A missing block or finish_reason=length falls back to that call.
+    if on_text is not None:
+        try:
+            async with asyncio.timeout(single_edit_timeout):
+                text, _finish = await stream_chat_text(
+                    chat_create, client, model, _msgs, {}, on_text,
+                    single_edit_timeout, dlog,
+                )
+            _finish_logged = _finish or "stop"
+            if (
+                EDIT_OPEN not in (text or "")
+                or EDIT_CLOSE not in (text or "")
+                or _finish_logged == "length"
+            ):
+                dlog("gpt_execute_single_edit_stream_fallback",
+                     session_id=session_id, user_id=user_id,
+                     filename=filename, symbol=symbol_name,
+                     finish_reason=_finish_logged, text_len=len(text or ""))
+                text = None
+        except (TimeoutError, asyncio.TimeoutError):
+            dlog("gpt_execute_single_edit_timeout",
+                 session_id=session_id, user_id=user_id,
+                 filename=filename, symbol=symbol_name, timeout_sec=single_edit_timeout)
+            return None
+        except Exception as e:
+            dlog("gpt_execute_single_edit_stream_error",
+                 session_id=session_id, user_id=user_id,
+                 filename=filename, symbol=symbol_name, error=str(e)[:300])
+            text = None
 
-    text = _extract_oai_text(response)
+    if text is None:
+        _left = max(5.0, single_edit_timeout - (time.time() - _t0))
+        try:
+            async with asyncio.timeout(_left):
+                response = await asyncio.to_thread(_call)
+        except TimeoutError:
+            dlog("gpt_execute_single_edit_timeout",
+                 session_id=session_id, user_id=user_id,
+                 filename=filename, symbol=symbol_name, timeout_sec=single_edit_timeout)
+            return None
+        except Exception as e:
+            dlog("gpt_execute_single_edit_error",
+                 session_id=session_id, user_id=user_id,
+                 filename=filename, symbol=symbol_name, error=str(e)[:300])
+            return None
+        text = _extract_oai_text(response)
+        _finish_logged = _extract_oai_finish_reason(response)
+
     dlog("gpt_execute_single_edit_response",
          session_id=session_id, user_id=user_id,
          filename=filename, symbol=symbol_name,
          duration_s=round(time.time() - _t0, 1), text_len=len(text),
-         finish_reason=_extract_oai_finish_reason(response))
-
-    EDIT_OPEN, EDIT_CLOSE = "<surgical_edit>", "</surgical_edit>"
+         finish_reason=_finish_logged)
     start, end = text.find(EDIT_OPEN), text.find(EDIT_CLOSE)
     if start != -1 and end != -1:
         raw = text[start + len(EDIT_OPEN):end].strip()

@@ -184,13 +184,15 @@ function applyEditLive(run: BuildRun, chunk: Chunk, streamSeq: number) {
   const op = String(chunk.op || '')
   const existing = run.cards.find((card) => card.id === id)
   if (op !== 'open' && !existing) return
-  const stepId = run.streamTask[streamSeq] || null
+  const planStep = chunk.step != null ? String(chunk.step) : null
+  const stepId = run.streamTask[streamSeq] || planStep
   if (op === 'open') {
     reveal(run)
     run.cards.push({
       id,
       streamSeq,
       stepId,
+      planStep,
       filename: String(chunk.filename || 'file'),
       symbol: String(chunk.symbol || ''),
       kind: chunk.kind === 'new_file' ? 'new_file' : 'edit',
@@ -251,25 +253,41 @@ function applyBuildEdit(run: BuildRun, chunk: Chunk, streamSeq: number) {
   const stepId = chunk.task_id != null && String(chunk.task_id) !== ''
     ? String(chunk.task_id)
     : (chunk.step != null ? String(chunk.step) : null)
+  const planStep = chunk.step != null ? String(chunk.step) : null
   const hunks = Array.isArray(chunk.hunks) ? chunk.hunks : []
   const baseId = String(chunk.id || `b${chunk.step ?? 'x'}`)
-  hunks.forEach((hunk: Chunk, index: number) => {
+  const fresh: BuildCard[] = hunks.map((hunk: Chunk, index: number) => {
     const built = hunkFromEvent(hunk)
     const counts = countHunkRows([built])
-    run.cards.push({
+    return {
       id: `${streamSeq}:${baseId}:${index}`,
       streamSeq,
       stepId,
+      planStep,
       filename: String(chunk.filename || 'file'),
       symbol: String(chunk.symbol || ''),
       kind: chunk.kind === 'new_file' ? 'new_file' : 'edit',
-      status: 'done',
+      status: 'done' as const,
       hunks: [built],
       added: counts.added,
       removed: counts.removed,
       truncated: Boolean(chunk.truncated),
-    })
+    }
   })
+  let at = -1
+  if (planStep !== null && fresh.length > 0) {
+    for (let i = run.cards.length - 1; i >= 0; i--) {
+      const card = run.cards[i]
+      if (card.live && card.streamSeq === streamSeq && card.planStep === planStep) {
+        run.added -= card.added
+        run.removed -= card.removed
+        run.cards.splice(i, 1)
+        at = i
+      }
+    }
+  }
+  if (at >= 0) run.cards.splice(at, 0, ...fresh)
+  else run.cards.push(...fresh)
   run.added += Number(chunk.added || 0)
   run.removed += Number(chunk.removed || 0)
   rememberFile(run, String(chunk.filename || ''))
