@@ -219,6 +219,17 @@ describe('build reducer', () => {
     assert.equal(runs.b.title, 'B')
   })
 
+  it('build_segment updates detail without finalizing the run', () => {
+    const mid = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'plan', runId: 'r' }, planTitle: 'Plan' }),
+      ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 1, chunk: { type: 'build_steps', steps: [{ id: 0, filename: 'a.py', symbol: 'run', merged: 1 }] } }),
+      ev({ type: 'chunk', sessionId: 's', now: 3, streamSeq: 1, chunk: { type: 'build_segment', segment: 2, remaining: 4 } }),
+    ])
+    assert.match(mid.s.detail, /Segment 2/)
+    assert.notEqual(mid.s.status, 'done')
+    assert.notEqual(mid.s.status, 'failed')
+  })
+
   it('records plan failure and a visible stream error', () => {
     const failed = fold([
       ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'plan', runId: 'r' }, planTitle: 'Plan' }),

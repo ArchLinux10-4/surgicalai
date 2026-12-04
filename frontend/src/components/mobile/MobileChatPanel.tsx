@@ -7,6 +7,7 @@ import React, { useState, useRef, useEffect, useCallback, memo } from 'react'
 import { useAppStore, type LiveEditCardState } from '../../stores/appStore'
 import { api, type SteerStream } from '../../api/client'
 import { toast } from '../../lib/toast'
+import { attachPlanBuild, handleBuildEvent } from '../../lib/planBuildAttach'
 import { CollapseHint, ComposerPastedTray, UserMessageBody } from '../PastedBlocks'
 import { QueuedMessagesTray } from '../QueuedMessagesTray'
 import { messageTitle, newPastedId, parsePastedBlocks, serializePastedBlocks, shouldPillPaste, pastedTotalChars, PASTE_WARN_CHARS, type PastedBlock } from '../../lib/pastedBlocks'
@@ -642,6 +643,9 @@ export function MobileChatPanel() {
         setPlanRunId(p.run_id)
         setPlanTasks(p.tasks)
         setPlanPhase((p.phase as any) || 'ready')
+        if (p.phase === 'implementing') {
+          attachPlanBuild(activeSessions, p.run_id)
+        }
       } else if (!(p?.markdown || '').trim()) {
         clearPlanTracker()
       } else {
@@ -1452,6 +1456,7 @@ export function MobileChatPanel() {
       (event) => {
         if (useAppStore.getState().activeSessions !== sessionId) return
         applyPlanEvent(event)
+        handleBuildEvent(sessionId, event)
         if (event?.type === 'plan_unchanged' && event.reason === 'invalid_json') {
           toast.error('Plan not updated', 'The model did not emit a valid implementation_plan. Previous checklist kept.')
         }

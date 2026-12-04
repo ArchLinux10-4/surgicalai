@@ -31,6 +31,31 @@ def _find_file_row(session_id: str, filename: str, file_id: str = "") -> dict | 
     return None
 
 
+def _account_result(result, surgical, filename: str) -> tuple[list[str], list[dict]]:
+    """Split one apply_changes_to_file result into ok ids and failures."""
+    ok: list[str] = []
+    failed: list[dict] = []
+    blocked = set()
+    for item in result.failed_changes or []:
+        cid = item.get("change_id")
+        if not cid:
+            continue
+        if item.get("already_applied"):
+            ok.append(cid)
+        else:
+            blocked.add(cid)
+            failed.append({
+                "change_id": cid,
+                "filename": filename,
+                "symbol": item.get("symbol") or "",
+                "code": item.get("code") or "anchor_not_found",
+            })
+    for ch in surgical:
+        if ch.id and ch.id not in blocked:
+            ok.append(ch.id)
+    return ok, failed
+
+
 def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segment applied") -> dict:
     """Apply edits and new files from one smart_result. Never raises."""
     from routers.session_files import _update_session_file_impl, _upload_session_file_impl
@@ -98,28 +123,15 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
                         "detail": str(exc)[:200],
                     })
                 continue
-            blocked = set()
-            for item in result.failed_changes or []:
-                cid = item.get("change_id")
-                if not cid:
-                    continue
-                if item.get("already_applied"):
-                    applied_ids.append(cid)
-                else:
-                    blocked.add(cid)
-                    failed.append({
-                        "change_id": cid,
-                        "filename": fn,
-                        "symbol": item.get("symbol") or "",
-                        "code": item.get("code") or "anchor_not_found",
-                    })
-            for ch in surgical:
-                if ch.id and ch.id not in blocked:
-                    applied_ids.append(ch.id)
+
+            file_ok, file_failed = _account_result(result, surgical, fn)
+            failed.extend(file_failed)
             modified = result.modified_content or file_content
-            if result.applied_count > 0 or applied_ids:
+
+            if result.applied_count > 0:
                 try:
                     _update_session_file_impl(session_id, file_id, modified, label=label)
+                    applied_ids.extend(file_ok)
                 except HTTPException as he:
                     if he.status_code == 409:
                         row2 = _find_file_row(session_id, fn, file_id)
@@ -131,8 +143,37 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
                                     change_ids=None,
                                     file_content=row2.get("content") or "",
                                 )
-                                modified2 = result2.modified_content or row2.get("content") or ""
-                                _update_session_file_impl(session_id, file_id, modified2, label=label)
+                                ok2, fail2 = _account_result(result2, surgical, fn)
+                                # Drop the provisional failure list for this file's
+                                # non-already ids; replace with the retry outcome.
+                                failed = [
+                                    f for f in failed
+                                    if not (
+                                        f.get("filename") == fn
+                                        and f.get("change_id") in {c.id for c in surgical}
+                                        and f.get("code") != "already_applied"
+                                    )
+                                ]
+                                failed.extend(fail2)
+                                if result2.applied_count > 0:
+                                    modified2 = (
+                                        result2.modified_content
+                                        or row2.get("content")
+                                        or ""
+                                    )
+                                    _update_session_file_impl(
+                                        session_id, file_id, modified2, label=label,
+                                    )
+                                    applied_ids.extend(ok2)
+                                else:
+                                    # Nothing newly applied; already_applied still counts.
+                                    applied_ids.extend(
+                                        cid for cid in ok2
+                                        if any(
+                                            (item.get("change_id") == cid and item.get("already_applied"))
+                                            for item in (result2.failed_changes or [])
+                                        )
+                                    )
                             except Exception as exc2:
                                 for ch in surgical:
                                     if ch.id:
@@ -145,7 +186,7 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
                                         })
                     else:
                         for ch in surgical:
-                            if ch.id:
+                            if ch.id and ch.id in file_ok:
                                 failed.append({
                                     "change_id": ch.id,
                                     "filename": fn,
@@ -153,6 +194,9 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
                                     "code": "write_failed",
                                     "detail": str(he.detail)[:200],
                                 })
+            else:
+                # No new content applied; still record already_applied as applied.
+                applied_ids.extend(file_ok)
 
     for item in parsed.get("new_files") or []:
         if not isinstance(item, dict):
@@ -200,8 +244,13 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
     return {"applied_ids": list(dict.fromkeys(applied_ids)), "failed": failed, "created": created}
 
 
-def _sym_name(ch: dict) -> str:
-    sym = ch.get("symbol")
+def _sym_name(ch) -> str:
+    if isinstance(ch, dict):
+        sym = ch.get("symbol")
+    else:
+        sym = getattr(ch, "symbol", None)
     if isinstance(sym, dict):
         return str(sym.get("name") or sym.get("full_path") or "")
+    if hasattr(sym, "name"):
+        return str(getattr(sym, "name", "") or getattr(sym, "full_path", "") or "")
     return str(sym or "")

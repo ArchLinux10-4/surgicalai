@@ -9,7 +9,7 @@ import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator
+from typing import AsyncIterator
 
 MAX_SEGMENTS = 50
 MAX_ATTEMPTS = 3
@@ -94,21 +94,32 @@ def get_run(run_id: str) -> BuildRun | None:
 
 
 async def tail(run_id: str, after: int = 0) -> AsyncIterator[str]:
+    """Yield buffered SSE chunks without holding the condition across yield."""
     run = _runs.get(run_id)
     if not run:
         return
     while True:
         async with run.cond:
             pending = [(s, c) for s, c in run.events if s > after]
-            for _s, chunk in pending:
-                after = _s
-                yield chunk
-            if run.done and not any(s > after for s, _ in run.events):
+            finished = run.done and not any(s > after for s, _ in run.events)
+        for _s, chunk in pending:
+            after = _s
+            yield chunk
+        if finished:
+            return
+        async with run.cond:
+            # Re-check under lock in case events arrived while yielding.
+            if any(s > after for s, _ in run.events):
+                continue
+            if run.done:
                 return
             try:
                 await asyncio.wait_for(run.cond.wait(), timeout=5.0)
             except asyncio.TimeoutError:
-                yield ": keepalive\n\n"
+                pass
+        # Emit keepalive outside the lock so emit can proceed.
+        if not any(s > after for s, _ in run.events) and not run.done:
+            yield ": keepalive\n\n"
 
 
 async def _emit_async(run: BuildRun, payload: dict, *, buffer: bool = True):
@@ -131,25 +142,13 @@ async def start_build(
     user_request: str = "",
 ) -> dict:
     from services.pipeline import _dlog
-    from services.plan_artifact import (
-        forced_edit_plan_from_run,
-        latest_plan_run,
-        plan_run_phase,
-        release_unshipped_plan_steps,
-    )
+    from services.plan_artifact import forced_edit_plan_from_run
 
     _prune_finished()
     async with _lock:
         if run_id in _runs and not _runs[run_id].done:
             _dlog("build_supervisor_already_running", session_id=session_id, run_id=run_id)
             return {"ok": False, "mode": "already_running"}
-
-        latest = latest_plan_run(session_id)
-        if latest and latest["run_id"] == run_id and latest.get("phase") == "implementing":
-            if run_id not in _runs:
-                release_unshipped_plan_steps(
-                    session_id, run_id, "Recovered after restart",
-                )
 
         steps = forced_edit_plan_from_run(session_id, run_id)
         if not steps:
@@ -170,25 +169,42 @@ async def start_build(
         return {"ok": True, "mode": "supervisor", "steps": len(steps)}
 
 
+def _raw_timeouts_for_steps(run: BuildRun, steps: list[dict]) -> dict:
+    from services.plan_artifact import _norm_key
+
+    out: dict = {}
+    for s in steps:
+        fn = str(s.get("filename") or "")
+        sym = str(s.get("symbol") or "")
+        key = _norm_key(fn, sym)
+        if key in run.timeouts:
+            out[(fn, sym)] = run.timeouts[key]
+    return out
+
+
+def _plan_tasks(session_id: str, run_id: str) -> list[dict]:
+    from services.task_planner import list_tasks
+    return [
+        t for t in list_tasks(session_id, run_id)
+        if (t.get("source") or "") == "plan"
+    ]
+
+
 async def _supervise(run: BuildRun, initial_steps: list[dict]):
     from database import get_db_ctx
     from services.pipeline import run_natural_pipeline_stream, _dlog
     from services.plan_artifact import (
-        DEFER_REASON,
         activate_first_plan_step,
         apply_segment_coverage,
         compute_plan_coverage,
         coverage_after_crash,
         follow_on_steps,
-        forced_edit_plan_from_run,
-        is_retryable_reason,
-        latest_plan_run,
         plan_build_user_request,
         plan_run_phase,
         release_unshipped_plan_steps,
         serialize_plan_task,
+        _norm_key,
     )
-    from services.plan_artifact import _norm_key
     from services.build_apply import apply_segment_result
     from services.build_plan_context import (
         load_plan_context,
@@ -209,6 +225,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
     zero_progress_streak = 0
     segment_keys_all: set[tuple[str, str]] = set()
     poll = 0
+    failed = False
 
     try:
         user_request = run.user_request or plan_build_user_request(session_id, steps)
@@ -254,7 +271,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             progress_before = _count_done_steps(session_id, run_id)
 
             budget = segment_budget_s()
-            timeouts = dict(run.timeouts)
+            timeouts = _raw_timeouts_for_steps(run, steps)
 
             async with contextlib.aclosing(
                 run_natural_pipeline_stream(
@@ -273,7 +290,9 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             ) as agen:
                 async for chunk in agen:
                     poll += 1
-                    if poll % 20 == 0 and (run.stop or cancel_requested_for_run(session_id, run_id)):
+                    if run.stop:
+                        break
+                    if poll % 20 == 0 and cancel_requested_for_run(session_id, run_id):
                         break
                     if not chunk.startswith("data: "):
                         continue
@@ -297,8 +316,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                         if isinstance(credit_pause_view, dict):
                             credit_pause_id = credit_pause_view.get("pause_id")
                     elif ctype == "edit_live":
-                        pass
-                    elif ctype != "smart_result":
+                        await _emit_async(run, data, buffer=False)
+                    else:
                         await _emit_async(run, data)
 
             parsed: dict = {}
@@ -322,7 +341,22 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
 
             if saw_credit_paused:
                 if parsed:
-                    apply_segment_result(session_id, parsed, label="Build segment (credit pause)")
+                    apply_out = apply_segment_result(
+                        session_id, parsed, label="Build segment (credit pause)",
+                    )
+                    for fail in apply_out.get("failed") or []:
+                        skips = list(parsed.get("skipped_changes") or [])
+                        skips.append({
+                            "filename": fail.get("filename") or "",
+                            "symbol": fail.get("symbol") or "",
+                            "reason": APPLY_FAIL_REASON,
+                        })
+                        parsed["skipped_changes"] = skips
+                    cov = compute_plan_coverage(steps, parsed)
+                    apply_segment_coverage(session_id, run_id, cov, segment_keys)
+                release_unshipped_plan_steps(
+                    session_id, run_id, "Paused: Anthropic credits ran out",
+                )
                 if credit_pause_id:
                     try:
                         from services.anthropic_billing import update_credit_pause_status
@@ -338,24 +372,16 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
 
             if error_message and not result_content:
                 release_unshipped_plan_steps(session_id, run_id, error_message[:300])
-                updated = follow_on_steps(session_id, run_id, eligible_keys=set())
+                tasks = _plan_tasks(session_id, run_id)
                 await _emit_async(run, {
                     "type": "plan_failed",
                     "run_id": run_id,
                     "phase": "ready",
                     "error": error_message[:300],
-                    "tasks": [serialize_plan_task(t) for t in updated] if updated else [],
+                    "tasks": [serialize_plan_task(t) for t in tasks],
                 })
+                failed = True
                 break
-
-            cov_input = parsed
-            if run.stop:
-                cov_input = dict(parsed)
-                cov = coverage_after_crash(steps, cov_input, "Stopped by you")
-            elif error_message:
-                cov = coverage_after_crash(steps, cov_input, error_message[:220])
-            else:
-                cov = compute_plan_coverage(steps, cov_input)
 
             apply_out = apply_segment_result(
                 session_id, parsed, label=f"Build segment {run.segment}",
@@ -369,8 +395,17 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 })
                 parsed["skipped_changes"] = skips
 
-            cov = compute_plan_coverage(steps, parsed)
+            if run.stop:
+                cov = coverage_after_crash(steps, parsed, "Stopped by you")
+            elif error_message:
+                cov = coverage_after_crash(steps, parsed, error_message[:220])
+            else:
+                cov = compute_plan_coverage(steps, parsed)
             apply_segment_coverage(session_id, run_id, cov, segment_keys)
+
+            if run.stop:
+                release_unshipped_plan_steps(session_id, run_id, "Stopped by you")
+                break
 
             natural_text = "".join(collected).strip()
             stripped = strip_defer_skips(parsed)
@@ -416,20 +451,17 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             if not steps:
                 break
 
-        from services.task_planner import list_tasks
-        tasks = [
-            t for t in list_tasks(session_id, run_id)
-            if (t.get("source") or "") == "plan"
-        ]
-        full_cov = _coverage_from_tasks(run.planned_steps, tasks)
-        phase = plan_run_phase(tasks)
-        await _emit_async(run, {
-            "type": "plan_coverage",
-            "run_id": run_id,
-            "phase": phase,
-            "coverage": full_cov,
-            "tasks": [serialize_plan_task(t) for t in tasks],
-        })
+        tasks = _plan_tasks(session_id, run_id)
+        if not failed:
+            full_cov = _coverage_from_tasks(run.planned_steps, tasks)
+            phase = plan_run_phase(tasks)
+            await _emit_async(run, {
+                "type": "plan_coverage",
+                "run_id": run_id,
+                "phase": phase,
+                "coverage": full_cov,
+                "tasks": [serialize_plan_task(t) for t in tasks],
+            })
         await _emit_async(run, {"type": "done", "content": ""})
 
     except Exception as exc:
@@ -450,10 +482,9 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
 
 
 def _count_done_steps(session_id: str, run_id: str) -> int:
-    from services.task_planner import list_tasks
     return sum(
-        1 for t in list_tasks(session_id, run_id)
-        if (t.get("source") or "") == "plan" and (t.get("status") or "") == "done"
+        1 for t in _plan_tasks(session_id, run_id)
+        if (t.get("status") or "") == "done"
     )
 
 
@@ -516,7 +547,6 @@ def _eligible_follow_on_keys(
     parsed: dict,
 ) -> set[tuple[str, str]]:
     from services.plan_artifact import DEFER_REASON, is_retryable_reason, _norm_key
-    from services.task_planner import list_tasks
 
     eligible: set[tuple[str, str]] = set()
     defer_keys = set()
@@ -524,9 +554,7 @@ def _eligible_follow_on_keys(
         if isinstance(item, dict) and (item.get("reason") or "") == DEFER_REASON:
             defer_keys.add(_norm_key(item.get("filename") or "", item.get("symbol") or ""))
 
-    for t in list_tasks(session_id, run_id):
-        if (t.get("source") or "") != "plan":
-            continue
+    for t in _plan_tasks(session_id, run_id):
         if (t.get("status") or "") in ("done", "cancelled"):
             continue
         key = _norm_key(t.get("filename") or "", t.get("symbol") or "")

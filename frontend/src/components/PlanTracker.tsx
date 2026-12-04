@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../stores/appStore'
 import { api } from '../api/client'
 import { toast } from '../lib/toast'
+import { handleBuildEvent } from '../lib/planBuildAttach'
 import { AssistantMarkdown } from './AssistantMarkdown'
 import { ProgressMeter } from './ProgressMeter'
 import type { PlanTask, PlanPhase, AgentTaskStatus } from '../types'
@@ -39,6 +40,7 @@ function phaseLabel(phase: PlanPhase, done: number, total: number) {
 // and a request made before the Plan tab mounts is still picked up.
 let buildRequested = false
 let buildInFlight = false
+let buildController: AbortController | null = null
 const PLAN_BUILD_EVENT = 'surgicalai:plan-build'
 
 /** Start the saved plan build from outside the Plan tab (the composer button). */
@@ -76,7 +78,6 @@ export function PlanTracker({
   const applyPlanEvent = useAppStore(s => s.applyPlanEvent)
   const activeSessions = useAppStore(s => s.activeSessions)
   const addMessage = useAppStore(s => s.addMessage)
-  const setSessionFiles = useAppStore(s => s.setSessionFiles)
   const [busy, setBusy] = useState(false)
   const [docOpen, setDocOpen] = useState(true)
   const [downloading, setDownloading] = useState(false)
@@ -151,28 +152,35 @@ export function PlanTracker({
 
   const body = displayMarkdown(planMarkdown)
 
+  const stopBuild = async () => {
+    if (!planRunId) return
+    try {
+      await api.stream.stopBuild(planRunId)
+    } catch { /* still abort local stream */ }
+    buildController?.abort()
+    buildController = null
+    buildInFlight = false
+    setBusy(false)
+  }
+
   const implement = () => {
     if (!activeSessions || !planRunId || busy || buildInFlight) return
     buildInFlight = true
     setBusy(true)
     const turnStarted = Date.now()
-    const reloadMessages = () => {
-      api.chat.getMessages(activeSessions).then((saved: any[]) => {
-        if (useAppStore.getState().activeSessions === activeSessions && saved?.length) {
-          useAppStore.getState().setMessages(saved)
-        }
-      }).catch(() => {})
-      api.sessionFiles.list(activeSessions).then(setSessionFiles).catch(() => {})
-      try { window.dispatchEvent(new CustomEvent('sai-applied-refresh')) } catch { /* noop */ }
+    const sid = activeSessions
+    const onPlan = (event: any) => {
+      applyPlanEvent(event)
+      handleBuildEvent(sid, event)
     }
-    api.stream.implementPlan(
-      activeSessions,
+    buildController = api.stream.implementPlan(
+      sid,
       planRunId,
       (progress) => { void progress },
       (result) => {
         addMessage({
           id: Date.now().toString() + '_plan_impl',
-          session_id: activeSessions,
+          session_id: sid,
           role: 'assistant',
           content: '',
           created_at: new Date().toISOString(),
@@ -183,16 +191,18 @@ export function PlanTracker({
       },
       () => {
         buildInFlight = false
+        buildController = null
         setBusy(false)
-        reloadMessages()
+        handleBuildEvent(sid, { type: 'build_message' })
       },
       (err) => {
         buildInFlight = false
+        buildController = null
         setBusy(false)
         toast.error('Implement failed', err)
       },
-      applyPlanEvent,
-      reloadMessages,
+      onPlan,
+      () => handleBuildEvent(sid, { type: 'build_message' }),
     )
   }
   implementRef.current = () => { if (canImplement) implement() }
@@ -240,6 +250,16 @@ export function PlanTracker({
             >
               <FileDownload sx={{ fontSize: 13 }} />
               {downloading ? '…' : '.md'}
+            </button>
+          )}
+          {planPhase === 'implementing' && !hintOnly && (
+            <button
+              type="button"
+              onClick={stopBuild}
+              title="Stop this build"
+              className="text-[12px] font-semibold px-3 py-1.5 rounded-lg bg-danger/10 text-danger border border-danger/30 hover:bg-danger/20"
+            >
+              Stop
             </button>
           )}
           {canImplement && (
