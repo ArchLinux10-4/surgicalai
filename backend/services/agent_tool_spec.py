@@ -295,14 +295,20 @@ def file_request_example(form="tag") -> str:
     return 'request_file with filenames ["LandingPage.tsx", "App.tsx"]'
 
 
-def search_blurb(form="tag") -> str:
+def search_blurb(form="tag", repo=False) -> str:
     n = _names(form)
+    repo_tail = ""
+    if repo:
+        repo_tail = (
+            f" If the file is not in this chat and a folder is open, use {n['repo']} find_files."
+        )
     if form == "tag":
         return (
             f"{n['search']} greps files already in this chat. "
             'Example: <search_request>{"terms": ["exactSymbol"], "reason": "why"}</search_request>. '
             "Use it to find where something is defined. "
             f"Do not use it for the public internet, GitHub, or the open folder."
+            + repo_tail
         )
     return (
         "Grep files already in this chat for a symbol or text. "
@@ -310,22 +316,30 @@ def search_blurb(form="tag") -> str:
         "Not the public internet, not GitHub, and not the open folder. "
         "One context request per turn; extra requests are skipped. "
         f"Up to {MAX_SEARCH_TERMS} terms."
+        + repo_tail
     )
 
 
-def file_blurb(form="tag") -> str:
+def file_blurb(form="tag", repo=False) -> str:
     n = _names(form)
+    repo_tail = ""
+    if repo:
+        repo_tail = (
+            f" If the file is not in this chat and a folder is open, use {n['repo']} find_files."
+        )
     if form == "tag":
         return (
             f"{n['file']} loads the full text of files already in this chat, by exact name. "
             f"Example: {file_request_example('tag')}. "
             f"Up to {MAX_FILES_PER_REQUEST} files. "
             "Use it when you know the filename. Use search when you do not."
+            + repo_tail
         )
     return (
         "Load the full text of files already in this chat, by exact name, before you edit. "
         "One context request per turn; extra requests are skipped. "
         f"Up to {MAX_FILES_PER_REQUEST} files."
+        + repo_tail
     )
 
 
@@ -373,9 +387,22 @@ def repo_text(form="tag", repo=None) -> str:
         "git_status for just the file list, and GitHub diff_branches only "
         "for two branches on GitHub."
     )
+    find_hint = (
+        "find_files matches a filename, part of a name, or a glob such as **/*.tsx. "
+        "Use it when you know part of a filename but not the full path."
+    )
+    search_hint = (
+        "search_repo is a literal, case-insensitive text search, not a regex. "
+        "It returns the first matches. Use find_files to look for a filename."
+    )
+    git_routing = (
+        "git_status and git_diff read the open folder. Other git work uses the dedicated "
+        "git tool when it is enabled. GitHub diff_branches compares two branches on GitHub."
+    )
     if form == "tag":
         examples = "\n".join([
             '<repo_request>{"tool":"list_repo_files"}</repo_request>',
+            '<repo_request>{"tool":"find_files","pattern":"PlanCard"}</repo_request>',
             '<repo_request>{"tool":"read_repo_file","path":"src/app.py"}</repo_request>',
             '<repo_request>{"tool":"search_repo","terms":["symbol"]}</repo_request>',
             '<repo_request>{"tool":"git_status"}</repo_request>',
@@ -384,11 +411,11 @@ def repo_text(form="tag", repo=None) -> str:
         ])
     else:
         examples = (
-            f"Call {n['repo']} with tool list_repo_files, read_repo_file (needs path), "
-            "search_repo (needs terms), git_status, or git_diff."
+            f"Call {n['repo']} with tool list_repo_files, find_files (needs pattern), "
+            "read_repo_file (needs path), search_repo (needs terms), git_status, or git_diff."
         )
     return (
-        f"{where}\n{when}\n{examples}\n{diff}\n"
+        f"{where}\n{when}\n{examples}\n{find_hint}\n{search_hint}\n{diff}\n{git_routing}\n"
         "read_repo_file loads the file into this chat. "
         "Pass start_line to read a long file from that line. "
         "Chat edits are not git-staged; "

@@ -261,12 +261,12 @@ def _schema_write_edit_plan():
     }
 
 
-def _schema_request_file():
+def _schema_request_file(repo_enabled=False):
     return {
         "type": "function",
         "function": {
             "name": TOOL_REQUEST_FILE,
-            "description": _file_blurb("function"),
+            "description": _file_blurb("function", repo=bool(repo_enabled)),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -282,12 +282,12 @@ def _schema_request_file():
     }
 
 
-def _schema_request_search():
+def _schema_request_search(repo_enabled=False):
     return {
         "type": "function",
         "function": {
             "name": TOOL_REQUEST_SEARCH,
-            "description": _search_blurb("function"),
+            "description": _search_blurb("function", repo=bool(repo_enabled)),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -602,11 +602,15 @@ def _schema_request_repo():
                     "tool": {
                         "type": "string",
                         "enum": [
-                            "list_repo_files", "read_repo_file", "search_repo",
+                            "list_repo_files", "find_files", "read_repo_file", "search_repo",
                             "git_status", "git_diff",
                         ],
                     },
-                    "path": {"type": "string", "description": "Repo-relative path. search_repo uses it to limit the folder."},
+                    "path": {"type": "string", "description": "Repo-relative path. search_repo and find_files use it to limit the folder."},
+                    "pattern": {
+                        "type": "string",
+                        "description": "find_files only. Filename, part of a name, or a glob like **/*.tsx.",
+                    },
                     "start_line": {
                         "type": "integer",
                         "description": "read_repo_file only. 1-based line to start at when the file is long.",
@@ -690,8 +694,8 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
         tools.append(_schema_write_edit_plan())
 
     # Read/context tools are available in every mode.
-    tools.append(_schema_request_file())
-    tools.append(_schema_request_search())
+    tools.append(_schema_request_file(repo_enabled=repo_enabled))
+    tools.append(_schema_request_search(repo_enabled=repo_enabled))
     if github_enabled:
         tools.append(_schema_request_github())
     if history_enabled:
@@ -1318,6 +1322,9 @@ def _context_body(name, args):
             "path": args.get("path", "") or "",
             "terms": args.get("terms") or [],
         }
+        pattern = args.get("pattern")
+        if isinstance(pattern, str) and pattern.strip():
+            payload["pattern"] = pattern.strip()[:200]
         try:
             start_line = int(args.get("start_line") or 0)
         except (TypeError, ValueError):

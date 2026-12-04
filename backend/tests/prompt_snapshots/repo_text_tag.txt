@@ -1,10 +1,14 @@
 You can read the open local repository.
 Use this for files on disk that are not in this chat yet.
 <repo_request>{"tool":"list_repo_files"}</repo_request>
+<repo_request>{"tool":"find_files","pattern":"PlanCard"}</repo_request>
 <repo_request>{"tool":"read_repo_file","path":"src/app.py"}</repo_request>
 <repo_request>{"tool":"search_repo","terms":["symbol"]}</repo_request>
 <repo_request>{"tool":"git_status"}</repo_request>
 <repo_request>{"tool":"git_diff"}</repo_request>
 <repo_request>{"tool":"git_diff","scope":"worktree","view":"patch","path":"backend/app.py"}</repo_request>
+find_files matches a filename, part of a name, or a glob such as **/*.tsx. Use it when you know part of a filename but not the full path.
+search_repo is a literal, case-insensitive text search, not a regex. It returns the first matches. Use find_files to look for a filename.
 git_diff shows what changed. With no extra fields it compares your local HEAD to the repository (origin/main, or the repo's default branch, or main) and also shows uncommitted changes. It does not fetch. scope is unstaged, staged, worktree, or range. view is stat (the default) or patch. path limits it to one file. base and head name the two refs for a range, and dots is two or three. Use git_status for just the file list, and GitHub diff_branches only for two branches on GitHub.
+git_status and git_diff read the open folder. Other git work uses the dedicated git tool when it is enabled. GitHub diff_branches compares two branches on GitHub.
 read_repo_file loads the file into this chat. Pass start_line to read a long file from that line. Chat edits are not git-staged; git status includes which chat files are unsaved or changed on disk. You cannot run a shell from this tool.
