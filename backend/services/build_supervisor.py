@@ -8,10 +8,13 @@ import json
 import os
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from typing import AsyncIterator
 
 MAX_SEGMENTS = 50
+MAX_BUFFERED_EVENTS = 20000
+MAX_LIVE_EVENTS = 1000
 MAX_ATTEMPTS = 3
 MAX_ZERO_PROGRESS = 2
 RETAIN_FINISHED_S = 600
@@ -54,6 +57,8 @@ class BuildRun:
     timeouts: dict[tuple[str, str], float] = field(default_factory=dict)
     stop: bool = False
     events: list[tuple[int, str]] = field(default_factory=list)
+    # edit_live typing events: delivered to attached consumers, never replayed.
+    live: deque = field(default_factory=lambda: deque(maxlen=MAX_LIVE_EVENTS))
     seq: int = 0
     cond: asyncio.Condition = field(default_factory=asyncio.Condition)
     done: bool = False
@@ -98,9 +103,13 @@ async def tail(run_id: str, after: int = 0) -> AsyncIterator[str]:
     run = _runs.get(run_id)
     if not run:
         return
+    # Live typing is only sent for events emitted after this consumer attached.
+    live_floor = run.seq
     while True:
         async with run.cond:
             pending = [(s, c) for s, c in run.events if s > after]
+            pending += [(s, c) for s, c in run.live if s > max(after, live_floor)]
+            pending.sort(key=lambda item: item[0])
             finished = run.done and not any(s > after for s, _ in run.events)
         for _s, chunk in pending:
             after = _s
@@ -127,8 +136,12 @@ async def _emit_async(run: BuildRun, payload: dict, *, buffer: bool = True):
     payload = dict(payload)
     payload["bseq"] = run.seq
     chunk = "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
-    if buffer and payload.get("type") != "edit_live":
+    if payload.get("type") == "edit_live" or not buffer:
+        run.live.append((run.seq, chunk))
+    else:
         run.events.append((run.seq, chunk))
+        if len(run.events) > MAX_BUFFERED_EVENTS:
+            del run.events[: len(run.events) - MAX_BUFFERED_EVENTS]
     async with run.cond:
         run.cond.notify_all()
     return chunk
@@ -237,7 +250,6 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 break
 
             run.segment = seg_i + 1
-            run.events.clear()
             segment_keys = {
                 _norm_key(str(s.get("filename") or ""), str(s.get("symbol") or ""))
                 for s in steps

@@ -152,6 +152,78 @@ def test_edit_live_forwarded_not_buffered(sup_env, monkeypatch):
     assert any('"plan_coverage"' in c or '"done"' in c for c in chunks)
 
 
+def test_every_segment_message_reaches_the_client(sup_env, monkeypatch):
+    """Segment-end events must survive into the next segment (no buffer wipe)."""
+    from services import build_supervisor as bs
+    from services.plan_artifact import DEFER_REASON
+
+    sid, run_id = sup_env["sid"], sup_env["run_id"]
+    calls = {"n": 0}
+
+    async def _fake(**kwargs):
+        calls["n"] += 1
+        steps = kwargs.get("forced_edit_plan") or []
+        deferred = [
+            {"filename": "a.ts", "symbol": s["symbol"], "reason": DEFER_REASON}
+            for s in steps[1:]
+        ]
+        sym = steps[0]["symbol"]
+        payload = {
+            "intent": "edit",
+            "changes_by_file": {},
+            "skipped_changes": deferred,
+            "new_files": [],
+            "plan_answered_steps": [{"filename": "a.ts", "symbol": sym}],
+        }
+        yield f'data: {json.dumps({"type": "smart_result", "content": json.dumps(payload)})}\n\n'
+        yield 'data: {"type": "done", "content": ""}\n\n'
+
+    monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _fake)
+
+    async def _run():
+        await bs.start_build(sid, run_id, "u", user_request="build")
+        chunks = []
+        # Slow consumer so the supervisor is already in the next segment.
+        async for c in bs.tail(run_id, 0):
+            chunks.append(c)
+            await asyncio.sleep(0.01)
+        return chunks
+
+    chunks = asyncio.run(_run())
+    assert calls["n"] >= 2
+    messages = [c for c in chunks if '"build_message"' in c]
+    assert len(messages) == calls["n"]
+    assert sum('"build_segment"' in c for c in chunks) == calls["n"] - 1
+
+
+def test_edit_live_reaches_attached_tail_but_is_not_replayed(sup_env, monkeypatch):
+    from services import build_supervisor as bs
+
+    sid, run_id = sup_env["sid"], sup_env["run_id"]
+
+    async def _fake(**kwargs):
+        yield 'data: {"type": "edit_live", "op": "open", "id": "le_1_0", "step": 0}\n\n'
+        await asyncio.sleep(0.05)
+        yield 'data: {"type": "edit_live", "op": "close", "id": "le_1_0"}\n\n'
+        yield 'data: {"type": "smart_result", "content": "{}"}\n\n'
+        yield 'data: {"type": "done", "content": ""}\n\n'
+
+    monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _fake)
+
+    async def _run():
+        await bs.start_build(sid, run_id, "u", user_request="build")
+        attached = await _collect(run_id)
+        run = bs.get_run(run_id)
+        buffered = "".join(c for _, c in run.events)
+        late = await _collect(run_id)
+        return attached, buffered, late
+
+    attached, buffered, late = asyncio.run(_run())
+    assert any('"edit_live"' in c for c in attached)
+    assert "edit_live" not in buffered
+    assert not any('"edit_live"' in c for c in late)
+
+
 def test_double_start_already_running(sup_env, monkeypatch):
     from services import build_supervisor as bs
 
