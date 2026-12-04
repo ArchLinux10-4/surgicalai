@@ -1,0 +1,664 @@
+"""Server-side plan build supervisor — multi-segment continuation."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import time
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from typing import AsyncIterator
+
+MAX_SEGMENTS = 50
+MAX_BUFFERED_EVENTS = 20000
+MAX_LIVE_EVENTS = 1000
+MAX_ATTEMPTS = 3
+MAX_ZERO_PROGRESS = 2
+RETAIN_FINISHED_S = 600
+_TRUTHY = ("1", "true", "on", "yes")
+APPLY_FAIL_REASON = "The file changed since this edit was generated."
+
+
+def build_continuation_enabled() -> bool:
+    try:
+        from database import get_setting
+        v = (get_setting("build_continuation", "true") or "").strip().lower()
+        if not v:
+            v = (os.environ.get("BUILD_CONTINUATION", "true") or "").strip().lower()
+        return v in _TRUTHY
+    except Exception:
+        return True
+
+
+def segment_budget_s() -> float:
+    try:
+        from database import get_setting
+        raw = (
+            get_setting("build_segment_budget_s", "")
+            or os.environ.get("BUILD_SEGMENT_BUDGET_S", "")
+            or "540"
+        )
+        return max(60.0, float(raw))
+    except Exception:
+        return 540.0
+
+
+@dataclass
+class BuildRun:
+    session_id: str
+    run_id: str
+    user_id: str
+    task: asyncio.Task | None = None
+    segment: int = 0
+    attempts: dict[tuple[str, str], int] = field(default_factory=dict)
+    timeouts: dict[tuple[str, str], float] = field(default_factory=dict)
+    stop: bool = False
+    events: list[tuple[int, str]] = field(default_factory=list)
+    # edit_live typing events: delivered to attached consumers, never replayed.
+    live: deque = field(default_factory=lambda: deque(maxlen=MAX_LIVE_EVENTS))
+    seq: int = 0
+    cond: asyncio.Condition = field(default_factory=asyncio.Condition)
+    done: bool = False
+    finished_at: float | None = None
+    user_request: str = ""
+    planned_steps: list[dict] = field(default_factory=list)
+
+
+_runs: dict[str, BuildRun] = {}
+_lock = asyncio.Lock()
+
+
+def _prune_finished():
+    now = time.time()
+    dead = [
+        rid for rid, run in _runs.items()
+        if run.done and run.finished_at and (now - run.finished_at) > RETAIN_FINISHED_S
+    ]
+    for rid in dead:
+        _runs.pop(rid, None)
+
+
+def is_active(run_id: str) -> bool:
+    run = _runs.get(run_id)
+    return bool(run and not run.done)
+
+
+def request_stop(run_id: str) -> bool:
+    run = _runs.get(run_id)
+    if not run or run.done:
+        return False
+    run.stop = True
+    return True
+
+
+def get_run(run_id: str) -> BuildRun | None:
+    return _runs.get(run_id)
+
+
+async def tail(run_id: str, after: int = 0) -> AsyncIterator[str]:
+    """Yield buffered SSE chunks without holding the condition across yield."""
+    run = _runs.get(run_id)
+    if not run:
+        return
+    # Live typing is only sent for events emitted after this consumer attached.
+    live_floor = run.seq
+    while True:
+        async with run.cond:
+            pending = [(s, c) for s, c in run.events if s > after]
+            pending += [(s, c) for s, c in run.live if s > max(after, live_floor)]
+            pending.sort(key=lambda item: item[0])
+            finished = run.done and not any(s > after for s, _ in run.events)
+        for _s, chunk in pending:
+            after = _s
+            yield chunk
+        if finished:
+            return
+        async with run.cond:
+            # Re-check under lock in case events arrived while yielding.
+            if any(s > after for s, _ in run.events):
+                continue
+            if run.done:
+                return
+            try:
+                await asyncio.wait_for(run.cond.wait(), timeout=5.0)
+            except asyncio.TimeoutError:
+                pass
+        # Emit keepalive outside the lock so emit can proceed.
+        if not any(s > after for s, _ in run.events) and not run.done:
+            yield ": keepalive\n\n"
+
+
+async def _emit_async(run: BuildRun, payload: dict, *, buffer: bool = True):
+    run.seq += 1
+    payload = dict(payload)
+    payload["bseq"] = run.seq
+    chunk = "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+    if payload.get("type") == "edit_live" or not buffer:
+        run.live.append((run.seq, chunk))
+    else:
+        run.events.append((run.seq, chunk))
+        if len(run.events) > MAX_BUFFERED_EVENTS:
+            del run.events[: len(run.events) - MAX_BUFFERED_EVENTS]
+    async with run.cond:
+        run.cond.notify_all()
+    return chunk
+
+
+async def start_build(
+    session_id: str,
+    run_id: str,
+    user_id: str,
+    *,
+    user_request: str = "",
+) -> dict:
+    from services.pipeline import _dlog
+    from services.plan_artifact import forced_edit_plan_from_run
+
+    _prune_finished()
+    async with _lock:
+        if run_id in _runs and not _runs[run_id].done:
+            _dlog("build_supervisor_already_running", session_id=session_id, run_id=run_id)
+            return {"ok": False, "mode": "already_running"}
+
+        steps = forced_edit_plan_from_run(session_id, run_id)
+        if not steps:
+            _dlog("build_supervisor_no_steps", session_id=session_id, run_id=run_id)
+            return {"ok": False, "mode": "no_steps"}
+
+        run = BuildRun(
+            session_id=session_id,
+            run_id=run_id,
+            user_id=user_id,
+            user_request=user_request,
+            planned_steps=list(steps),
+        )
+        _runs[run_id] = run
+        run.task = asyncio.create_task(_supervise(run, steps))
+        _dlog("build_supervisor_start", session_id=session_id, run_id=run_id,
+              steps=len(steps), user_id=user_id)
+        return {"ok": True, "mode": "supervisor", "steps": len(steps)}
+
+
+def _raw_timeouts_for_steps(run: BuildRun, steps: list[dict]) -> dict:
+    from services.plan_artifact import _norm_key
+
+    out: dict = {}
+    for s in steps:
+        fn = str(s.get("filename") or "")
+        sym = str(s.get("symbol") or "")
+        key = _norm_key(fn, sym)
+        if key in run.timeouts:
+            out[(fn, sym)] = run.timeouts[key]
+    return out
+
+
+def _plan_tasks(session_id: str, run_id: str) -> list[dict]:
+    from services.task_planner import list_tasks
+    return [
+        t for t in list_tasks(session_id, run_id)
+        if (t.get("source") or "") == "plan"
+    ]
+
+
+async def _supervise(run: BuildRun, initial_steps: list[dict]):
+    from database import get_db_ctx
+    from services.pipeline import run_natural_pipeline_stream, _dlog
+    from services.plan_artifact import (
+        activate_first_plan_step,
+        apply_segment_coverage,
+        compute_plan_coverage,
+        coverage_after_crash,
+        follow_on_steps,
+        plan_build_user_request,
+        plan_run_phase,
+        release_unshipped_plan_steps,
+        serialize_plan_task,
+        _norm_key,
+    )
+    from services.build_apply import apply_segment_result
+    from services.build_plan_context import load_plan_context
+    from services.task_planner import cancel_requested_for_run
+    from routers.chat import (
+        _load_effective_memory,
+        recovered_result_from_checkpoint,
+    )
+    from services.user_memory import attach_user_memory
+
+    session_id = run.session_id
+    run_id = run.run_id
+    user_id = run.user_id
+    steps = list(initial_steps)
+    zero_progress_streak = 0
+    segment_keys_all: set[tuple[str, str]] = set()
+    poll = 0
+    failed = False
+
+    try:
+        user_request = run.user_request or plan_build_user_request(session_id, steps)
+        for seg_i in range(MAX_SEGMENTS):
+            if run.stop or cancel_requested_for_run(session_id, run_id):
+                release_unshipped_plan_steps(session_id, run_id, "Stopped by you")
+                break
+            if not steps:
+                break
+
+            run.segment = seg_i + 1
+            segment_keys = {
+                _norm_key(str(s.get("filename") or ""), str(s.get("symbol") or ""))
+                for s in steps
+            }
+
+            ctx = await asyncio.to_thread(
+                load_plan_context,
+                session_id, user_id, _load_effective_memory, attach_user_memory,
+            )
+            activated = activate_first_plan_step(session_id, run_id)
+            await _emit_async(run, {
+                "type": "plan_updated",
+                "run_id": run_id,
+                "phase": "implementing",
+                "tasks": [serialize_plan_task(t) for t in activated],
+            })
+            if seg_i > 0:
+                await _emit_async(run, {
+                    "type": "build_segment",
+                    "segment": run.segment,
+                    "remaining": len(steps),
+                })
+
+            collected: list[str] = []
+            result_content = None
+            checkpoint_content = None
+            error_message = None
+            saw_credit_paused = False
+            credit_pause_id = None
+            credit_pause_view = None
+            progress_before = _count_done_steps(session_id, run_id)
+
+            budget = segment_budget_s()
+            timeouts = _raw_timeouts_for_steps(run, steps)
+
+            async with contextlib.aclosing(
+                run_natural_pipeline_stream(
+                    session_files=ctx["session_files"],
+                    user_request=user_request,
+                    conversation_history=ctx["conversation_history"],
+                    session_id=session_id,
+                    project_memory=ctx["project_memory"],
+                    session_summary=ctx["session_summary"],
+                    user_id=user_id,
+                    forced_edit_plan=steps,
+                    plan_run_id=run_id,
+                    segment_budget_s=budget,
+                    plan_step_timeouts=timeouts,
+                )
+            ) as agen:
+                async for chunk in agen:
+                    poll += 1
+                    if run.stop:
+                        break
+                    if poll % 20 == 0 and cancel_requested_for_run(session_id, run_id):
+                        break
+                    if not chunk.startswith("data: "):
+                        continue
+                    try:
+                        data = json.loads(chunk[6:])
+                    except Exception:
+                        continue
+                    ctype = data.get("type", "")
+                    if ctype in ("token", "chat"):
+                        collected.append(data.get("content", ""))
+                    elif ctype == "smart_result":
+                        result_content = data.get("content", "")
+                    elif ctype == "checkpoint":
+                        if data.get("content"):
+                            checkpoint_content = data.get("content")
+                    elif ctype == "error":
+                        error_message = data.get("content") or error_message
+                    elif ctype == "credit_paused":
+                        saw_credit_paused = True
+                        credit_pause_view = data.get("content")
+                        if isinstance(credit_pause_view, dict):
+                            credit_pause_id = credit_pause_view.get("pause_id")
+                    elif ctype == "done":
+                        # One terminal done per build, emitted by the supervisor.
+                        # Clients end the stream on the first done they see.
+                        continue
+                    elif ctype == "edit_live":
+                        await _emit_async(run, data, buffer=False)
+                    else:
+                        await _emit_async(run, data)
+
+            parsed: dict = {}
+            if result_content:
+                try:
+                    parsed = json.loads(result_content)
+                except Exception:
+                    parsed = {}
+            if not isinstance(parsed, dict):
+                parsed = {}
+
+            if not result_content and checkpoint_content:
+                recovered = recovered_result_from_checkpoint(
+                    checkpoint_content,
+                    summary="Recovered the edits finished before the segment ended.",
+                    reasoning=error_message or "",
+                )
+                if recovered:
+                    parsed = recovered
+                    result_content = json.dumps(recovered)
+
+            if saw_credit_paused:
+                if parsed:
+                    apply_out = apply_segment_result(
+                        session_id, parsed, label="Build segment (credit pause)",
+                    )
+                    for fail in apply_out.get("failed") or []:
+                        skips = list(parsed.get("skipped_changes") or [])
+                        skips.append({
+                            "filename": fail.get("filename") or "",
+                            "symbol": fail.get("symbol") or "",
+                            "reason": APPLY_FAIL_REASON,
+                        })
+                        parsed["skipped_changes"] = skips
+                    cov = compute_plan_coverage(steps, parsed)
+                    apply_segment_coverage(session_id, run_id, cov, segment_keys)
+                    await _publish_segment(run, parsed, collected, only_if_content=True)
+                release_unshipped_plan_steps(
+                    session_id, run_id, "Paused: Anthropic credits ran out",
+                )
+                if credit_pause_id:
+                    try:
+                        from services.anthropic_billing import update_credit_pause_status
+                        update_credit_pause_status(credit_pause_id, "superseded", dlog=_dlog)
+                    except Exception:
+                        pass
+                await _emit_async(run, {
+                    "type": "build_paused",
+                    "reason": "credits",
+                    "content": credit_pause_view,
+                })
+                break
+
+            if error_message and not result_content:
+                release_unshipped_plan_steps(session_id, run_id, error_message[:300])
+                tasks = _plan_tasks(session_id, run_id)
+                await _emit_async(run, {
+                    "type": "plan_failed",
+                    "run_id": run_id,
+                    "phase": "ready",
+                    "error": error_message[:300],
+                    "tasks": [serialize_plan_task(t) for t in tasks],
+                })
+                failed = True
+                break
+
+            apply_out = apply_segment_result(
+                session_id, parsed, label=f"Build segment {run.segment}",
+            )
+            for fail in apply_out.get("failed") or []:
+                skips = list(parsed.get("skipped_changes") or [])
+                skips.append({
+                    "filename": fail.get("filename") or "",
+                    "symbol": fail.get("symbol") or "",
+                    "reason": APPLY_FAIL_REASON,
+                })
+                parsed["skipped_changes"] = skips
+
+            if run.stop:
+                cov = coverage_after_crash(steps, parsed, "Stopped by you")
+            elif error_message:
+                cov = coverage_after_crash(steps, parsed, error_message[:220])
+            else:
+                cov = compute_plan_coverage(steps, parsed)
+            apply_segment_coverage(session_id, run_id, cov, segment_keys)
+
+            if run.stop:
+                # Edits applied before the stop still get a message and diffs.
+                await _publish_segment(run, parsed, collected, only_if_content=True)
+                release_unshipped_plan_steps(session_id, run_id, "Stopped by you")
+                break
+
+            await _publish_segment(run, parsed, collected)
+
+            _bump_attempts(run, parsed, segment_keys, steps)
+
+            progress_after = _count_done_steps(session_id, run_id)
+            made_progress = progress_after > progress_before or bool(
+                parsed.get("changes_by_file") or parsed.get("new_files")
+            )
+            if made_progress:
+                zero_progress_streak = 0
+            else:
+                zero_progress_streak += 1
+
+            if zero_progress_streak >= MAX_ZERO_PROGRESS:
+                _dlog("build_supervisor_zero_progress", session_id=session_id, run_id=run_id,
+                      segment=run.segment)
+                break
+
+            segment_keys_all |= segment_keys
+            eligible = _eligible_follow_on_keys(
+                session_id, run_id, segment_keys_all, run.attempts, parsed,
+            )
+            steps = follow_on_steps(session_id, run_id, eligible_keys=eligible)
+            if not steps:
+                break
+
+        tasks = _plan_tasks(session_id, run_id)
+        if not failed:
+            full_cov = _coverage_from_tasks(run.planned_steps, tasks)
+            phase = plan_run_phase(tasks)
+            await _emit_async(run, {
+                "type": "plan_coverage",
+                "run_id": run_id,
+                "phase": phase,
+                "coverage": full_cov,
+                "tasks": [serialize_plan_task(t) for t in tasks],
+            })
+        await _emit_async(run, {"type": "done", "content": ""})
+
+    except Exception as exc:
+        from services.pipeline import _dlog
+        _dlog("build_supervisor_fatal", session_id=session_id, run_id=run_id,
+              error=str(exc)[:300])
+        try:
+            release_unshipped_plan_steps(session_id, run_id, str(exc)[:300])
+        except Exception:
+            pass
+        await _emit_async(run, {"type": "error", "content": str(exc)[:300]})
+        await _emit_async(run, {"type": "done", "content": ""})
+    finally:
+        run.done = True
+        run.finished_at = time.time()
+        async with run.cond:
+            run.cond.notify_all()
+
+
+async def _publish_segment(
+    run: BuildRun,
+    parsed: dict,
+    collected: list[str],
+    *,
+    only_if_content: bool = False,
+) -> None:
+    """Save the segment as a chat message and emit its diff events."""
+    from database import get_db_ctx
+    from services.build_plan_context import plan_step_result_events, strip_defer_skips
+
+    if only_if_content and not (parsed.get("changes_by_file") or parsed.get("new_files")):
+        return
+    natural_text = "".join(collected).strip()
+    msg_id = str(uuid.uuid4())
+    content = "__NATURAL_AND_RESULT__:" + json.dumps({
+        "text": natural_text or f"Build segment {run.segment}",
+        "result": strip_defer_skips(parsed),
+    })
+    with get_db_ctx() as db:
+        db.execute(
+            "INSERT INTO chat_messages (id, session_id, role, content, metadata) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (msg_id, run.session_id, "assistant", content,
+             json.dumps({"mode": "plan_implement", "plan_run_id": run.run_id})),
+        )
+        db.commit()
+    await _emit_async(run, {"type": "build_message", "message_id": msg_id})
+    for ev in plan_step_result_events(run.run_id, parsed):
+        await _emit_async(run, ev)
+
+
+def _count_done_steps(session_id: str, run_id: str) -> int:
+    return sum(
+        1 for t in _plan_tasks(session_id, run_id)
+        if (t.get("status") or "") == "done"
+    )
+
+
+def _bump_attempts(
+    run: BuildRun,
+    parsed: dict,
+    segment_keys: set[tuple[str, str]],
+    steps: list[dict],
+):
+    from services.plan_artifact import DEFER_REASON, _norm_key
+
+    skip_by_key = {}
+    for item in parsed.get("skipped_changes") or []:
+        if not isinstance(item, dict):
+            continue
+        key = _norm_key(item.get("filename") or "", item.get("symbol") or "")
+        skip_by_key[key] = item.get("reason") or ""
+
+    for s in steps:
+        key = _norm_key(str(s.get("filename") or ""), str(s.get("symbol") or ""))
+        if key not in segment_keys:
+            continue
+        reason = skip_by_key.get(key, "")
+        if reason == DEFER_REASON:
+            continue
+        if not reason and not _produced_keys(parsed, key):
+            reason = "timed out"
+        if reason and reason != DEFER_REASON:
+            run.attempts[key] = run.attempts.get(key, 0) + 1
+            n = run.attempts[key]
+            run.timeouts[key] = min(240.0, 120.0 + 60.0 * n)
+
+
+def _produced_keys(parsed: dict, key: tuple[str, str]) -> bool:
+    from services.plan_artifact import _keys_compatible
+    fn, sym = key
+    cbf = parsed.get("changes_by_file") or {}
+    if isinstance(cbf, dict):
+        for fname, fd in cbf.items():
+            name = fname
+            changes = []
+            if isinstance(fd, dict):
+                name = fd.get("filename") or fname
+                changes = fd.get("changes") or []
+            for ch in changes:
+                if not isinstance(ch, dict):
+                    continue
+                s = ch.get("symbol")
+                sn = s.get("name") if isinstance(s, dict) else str(s or "")
+                if _keys_compatible((fn, sym), (name, sn)):
+                    return True
+    return False
+
+
+def _eligible_follow_on_keys(
+    session_id: str,
+    run_id: str,
+    touched: set[tuple[str, str]],
+    attempts: dict,
+    parsed: dict,
+) -> set[tuple[str, str]]:
+    from services.plan_artifact import DEFER_REASON, is_retryable_reason, _norm_key
+
+    eligible: set[tuple[str, str]] = set()
+    defer_keys = set()
+    for item in parsed.get("skipped_changes") or []:
+        if isinstance(item, dict) and (item.get("reason") or "") == DEFER_REASON:
+            defer_keys.add(_norm_key(item.get("filename") or "", item.get("symbol") or ""))
+
+    for t in _plan_tasks(session_id, run_id):
+        if (t.get("status") or "") in ("done", "cancelled"):
+            continue
+        key = _norm_key(t.get("filename") or "", t.get("symbol") or "")
+        if key in defer_keys:
+            eligible.add(key)
+            continue
+        if key not in touched and (t.get("status") or "") in ("pending", "blocked"):
+            eligible.add(key)
+            continue
+        if is_retryable_reason(t.get("result_summary") or "", t.get("verdict") or ""):
+            if attempts.get(key, 0) < MAX_ATTEMPTS:
+                eligible.add(key)
+    return eligible
+
+
+def _coverage_from_tasks(planned_steps: list[dict], tasks: list[dict]) -> dict:
+    from services.plan_artifact import _norm_key
+
+    planned_keys = {
+        _norm_key(str(s.get("filename") or ""), str(s.get("symbol") or ""))
+        for s in planned_steps
+    }
+    covered = []
+    pending = []
+    missing = []
+    for t in tasks:
+        key = _norm_key(t.get("filename") or "", t.get("symbol") or "")
+        if key not in planned_keys:
+            continue
+        fn, sym = t.get("filename") or "", t.get("symbol") or ""
+        st = t.get("status") or ""
+        if st == "done":
+            covered.append({"filename": fn, "symbol": sym})
+        elif st in ("pending", "blocked"):
+            pending.append({
+                "filename": fn,
+                "symbol": sym,
+                "reason": (t.get("result_summary") or "").strip() or "This step still needs work.",
+            })
+        elif st not in ("cancelled",):
+            missing.append({"filename": fn, "symbol": sym})
+    return {
+        "ok": len(pending) == 0 and len(missing) == 0,
+        "covered": covered,
+        "pending": pending,
+        "missing": missing,
+        "extra": [],
+        "skipped": [],
+    }
+
+
+async def recover_orphaned_plan_runs(dlog=None):
+    from services.plan_artifact import latest_plan_run, release_unshipped_plan_steps
+    from services.pipeline import _dlog as plog
+    from database import get_db_ctx
+
+    dlog = dlog or plog
+    try:
+        with get_db_ctx() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT session_id FROM agent_tasks WHERE source = 'plan'",
+            ).fetchall()
+        seen = set()
+        for row in rows:
+            sid = row["session_id"] if hasattr(row, "keys") else row[0]
+            if sid in seen:
+                continue
+            seen.add(sid)
+            latest = latest_plan_run(sid)
+            if not latest or latest.get("phase") != "implementing":
+                continue
+            rid = latest["run_id"]
+            if is_active(rid):
+                continue
+            release_unshipped_plan_steps(sid, rid, "Recovered after restart")
+            dlog("build_orphan_recovered", session_id=sid, run_id=rid)
+    except Exception as exc:
+        dlog("build_orphan_recovery_error", error=str(exc)[:200])

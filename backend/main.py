@@ -207,6 +207,11 @@ async def startup():
                 pass
 
     _asyncio.get_running_loop().create_task(_watch_loop_lag())
+    try:
+        from services.build_supervisor import recover_orphaned_plan_runs
+        await recover_orphaned_plan_runs()
+    except Exception:
+        pass
     print("🚀 SurgicalAI backend running")
 
 

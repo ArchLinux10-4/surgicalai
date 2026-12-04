@@ -4,6 +4,10 @@ Server-side multi-agent task runner (v2.0).
 Executes a planned task run entirely on the backend, replacing the
 browser-driven queue when the `server_task_runner` feature flag is ON.
 
+Multi-segment build continuation (``services/build_supervisor``) is wired for
+plan implement / typed build-the-plan first; agent ``_execute_one_task`` is
+intentionally unchanged until a follow-up PR mirrors the same segment loop.
+
 Architecture
 ────────────
   supervisor (one asyncio task per run)

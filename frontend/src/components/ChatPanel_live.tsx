@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { useAppStore } from '../stores/appStore'
 import { api } from '../api/client'
 import { toast } from '../lib/toast'
+import { attachPlanBuild, handleBuildEvent } from '../lib/planBuildAttach'
 import { InlineDiffCard } from './InlineDiffCard'
 import { NewFileCard } from './NewFileCard'
 import { MarkdownCode } from './CodeBlock'
@@ -693,6 +694,9 @@ export function ChatPanel() {
         setPlanRunId(p.run_id)
         setPlanTasks(p.tasks)
         setPlanPhase((p.phase as any) || 'ready')
+        if (p.phase === 'implementing') {
+          attachPlanBuild(activeSessions, p.run_id)
+        }
       } else if (!(p?.markdown || '').trim()) {
         clearPlanTracker()
       } else {
@@ -1080,6 +1084,7 @@ export function ChatPanel() {
         onPlan: (event) => {
           if (useAppStore.getState().activeSessions !== sessionId) return
           applyPlanEvent(event)
+          handleBuildEvent(sessionId, event)
           if (event?.type === 'plan_unchanged' && event.reason === 'invalid_json') {
             toast.error('Plan not updated', 'The model did not emit a valid implementation_plan. Previous checklist kept.')
           }

@@ -749,7 +749,7 @@ export const api = {
         } = onThinking)
       }
       const controller = attachSteer(new AbortController(), () => sendToServer)
-      const tap = tapStreamStart(data.session_id, { kind: 'smart', mode: data.mode, message: data.message }, controller.signal)
+      let tap = tapStreamStart(data.session_id, { kind: 'smart', mode: data.mode, message: data.message }, controller.signal)
       const tokens: string[] = []
       let doneCalled = false
       let _modelUsed = ''
@@ -771,6 +771,10 @@ export const api = {
           chunk = JSON.parse(line.slice(6))
         } catch {
           return
+        }
+        if (chunk.type === 'build_segment') {
+          tap.end('done')
+          tap = tapStreamStart(data.session_id, { kind: 'smart', mode: data.mode, message: data.message }, controller.signal)
         }
         tap.chunk(chunk)
         const handlers: StreamHandlers = {
@@ -1004,6 +1008,83 @@ export const api = {
     },
 
     /** Chat Plan Implement — forced_edit_plan + coverage. Never uses task_plan. */
+    stopBuild: (runId: string) =>
+      request<{ ok: boolean }>(`/chat/builds/${runId}/stop`, { method: 'POST', body: JSON.stringify({}) }),
+
+    /** Reattach to a running/recent supervisor build (SSE). */
+    attachBuild: (
+      sessionId: string,
+      runId: string,
+      onPlan: (event: any) => void,
+      onDone: () => void,
+      onError: (err: string) => void,
+      after = 0,
+    ): AbortController => {
+      const controller = new AbortController()
+      let tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
+      let doneCalled = false
+      let lastBseq = after
+      const fireDone = () => { if (!doneCalled) { doneCalled = true; tap.end('done'); onDone() } }
+
+      const processChunk = (chunk: any) => {
+        if (typeof chunk?.bseq === 'number') lastBseq = chunk.bseq
+        if (chunk.type === 'build_segment') {
+          tap.end('done')
+          tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
+        }
+        tap.chunk(chunk)
+        if (chunk.type === 'done') fireDone()
+        else if (chunk.type === 'error') onError(String(chunk.content || 'Build error'))
+        else onPlan(chunk)
+      }
+
+      const readOnce = async (failures: number) => {
+        if (doneCalled) return
+        const before = lastBseq
+        try {
+          const res = await fetch(`${BASE}/chat/builds/${runId}/events?after=${lastBseq}`, {
+            method: 'GET',
+            headers: { ...authHeaders() },
+            signal: controller.signal,
+          })
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({ detail: res.statusText }))
+            onError(typeof err.detail === 'string' ? err.detail : `HTTP ${res.status}`)
+            fireDone()
+            return
+          }
+          const reader = res.body!.getReader()
+          const decoder = new TextDecoder()
+          let lineBuffer = ''
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            lineBuffer += decoder.decode(value, { stream: true })
+            const parts = lineBuffer.split('\n')
+            lineBuffer = parts.pop() ?? ''
+            for (const line of parts) {
+              if (!line.startsWith('data: ')) continue
+              try { processChunk(JSON.parse(line.slice(6))) } catch { /* noop */ }
+            }
+          }
+          if (doneCalled) return
+          const nextFailures = lastBseq > before ? 0 : failures + 1
+          if (nextFailures >= 5) { fireDone(); return }
+          const delay = Math.min(16000, 1000 * Math.pow(2, nextFailures))
+          await new Promise(r => setTimeout(r, delay))
+          await readOnce(nextFailures)
+        } catch (e: any) {
+          if (e?.name === 'AbortError') return
+          const nextFailures = failures + 1
+          if (nextFailures >= 5) { onError(e.message); fireDone(); return }
+          await new Promise(r => setTimeout(r, Math.min(16000, 1000 * Math.pow(2, nextFailures))))
+          await readOnce(nextFailures)
+        }
+      }
+      readOnce(0)
+      return controller
+    },
+
     implementPlan: (
       sessionId: string,
       runId: string,
@@ -1012,54 +1093,92 @@ export const api = {
       onDone: () => void,
       onError: (err: string) => void,
       onPlan?: (event: any) => void,
+      onBuildMessage?: () => void,
     ): AbortController => {
       const controller = new AbortController()
-      const tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
+      let tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
       let doneCalled = false
+      let lastBseq = 0
       const fireDone = () => { if (!doneCalled) { doneCalled = true; tap.end('done'); onDone() } }
-      fetch(`${BASE}/chat/plans/implement`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ session_id: sessionId, run_id: runId }),
-        signal: controller.signal,
-      }).then(async res => {
+
+      const processChunk = (chunk: any) => {
+        if (typeof chunk?.bseq === 'number') lastBseq = chunk.bseq
+        if (chunk.type === 'build_segment') {
+          tap.end('done')
+          tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
+        }
+        tap.chunk(chunk)
+        if (chunk.type === 'progress') onProgress(chunk.content)
+        else if (chunk.type === 'smart_result') {
+          if (chunk.bseq != null) return
+          onResult(JSON.parse(chunk.content))
+        } else if (chunk.type === 'build_message') onBuildMessage?.()
+        else if (chunk.type === 'done') fireDone()
+        else if (chunk.type === 'error') onError(chunk.content)
+        else if (
+          chunk.type === 'plan_ready' || chunk.type === 'plan_updated' ||
+          chunk.type === 'plan_unchanged' || chunk.type === 'plan_locked' ||
+          chunk.type === 'plan_coverage' || chunk.type === 'plan_missing' ||
+          chunk.type === 'plan_failed' || chunk.type === 'plan_step' ||
+          chunk.type === 'plan_step_result' || chunk.type === 'build_paused' ||
+          chunk.type === 'build_deferred' || chunk.type === 'build_segment' ||
+          chunk.type === 'build_message'
+        ) onPlan?.(chunk)
+      }
+
+      const readSse = async (url: string, body?: object) => {
+        const before = lastBseq
+        const res = await fetch(url, {
+          method: body ? 'POST' : 'GET',
+          headers: { 'Content-Type': 'application/json', ...authHeaders() },
+          body: body ? JSON.stringify(body) : undefined,
+          signal: controller.signal,
+        })
         if (!res.ok) {
           const err = await res.json().catch(() => ({ detail: res.statusText }))
           onError(typeof err.detail === 'string' ? err.detail : (err.detail?.message || `HTTP ${res.status}`))
           fireDone()
-          return
+          return { ok: false, advanced: false }
         }
         const reader = res.body!.getReader()
         const decoder = new TextDecoder()
         let lineBuffer = ''
-        const processLine = (line: string) => {
-          if (!line.startsWith('data: ')) return
-          try {
-            const chunk = JSON.parse(line.slice(6))
-            tap.chunk(chunk)
-            if (chunk.type === 'progress') onProgress(chunk.content)
-            else if (chunk.type === 'smart_result') onResult(JSON.parse(chunk.content))
-            else if (chunk.type === 'done') fireDone()
-            else if (chunk.type === 'error') onError(chunk.content)
-            else if (
-              chunk.type === 'plan_ready' || chunk.type === 'plan_updated' ||
-              chunk.type === 'plan_unchanged' || chunk.type === 'plan_locked' ||
-              chunk.type === 'plan_coverage' || chunk.type === 'plan_missing' ||
-              chunk.type === 'plan_failed' || chunk.type === 'plan_step' ||
-              chunk.type === 'plan_step_result'
-            ) onPlan?.(chunk)
-          } catch {}
-        }
-        const pump = (): any => reader.read().then(({ done, value }) => {
-          if (done) { fireDone(); return }
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
           lineBuffer += decoder.decode(value, { stream: true })
           const parts = lineBuffer.split('\n')
           lineBuffer = parts.pop() ?? ''
-          for (const line of parts) processLine(line.trimEnd())
-          pump()
-        }).catch(e => { if (e.name !== 'AbortError') { onError(e.message); fireDone() } })
-        pump()
-      }).catch(e => { if (e.name !== 'AbortError') { onError(e.message); fireDone() } })
+          for (const line of parts) {
+            if (!line.startsWith('data: ')) continue
+            try { processChunk(JSON.parse(line.slice(6))) } catch { /* noop */ }
+          }
+        }
+        return { ok: true, advanced: lastBseq > before }
+      }
+
+      const reattach = async (failures: number) => {
+        if (failures >= 5 || doneCalled) { fireDone(); return }
+        const delay = Math.min(16000, 1000 * Math.pow(2, failures))
+        await new Promise(r => setTimeout(r, delay))
+        try {
+          const { ok, advanced } = await readSse(`${BASE}/chat/builds/${runId}/events?after=${lastBseq}`)
+          if (!ok) { await reattach(failures + 1); return }
+          if (!doneCalled) await reattach(advanced ? 0 : failures + 1)
+        } catch (e: any) {
+          if (e?.name === 'AbortError') return
+          await reattach(failures + 1)
+        }
+      }
+
+      readSse(`${BASE}/chat/plans/implement`, { session_id: sessionId, run_id: runId })
+        .then(({ ok }) => {
+          if (!ok) return
+          if (!doneCalled) reattach(0)
+          else fireDone()
+        })
+        .catch(e => { if (e.name !== 'AbortError') { onError(e.message); fireDone() } })
+
       return controller
     },
   },

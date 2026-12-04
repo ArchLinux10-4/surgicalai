@@ -478,8 +478,14 @@ def stream_env(monkeypatch, tmp_path):
     monkeypatch.setattr(chat_router, "run_chat_stream", _fake_chat_stream)
     monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _fake_pipeline)
     monkeypatch.setattr("services.pipeline.run_smart_pipeline_stream", _fake_pipeline)
-    monkeypatch.setattr("database.get_setting",
-                        lambda k, d=None: "grok-4.6" if k == "architect_model" else (d if d is not None else ""))
+    def _get_setting(k, d=None):
+        if k == "build_continuation":
+            return "false"
+        if k == "architect_model":
+            return "grok-4.6"
+        return d if d is not None else ""
+
+    monkeypatch.setattr("database.get_setting", _get_setting)
     monkeypatch.setattr("services.task_planner.plan_tasks", _plan_tasks)
 
     class _Req:

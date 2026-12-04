@@ -1210,8 +1210,29 @@ async def implement_plan(body: dict, request: Request):
     if run_id and latest["run_id"] != run_id:
         raise HTTPException(status_code=409, detail="Stale plan run")
     run_id = latest["run_id"]
+    _after = int((body or {}).get("after") or 0)
+    from services.build_supervisor import build_continuation_enabled, is_active, start_build, tail
     if latest["phase"] == "implementing":
-        raise HTTPException(status_code=409, detail="Plan is already implementing")
+        if build_continuation_enabled() and is_active(run_id):
+            async def stream_build_reattach():
+                async for chunk in tail(run_id, _after):
+                    yield chunk
+            return StreamingResponse(
+                stream_build_reattach(),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "Connection": "keep-alive",
+                    "X-Accel-Buffering": "no",
+                },
+            )
+        if build_continuation_enabled() and not is_active(run_id):
+            # True orphan: phase stuck implementing after process restart.
+            release_unshipped_plan_steps(session_id, run_id, "Recovered after restart")
+            latest = latest_plan_run(session_id) or latest
+            run_id = latest["run_id"]
+        else:
+            raise HTTPException(status_code=409, detail="Plan is already implementing")
     if latest["phase"] not in ("ready", "blocked"):
         raise HTTPException(status_code=400, detail="Plan is not ready to implement")
 
@@ -1323,10 +1344,37 @@ async def implement_plan(body: dict, request: Request):
         return events
 
     user_request = plan_build_user_request(session_id, plan_steps)
-    _activated = activate_first_plan_step(session_id, run_id)
 
     _dlog("plan_implement_start", session_id=session_id, user_id=current_user_id,
           run_id=run_id, steps=len(plan_steps))
+
+    if build_continuation_enabled():
+        # Supervisor activates the first step itself — do not pre-activate here
+        # (that would look like an orphan and stamp "Recovered after restart").
+        user_request_impl = plan_build_user_request(session_id, plan_steps)
+        started = await start_build(
+            session_id, run_id, current_user_id, user_request=user_request_impl,
+        )
+        if not started.get("ok") and started.get("mode") == "already_running":
+            raise HTTPException(status_code=409, detail="Plan build already running")
+        if not started.get("ok"):
+            raise HTTPException(status_code=400, detail=started.get("mode") or "Cannot start build")
+
+        async def stream_supervisor_build():
+            async for chunk in tail(run_id, _after):
+                yield chunk
+
+        return StreamingResponse(
+            stream_supervisor_build(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    _activated = activate_first_plan_step(session_id, run_id)
 
     async def stream_implement():
         import json as _json
@@ -1460,7 +1508,7 @@ async def implement_plan(body: dict, request: Request):
                         _res_obj = {"raw": result_content}
                     content = (
                         f"__NATURAL_AND_RESULT__:"
-                        f"{_json.dumps({'natural': natural_text, 'result': _res_obj})}"
+                        f"{_json.dumps({'text': natural_text, 'result': _res_obj})}"
                     )
                 else:
                     content = natural_text or (error_message or "(plan implement finished)")
@@ -1504,6 +1552,43 @@ async def implement_plan(body: dict, request: Request):
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.get("/builds/{run_id}/events")
+async def build_events(run_id: str, request: Request, after: int = 0):
+    from services.build_supervisor import get_run, tail
+
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="No active or recent build run")
+
+    require_session_access_from_request(run.session_id, request)
+
+    async def stream_events():
+        async for chunk in tail(run_id, after):
+            yield chunk
+
+    return StreamingResponse(
+        stream_events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/builds/{run_id}/stop")
+async def build_stop(run_id: str, request: Request):
+    from services.build_supervisor import get_run, request_stop
+
+    run = get_run(run_id)
+    if not run or run.done:
+        raise HTTPException(status_code=404, detail="Build run not active")
+    require_session_access_from_request(run.session_id, request)
+    request_stop(run_id)
+    return {"ok": True, "run_id": run_id}
 
 
 @router.post("/smart-stream")
@@ -2253,6 +2338,24 @@ async def smart_stream(req: dict, request: Request):
                 if mode == "edit" and message_requests_plan_build(message):
                     _built = build_saved_plan(session_id)
                     if _built:
+                        from services.build_supervisor import (
+                            build_continuation_enabled,
+                            start_build,
+                            tail,
+                        )
+                        if build_continuation_enabled():
+                            # Supervisor activates steps; do not pre-activate.
+                            _b_start = await start_build(
+                                session_id,
+                                _built["run_id"],
+                                current_user_id,
+                                user_request=_built["user_request"],
+                            )
+                            if _b_start.get("ok"):
+                                _saved = True
+                                async for _b_chunk in tail(_built["run_id"], 0):
+                                    yield _b_chunk
+                                return
                         _pipe_kwargs["user_request"] = _built["user_request"]
                         _pipe_kwargs["forced_edit_plan"] = _built["steps"]
                         _pipe_kwargs["plan_run_id"] = _built["run_id"]
@@ -3795,7 +3898,7 @@ async def resume_credit_pause(pause_id: str, request: Request):
                         _res_obj = {"raw": result_content}
                     content = (
                         f"__NATURAL_AND_RESULT__:"
-                        f"{_json.dumps({'natural': natural_text, 'result': _res_obj})}"
+                        f"{_json.dumps({'text': natural_text, 'result': _res_obj})}"
                     )
                 else:
                     content = natural_text or "(credit-pause resume finished)"

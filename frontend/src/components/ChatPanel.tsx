@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback, Component } from 'reac
 import { useAppStore, type BrowserShot, type PickedElementRef, type LiveEditCardState } from '../stores/appStore'
 import { api, type SteerStream } from '../api/client'
 import { toast } from '../lib/toast'
+import { attachPlanBuild, handleBuildEvent } from '../lib/planBuildAttach'
 import { InlineDiffCard } from './InlineDiffCard'
 import { LiveEditCard } from './LiveEditCard'
 import { NewFileCard } from './NewFileCard'
@@ -1396,6 +1397,9 @@ export function ChatPanel() {
         setPlanRunId(p.run_id)
         setPlanTasks(p.tasks)
         setPlanPhase((p.phase as any) || 'ready')
+        if (p.phase === 'implementing') {
+          attachPlanBuild(activeSessions, p.run_id)
+        }
       } else if (!(p?.markdown || '').trim()) {
         clearPlanTracker()
       } else {
@@ -1502,6 +1506,7 @@ export function ChatPanel() {
   const [chatMode, setChatMode] = useState<ChatMode>(readChatMode)
   const planTasks = useAppStore(s => s.planTasks)
   const planPhase = useAppStore(s => s.planPhase)
+  const planRunId = useAppStore(s => s.planRunId)
   const planMarkdown = useAppStore(s => s.planMarkdown)
   const hasPlan = planPhase !== 'idle' && (planTasks.length > 0 || !!(planMarkdown || '').trim())
   const [planTabHidden, setPlanTabHidden] = useState(false)
@@ -2625,6 +2630,7 @@ export function ChatPanel() {
       (event) => {
         if (useAppStore.getState().activeSessions !== sessionId) return
         applyPlanEvent(event)
+        handleBuildEvent(sessionId, event)
         if (event?.type === 'plan_unchanged' && event.reason === 'invalid_json') {
           toast.error('Plan not updated', 'The model did not emit a valid implementation_plan. Previous checklist kept.')
         }
@@ -3778,18 +3784,29 @@ export function ChatPanel() {
         {/* Persistent mode chip — always in direct line of sight before typing,
             so the active mode is never buried in a toolbar dropdown. */}
         {planPhase === 'implementing' && (
-          <button
-            type="button"
-            onClick={openPlanTab}
-            className="mb-1.5 text-left text-[12px] text-accent font-medium"
-          >
-            {(() => {
-              const running = planTasks.find(t => t.status === 'running')
-              const index = running ? planTasks.indexOf(running) + 1 : planTasks.filter(t => t.status === 'done').length
-              const where = running ? ` · ${running.filename || running.title} · ${running.symbol}` : ''
-              return `Step ${index} of ${planTasks.length}${where} · View plan`
-            })()}
-          </button>
+          <div className="mb-1.5 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={openPlanTab}
+              className="text-left text-[12px] text-accent font-medium"
+            >
+              {(() => {
+                const running = planTasks.find(t => t.status === 'running')
+                const index = running ? planTasks.indexOf(running) + 1 : planTasks.filter(t => t.status === 'done').length
+                const where = running ? ` · ${running.filename || running.title} · ${running.symbol}` : ''
+                return `Step ${index} of ${planTasks.length}${where} · View plan`
+              })()}
+            </button>
+            {planRunId && (
+              <button
+                type="button"
+                onClick={() => { api.stream.stopBuild(planRunId).catch(() => {}) }}
+                className="text-[12px] font-medium text-danger"
+              >
+                Stop
+              </button>
+            )}
+          </div>
         )}
         {(planPhase === 'ready' || planPhase === 'blocked') && planTasks.some(t => t.status === 'pending' || t.status === 'blocked') && (
           <button

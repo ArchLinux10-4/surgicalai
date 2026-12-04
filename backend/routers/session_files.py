@@ -747,26 +747,14 @@ def get_session_file(session_id: str, file_id: str, request: Request):
     return dict(row)
 
 
-@router.put("/{session_id}/files/{file_id}")
-def update_session_file(session_id: str, file_id: str, body: dict, request: Request):
-    """Update file content after applying a change.
-
-    Uses optimistic concurrency: the UPDATE includes AND updated_at = ?
-    so a concurrent write between our SELECT and UPDATE is detected and
-    returns 409 instead of silently overwriting the other change.
-
-    Before overwriting, the CURRENT content is snapshotted into
-    session_file_versions so it is never lost — the file can always be
-    restored to this exact point via the version history, not just the
-    single most-recent edit.
-    """
-    require_session_access_from_request(session_id, request)
-    new_content = body.get("content", "")
-    label = body.get("label") or "Edit applied"
+def _update_session_file_impl(
+    session_id: str, file_id: str, new_content: str, label: str = "Edit applied",
+) -> dict:
+    """Persist new content with version snapshot and optimistic concurrency."""
     with get_db_ctx() as conn:
         row = conn.execute(
             "SELECT content, filename, updated_at FROM session_files WHERE id = ? AND session_id = ?",
-            (file_id, session_id)
+            (file_id, session_id),
         ).fetchone()
         if not row:
             _dlog("session_file_update_not_found", session_id=session_id[:8] if session_id else None, file_id=file_id)
@@ -796,17 +784,22 @@ def update_session_file(session_id: str, file_id: str, body: dict, request: Requ
         except Exception:
             prev_symbol_count = 0
 
-        # Snapshot BEFORE the overwrite — this is what makes every edit
-        # reversible, not just the last one.
-        _snapshot_version(conn, session_id, file_id, prev_content, prev_lines, prev_symbol_count, label=label)
+        _snapshot_version(
+            conn, session_id, file_id, prev_content, prev_lines, prev_symbol_count, label=label,
+        )
 
         result = conn.execute(
-            "UPDATE session_files SET content = ?, previous_content = ?, lines = ?, symbol_count = ?, edited = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND session_id = ? AND updated_at = ?",
-            (new_content, prev_content, lines, symbol_count, file_id, session_id, row_updated_at)
+            "UPDATE session_files SET content = ?, previous_content = ?, lines = ?, "
+            "symbol_count = ?, edited = 1, updated_at = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND session_id = ? AND updated_at = ?",
+            (new_content, prev_content, lines, symbol_count, file_id, session_id, row_updated_at),
         )
         if result.rowcount == 0:
             _dlog("session_file_update_conflict", session_id=session_id[:8] if session_id else None, file_id=file_id)
-            raise HTTPException(status_code=409, detail="File was modified concurrently — please retry with fresh content")
+            raise HTTPException(
+                status_code=409,
+                detail="File was modified concurrently — please retry with fresh content",
+            )
         conn.commit()
     written_to_disk = False
     try:
@@ -815,7 +808,32 @@ def update_session_file(session_id: str, file_id: str, body: dict, request: Requ
         written_to_disk = bool(auto.get("ran") and auto.get("applied"))
     except Exception:
         written_to_disk = False
-    return {"id": file_id, "lines": lines, "symbol_count": symbol_count, "ok": True, "written_to_disk": written_to_disk}
+    return {
+        "id": file_id,
+        "lines": lines,
+        "symbol_count": symbol_count,
+        "ok": True,
+        "written_to_disk": written_to_disk,
+    }
+
+
+@router.put("/{session_id}/files/{file_id}")
+def update_session_file(session_id: str, file_id: str, body: dict, request: Request):
+    """Update file content after applying a change.
+
+    Uses optimistic concurrency: the UPDATE includes AND updated_at = ?
+    so a concurrent write between our SELECT and UPDATE is detected and
+    returns 409 instead of silently overwriting the other change.
+
+    Before overwriting, the CURRENT content is snapshotted into
+    session_file_versions so it is never lost — the file can always be
+    restored to this exact point via the version history, not just the
+    single most-recent edit.
+    """
+    require_session_access_from_request(session_id, request)
+    new_content = body.get("content", "")
+    label = body.get("label") or "Edit applied"
+    return _update_session_file_impl(session_id, file_id, new_content, label=label)
 
 
 def _restore_content(conn, session_id: str, file_id: str, target_content: str,
