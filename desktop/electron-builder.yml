@@ -1,0 +1,33 @@
+appId: com.surgicalai.desktop
+productName: SurgicalAI
+asar: false
+directories:
+  output: dist
+  buildResources: build
+files:
+  - src/**
+  - package.json
+extraResources:
+  - from: build/python
+    to: python
+  - from: build/backend
+    to: backend
+  - from: build/frontend-dist
+    to: frontend/dist
+  - from: build/Ollama.app
+    to: Ollama.app
+afterPack: scripts/adhoc-sign.cjs
+mac:
+  target:
+    - target: dmg
+      arch:
+        - arm64
+  icon: build/icon.png
+  identity: null
+  extendInfo:
+    NSAppleEventsUsageDescription: SurgicalAI uses Finder to let you choose a project folder.
+    NSDesktopFolderUsageDescription: SurgicalAI reads and edits project files you choose.
+    NSDocumentsFolderUsageDescription: SurgicalAI reads and edits project files you choose.
+    NSDownloadsFolderUsageDescription: SurgicalAI reads and edits project files you choose.
+dmg:
+  artifactName: SurgicalAI-${version}-arm64.dmg

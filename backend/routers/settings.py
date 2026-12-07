@@ -540,14 +540,26 @@ def ollama_catalog(base_url: str = ""):
     saved = _ollama_base(base_url)
     base = _ollama_call_base(base_url)
     installed, reachable = {}, False
-    try:
+
+    def _read_tags() -> bool:
+        nonlocal installed, reachable
         r = httpx.get(f"{base}/api/tags", timeout=3)
         r.raise_for_status()
         reachable = True
+        installed = {}
         for m in r.json().get("models", []):
             installed[str(m.get("name", "")).lower()] = round(m.get("size", 0) / 1e9, 1)
+        return True
+
+    try:
+        _read_tags()
     except Exception:
-        pass
+        from services.offline.bundled_ollama import ensure_started
+        if ensure_started(base):
+            try:
+                _read_tags()
+            except Exception:
+                reachable = False
     from services.offline.offline_client import OLLAMA_UNREACHABLE_DETAIL
     return {
         "reachable": reachable,

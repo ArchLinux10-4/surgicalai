@@ -7,12 +7,14 @@
   "scripts": {
     "start": "electron .",
     "spike": "electron spike/spike.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "dist": "electron-builder --mac --arm64"
   },
   "dependencies": {
     "ws": "^8.23.1"
   },
   "devDependencies": {
-    "electron": "45.6.1"
+    "electron": "45.6.1",
+    "electron-builder": "^25.1.8"
   }
 }

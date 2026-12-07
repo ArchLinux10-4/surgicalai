@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('surgicalDesktop', {
   isDesktop: true,
+  isPackaged: ipcRenderer.sendSync('app:isPackaged'),
   setBrowserBounds: (rect) => ipcRenderer.send('browser:bounds', rect),
   setBrowserVisible: (on) => ipcRenderer.send('browser:visible', !!on),
   captureBrowser: () => ipcRenderer.invoke('browser:capture'),

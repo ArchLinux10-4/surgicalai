@@ -89,9 +89,10 @@ if USE_POSTGRES:
     print("🐘 Database: PostgreSQL")
 else:
     import sqlite3
-    DB_DIR = Path.home() / ".surgicalai"
+    _state = os.environ.get("SURGICALAI_STATE_DIR", "").strip()
+    DB_DIR = Path(_state) if _state else Path.home() / ".surgicalai"
     DB_PATH = DB_DIR / "surgicalai.db"
-    print(f"🗄️  Database: SQLite at {Path.home() / '.surgicalai' / 'surgicalai.db'}")
+    print(f"🗄️  Database: SQLite at {DB_PATH}")
 
 
 # ---------------------------------------------------------------------------
