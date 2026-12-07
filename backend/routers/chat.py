@@ -16,7 +16,11 @@ from services.session_auth import (
     require_credit_pause_access,
     get_request_user_id,
 )
-from services.best_practices import PLAN_BEST_PRACTICES
+from services.best_practices import (
+    PLAN_BEST_PRACTICES,
+    PLAN_FENCE_SYMBOL_RULES,
+    PLAN_FENCE_SYMBOL_RULES_SHORT,
+)
 
 
 def _resolve_chat_key(user_id: str, key_type: str) -> str:
@@ -147,8 +151,9 @@ _PLAN_DIRECTIVE = (
     "```\n"
     "A step that creates a file which does not exist yet sets "
     "\"action\": \"create\". Its symbol may be the filename. "
-    "Every other step needs filename + symbol. Code examples in the Steps "
-    "section are prose illustrations for the Implement path — they are NOT "
+    "Every other step needs filename + symbol. "
+    + PLAN_FENCE_SYMBOL_RULES
+    + "Code examples in the Steps section are prose illustrations for the Implement path — they are NOT "
     "the machine fence. Stay in Plan and the user can tell you what to change; "
     "emit a FULL replacement fence."
 )
@@ -158,13 +163,16 @@ _PLAN_JSON_TRAILER = (
     "Include a fenced code example under each step. Unless you are asking clarifying questions as "
     "allowed in the PLAN QUESTIONS section, end with a ```implementation_plan "
     "JSON fence listing every step as {\"filename\",\"symbol\",\"description\"}. "
-    "Do NOT produce <surgical_edit> tags."
+    + PLAN_FENCE_SYMBOL_RULES_SHORT
+    + " Do NOT produce <surgical_edit> tags."
 )
 
 _PLAN_FENCE_RETRY = (
     "Your previous reply omitted the required ```implementation_plan JSON fence. "
     "Reply with ONLY that fence listing every step as "
-    "{\"filename\",\"symbol\",\"description\"}. No diffs. No <surgical_edit> tags."
+    "{\"filename\",\"symbol\",\"description\"}. "
+    + PLAN_FENCE_SYMBOL_RULES_SHORT
+    + " No diffs. No <surgical_edit> tags."
 )
 
 
