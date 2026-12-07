@@ -33,6 +33,7 @@ from database import list_github_app_installations, _dlog as _db_dlog
 from services.github_app_auth import get_installation_client, is_github_app_configured
 from services.github_tool_spec import (
     ALL_TOOL_NAMES,
+    _closest_tool,
     anthropic_tool_schemas,
     context_tool_names,
     example_call_json,
@@ -55,21 +56,6 @@ def gh_error(kind: str, **kw) -> str:
         return _gh_error_text(kind, **kw)
     except Exception as exc:
         return f"[GitHub request failed: {exc}]"
-
-
-def _closest_tool(name: str) -> str:
-    names = list(ALL_TOOL_NAMES)
-    if not names:
-        return ""
-    match = difflib.get_close_matches(name or "", names, n=1, cutoff=0.3)
-    if match:
-        return match[0]
-    ranked = sorted(
-        names,
-        key=lambda candidate: difflib.SequenceMatcher(None, name or "", candidate).ratio(),
-        reverse=True,
-    )
-    return ranked[0]
 
 
 def _gh_error_text(kind: str, **kw) -> str:

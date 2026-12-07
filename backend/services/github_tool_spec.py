@@ -5,6 +5,7 @@ them from the native ``request_github`` schema. Both are rendered from the
 data below so a cheap model never sees one name in the prompt and a different
 name in the tool that actually runs.
 """
+import difflib
 import json
 from dataclasses import dataclass
 from typing import Optional, Tuple
@@ -295,6 +296,134 @@ def context_tool_names():
 def example_call_json(name: str) -> str:
     tool = _BY_NAME.get(name) or GH_TOOLS[0]
     return json.dumps({"tool": tool.name, "args": tool.example}, separators=(",", ":"))
+
+
+_TOOL_KEY_ALIASES = ("tool", "name", "tool_name", "action", "operation", "function")
+_TOOL_NAME_ALIASES = {
+    "list_pull_requests": "list_prs",
+    "list_pulls": "list_prs",
+    "get_pull_request": "get_pr",
+    "get_pull_request_diff": "get_pr_diff",
+    "list_commits_on_branch": "list_commits",
+    "get_file": "read_file",
+    "read": "read_file",
+    "search": "search_code",
+    "list_repositories": "list_repos",
+}
+_RESERVED_GITHUB_CALL_KEYS = frozenset(_TOOL_KEY_ALIASES) | {"args"}
+
+
+def _closest_tool(name: str) -> str:
+    names = list(ALL_TOOL_NAMES)
+    if not names:
+        return ""
+    match = difflib.get_close_matches(name or "", names, n=1, cutoff=0.3)
+    if match:
+        return match[0]
+    ranked = sorted(
+        names,
+        key=lambda candidate: difflib.SequenceMatcher(None, name or "", candidate).ratio(),
+        reverse=True,
+    )
+    return ranked[0]
+
+
+def _resolve_tool_name(raw: str) -> str:
+    name = (raw or "").strip().lower()
+    if not name:
+        return ""
+    return _TOOL_NAME_ALIASES.get(name, name)
+
+
+def _native_github_error_no_tool(sent_keys: list[str]) -> str:
+    listed = ", ".join(ALL_TOOL_NAMES)
+    keys = ", ".join(sent_keys) if sent_keys else "(none)"
+    example = example_call_json("list_prs")
+    return (
+        f"Your request_github call has no `tool`. Call request_github again with "
+        f"`tool` set to one of: {listed} and put the arguments inside `args`. "
+        f"You sent these keys: {keys}. Example: request_github({example})"
+    )
+
+
+def _native_github_error_unknown_tool(tool: str, sent_keys: list[str]) -> str:
+    listed = ", ".join(ALL_TOOL_NAMES)
+    closest = _closest_tool(tool)
+    keys = ", ".join(sent_keys) if sent_keys else "(none)"
+    example = example_call_json(closest if closest else "list_prs")
+    return (
+        f"Unknown GitHub tool '{tool}'. Call request_github again with `tool` set "
+        f"to one of: {listed} and put the arguments inside `args`. "
+        f"You sent these keys: {keys}. Did you mean '{closest}'? "
+        f"Example: request_github({example})"
+    )
+
+
+def normalize_native_github_call(raw: dict) -> tuple[dict | None, str, list[str]]:
+    """Return (call, error, fixups). call = {"tool", "args"}; error is model-facing
+    text in the NATIVE request_github format (never <github_request>) when it cannot
+    be repaired."""
+    if not isinstance(raw, dict):
+        raw = {}
+    fixups: list[str] = []
+    sent_keys = sorted(str(k) for k in raw)
+
+    tool = ""
+    for key in _TOOL_KEY_ALIASES:
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            tool = _resolve_tool_name(val)
+            if key != "tool":
+                fixups.append(f"tool_from:{key}")
+            break
+
+    envelope_args: dict | None = None
+    if not tool and len(raw) == 1:
+        only_key = next(iter(raw))
+        resolved = _resolve_tool_name(only_key)
+        if resolved in _BY_NAME:
+            val = raw[only_key]
+            tool = resolved
+            fixups.append("tool_from:single_key_envelope")
+            envelope_args = dict(val) if isinstance(val, dict) else {}
+
+    if not tool:
+        return None, _native_github_error_no_tool(sent_keys), fixups
+
+    args: dict = {}
+    raw_args = raw.get("args")
+    if isinstance(raw_args, dict):
+        args = dict(raw_args)
+    elif isinstance(raw_args, str) and raw_args.strip():
+        try:
+            parsed = json.loads(raw_args)
+            if isinstance(parsed, dict):
+                args = parsed
+                fixups.append("args_json_string")
+        except json.JSONDecodeError:
+            pass
+
+    if envelope_args is not None and not args:
+        args = envelope_args
+
+    spec = tool_by_name(tool)
+    if spec and not args:
+        moved = {}
+        for key, val in raw.items():
+            if key in _RESERVED_GITHUB_CALL_KEYS:
+                continue
+            if key in _BY_NAME:
+                continue
+            if any(a.name == key for a in spec.args):
+                moved[key] = val
+        if moved:
+            args = moved
+            fixups.append("args_from_flat")
+
+    if tool not in _BY_NAME:
+        return None, _native_github_error_unknown_tool(tool, sent_keys), fixups
+
+    return {"tool": tool, "args": args}, "", fixups
 
 
 def render_tool_list(known_repo: Optional[str] = None, include_write: bool = False) -> str:
