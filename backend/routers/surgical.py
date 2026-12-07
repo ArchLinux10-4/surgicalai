@@ -117,6 +117,7 @@ def _attempt_rescue(req: SurgicalApplyRequest, request: Request,
         all_changes=req.changes,
         failed_changes=result.failed_changes,
         user_id=user_id,
+        session_id=req.session_id or "",
     )
     if rescued:
         result.modified_content = new_content
@@ -187,6 +188,7 @@ def _rescue_after_total_failure(req: SurgicalApplyRequest, request: Request,
         all_changes=req.changes,
         failed_changes=_to_rescue,
         user_id=user_id,
+        session_id=req.session_id or "",
     )
     if not rescued:
         if _already_applied:

@@ -140,6 +140,8 @@ def schedule_memory_update(user_id: str, session_id: str, user_text: str, assist
 
 async def _extract_and_save(user_id: str, session_id: str, user_text: str, assistant_text: str) -> None:
     try:
+        from services.usage_context import set_usage_context
+        set_usage_context(session_id, user_id, purpose="memory")
         from routers.chat import _resolve_chat_key
 
         with get_db_ctx() as conn:

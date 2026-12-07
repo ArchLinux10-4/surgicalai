@@ -172,11 +172,19 @@ app.include_router(inapp_browser_router.router, prefix="/api/browser", tags=["br
 app.include_router(mcp_router.router, prefix="/api/mcp", tags=["mcp"])
 app.include_router(repositories_router.router, prefix="/api/repositories", tags=["repositories"])
 app.include_router(debug_router.router)
+from routers import usage as usage_router
+app.include_router(usage_router.router, prefix="/api/usage", tags=["usage"])
 
 
 @app.on_event("startup")
 async def startup():
     init_db()
+    try:
+        from services.usage_meter import install as _usage_install
+        _usage_install()
+    except Exception as _usage_err:
+        import logging
+        logging.getLogger("main").warning("usage_meter install failed: %s", _usage_err)
     import asyncio as _asyncio
     import time as _time
 
@@ -213,6 +221,15 @@ async def startup():
     except Exception:
         pass
     print("🚀 SurgicalAI backend running")
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    try:
+        from services.usage_meter import shutdown as _usage_shutdown
+        _usage_shutdown()
+    except Exception:
+        pass
 
 
 @app.get("/api/health")

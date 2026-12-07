@@ -21,6 +21,7 @@ import { InlineDiffCard } from '../InlineDiffCard'
 import { LiveEditCard } from '../LiveEditCard'
 import { BuildLiveStack, BuildRunHeader, useBuildRun } from '../../buildux'
 import { MobileModeSheet } from './MobileModeSheet'
+import { ChatCostChip } from '../ChatCostChip'
 import {
   CHAT_MODES,
   MODE_COLOR,
@@ -631,6 +632,10 @@ export function MobileChatPanel() {
   const planTabOpen = useAppStore(s => s.planTabOpen)
   const setPlanTabOpen = useAppStore(s => s.setPlanTabOpen)
   const planRun = useBuildRun(activeSessions)
+  const [costRefreshKey, setCostRefreshKey] = useState(0)
+  const streamBusy = useAppStore(s =>
+    activeSessions ? !!s.streamingSessions[activeSessions]?.isStreaming : false,
+  )
   const isPlanRun = planRun?.kind === 'plan'
 
   // Keep the task list in sync with the DB-backed source of truth while a run
@@ -883,6 +888,7 @@ export function MobileChatPanel() {
     setBuildEdit(false)
     setIsThinking(false)
     progressHistoryRef.current = []
+    setCostRefreshKey(k => k + 1)
   }, [])
 
   // Manual Stop tap: preserve whatever was streamed so far as a real message
@@ -2214,6 +2220,13 @@ export function MobileChatPanel() {
                 >
                   {activeSessions.slice(0, 8)}
                 </button>
+              )}
+              {activeSessions && (
+                <ChatCostChip
+                  sessionId={activeSessions}
+                  refreshKey={costRefreshKey}
+                  pollWhileActive={streamBusy}
+                />
               )}
               {/* Attach */}
               <button

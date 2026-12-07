@@ -207,6 +207,9 @@ async def run_grok_second_qa_pass(
           first_pass_verdict=qa_result.get("verdict"),
           first_pass_score=qa_result.get("qa_score"))
 
+    from services.usage_context import set_usage_context
+    set_usage_context(session_id or "", user_id, purpose="qa")
+
     # Only run the second pass on changes the first pass already accepted —
     # this is an *additional* accuracy check, not a replacement gate.
     if qa_result.get("verdict") == "blocked":

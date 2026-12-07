@@ -23,6 +23,77 @@ _ADMIN_ONLY_SETTINGS = {"workspace_path"}
 
 router = APIRouter()
 
+# Catalog entries for GET /models (also imported by pricing coverage tests).
+CLAUDE_MODELS = [
+    {"id": "claude-fable-5-2", "name": "Claude Fable 5.2", "role": "architect",
+     "description": "Demanding long-horizon agents — ⚠️ Premium ($8/$40 per M tokens)", "provider": "anthropic", "cost": 4},
+    {"id": "claude-fable-5-1", "name": "Claude Fable 5.1", "role": "architect",
+     "description": "Most capable — long-horizon agents — ⚠️ Premium ($10/$50 per M tokens)", "provider": "anthropic", "cost": 4},
+    {"id": "claude-opus-5-5", "name": "Claude Opus 5.5", "role": "architect",
+     "description": "Recommended for most work — long-running agentic coding ($4/$20)", "provider": "anthropic", "cost": 3},
+    {"id": "claude-opus-5", "name": "Claude Opus 5", "role": "architect",
+     "description": "Complex agentic coding — powerful for multi-file work", "provider": "anthropic", "cost": 4},
+    {"id": "claude-fable-5", "name": "Claude Fable 5", "role": "architect",
+     "description": "Prior Fable — ⚠️ Premium pricing ($10/$50 per M tokens)", "provider": "anthropic", "cost": 4},
+    {"id": "claude-opus-4-8", "name": "Claude Opus 4.8", "role": "architect",
+     "description": "Complex agentic coding — powerful for multi-file work", "provider": "anthropic", "cost": 4},
+    {"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "role": "architect",
+     "description": "~30% faster and up to 30% fewer tokens per task than Sonnet 5 — same $2/$10 price", "provider": "anthropic", "cost": 2},
+    {"id": "claude-sonnet-5", "name": "Claude Sonnet 5", "role": "architect",
+     "description": "Best speed + intelligence balance — recommended for most tasks", "provider": "anthropic", "cost": 2},
+    {"id": "claude-opus-4-7", "name": "Claude Opus 4.7", "role": "architect",
+     "description": "High-capability Opus — strong for large, multi-step changes", "provider": "anthropic", "cost": 3},
+    {"id": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6", "role": "architect",
+     "description": "Fast, intelligent — proven and reliable", "provider": "anthropic", "cost": 2},
+    {"id": "claude-opus-4-6", "name": "Claude Opus 4.6", "role": "architect",
+     "description": "Capable Opus — great for complex, multi-file changes", "provider": "anthropic", "cost": 3},
+    {"id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "role": "architect",
+     "description": "Fast and capable — balanced speed and quality", "provider": "anthropic", "cost": 2},
+    {"id": "claude-opus-4-5", "name": "Claude Opus 4.5", "role": "architect",
+     "description": "Opus 4.5 — deep reasoning for involved edits", "provider": "anthropic", "cost": 3},
+    {"id": "claude-opus-4-1", "name": "Claude Opus 4.1", "role": "architect",
+     "description": "Earlier Opus — solid for complex changes", "provider": "anthropic", "cost": 3},
+    {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "role": "architect",
+     "description": "Fastest — high-volume latency-sensitive work (from $0.10/$0.50 per M tokens)", "provider": "anthropic", "cost": 1},
+    {"id": "claude-haiku-4-5", "name": "Claude Haiku 4.5", "role": "architect",
+     "description": "Fastest Claude — great for quick edits and simple changes", "provider": "anthropic", "cost": 1},
+]
+
+OPENAI_MODELS = [
+    {"id": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "role": "architect",
+     "description": "Most capable GPT — hardest end-to-end work ($10/$50 per M tokens)", "provider": "openai", "cost": 4},
+    {"id": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "role": "architect",
+     "description": "Everyday coding & agents — Responses API for tools ($2/$10)", "provider": "openai", "cost": 2},
+    {"id": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "role": "architect",
+     "description": "Visual reasoning, computer use, clear writing ($2/$10)", "provider": "openai", "cost": 2},
+    {"id": "gpt-6-astra", "name": "GPT-6 Astra", "role": "architect",
+     "description": "Most capable GPT — hardest end-to-end work ($10/$50)", "provider": "openai", "cost": 4},
+    {"id": "gpt-6-sol", "name": "GPT-6 Sol", "role": "architect",
+     "description": "Complex coding & agents — 1.05M context ($2/$10)", "provider": "openai", "cost": 2},
+    {"id": "gpt-6-luna", "name": "GPT-6 Luna", "role": "architect",
+     "description": "Efficient high-volume — 1.05M context ($0.10/$0.50)", "provider": "openai", "cost": 1},
+    {"id": "gpt-5.5", "name": "GPT-5.5", "role": "architect",
+     "description": "Prior GPT flagship — powerful general-purpose model", "provider": "openai", "cost": 2},
+    {"id": "gpt-5.6-sol", "name": "GPT-5.6 Sol", "role": "architect",
+     "description": "Frontier reasoning — hardest problems, 1M context", "provider": "openai", "cost": 3},
+    {"id": "gpt-5.6-terra", "name": "GPT-5.6 Terra", "role": "architect",
+     "description": "Balanced reasoning — 2× cheaper than Sol, 1M context", "provider": "openai", "cost": 2},
+    {"id": "gpt-5.6-luna", "name": "GPT-5.6 Luna", "role": "architect",
+     "description": "Fast reasoning — 5× cheaper than Sol, 1M context", "provider": "openai", "cost": 1},
+]
+
+GROK_MODELS = [
+    {"id": "grok-4.7", "name": "Grok 4.7", "role": "architect",
+     "description": "xAI recommended coding/agents — 500K context ($2/$6)",
+     "provider": "grok", "cost": 2},
+    {"id": "grok-4.6", "name": "Grok 4.6", "role": "architect",
+     "description": "xAI frontier coding/agents — 500K context ($2/$6, same as 4.7)",
+     "provider": "grok", "cost": 2},
+    {"id": "grok-4.5", "name": "Grok 4.5", "role": "architect",
+     "description": "xAI reasoning — 500K context ($2/$6 per M tokens)",
+     "provider": "grok", "cost": 2},
+]
+
 
 def _safe_rounds(raw) -> int:
     try:
@@ -226,71 +297,13 @@ def get_available_models(request: Request):
 
     # Verified against the live Anthropic key via /v1 probe — only IDs the
     # account actually accepts are listed (others 404 at request time).
-    # Newest first. Confirmed against docs.anthropic.com models overview
-    # (Fable 5.2, Fable 5.1, Opus 5.5, Haiku 5.5, Haiku 4.5 + legacy 4.x).
-    claude_models = [
-        {"id": "claude-fable-5-2", "name": "Claude Fable 5.2", "role": "architect",
-         "description": "Demanding long-horizon agents — ⚠️ Premium ($8/$40 per M tokens)", "provider": "anthropic", "cost": 4},
-        {"id": "claude-fable-5-1", "name": "Claude Fable 5.1", "role": "architect",
-         "description": "Most capable — long-horizon agents — ⚠️ Premium ($10/$50 per M tokens)", "provider": "anthropic", "cost": 4},
-        {"id": "claude-opus-5-5", "name": "Claude Opus 5.5", "role": "architect",
-         "description": "Recommended for most work — long-running agentic coding ($4/$20)", "provider": "anthropic", "cost": 3},
-        {"id": "claude-opus-5", "name": "Claude Opus 5", "role": "architect",
-         "description": "Complex agentic coding — powerful for multi-file work", "provider": "anthropic", "cost": 4},
-        {"id": "claude-fable-5", "name": "Claude Fable 5", "role": "architect",
-         "description": "Prior Fable — ⚠️ Premium pricing ($10/$50 per M tokens)", "provider": "anthropic", "cost": 4},
-        {"id": "claude-opus-4-8", "name": "Claude Opus 4.8", "role": "architect",
-         "description": "Complex agentic coding — powerful for multi-file work", "provider": "anthropic", "cost": 4},
-        {"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "role": "architect",
-         "description": "~30% faster and up to 30% fewer tokens per task than Sonnet 5 — same $2/$10 price", "provider": "anthropic", "cost": 2},
-        {"id": "claude-sonnet-5", "name": "Claude Sonnet 5", "role": "architect",
-         "description": "Best speed + intelligence balance — recommended for most tasks", "provider": "anthropic", "cost": 2},
-        {"id": "claude-opus-4-7", "name": "Claude Opus 4.7", "role": "architect",
-         "description": "High-capability Opus — strong for large, multi-step changes", "provider": "anthropic", "cost": 3},
-        {"id": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6", "role": "architect",
-         "description": "Fast, intelligent — proven and reliable", "provider": "anthropic", "cost": 2},
-        {"id": "claude-opus-4-6", "name": "Claude Opus 4.6", "role": "architect",
-         "description": "Capable Opus — great for complex, multi-file changes", "provider": "anthropic", "cost": 3},
-        {"id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "role": "architect",
-         "description": "Fast and capable — balanced speed and quality", "provider": "anthropic", "cost": 2},
-        {"id": "claude-opus-4-5", "name": "Claude Opus 4.5", "role": "architect",
-         "description": "Opus 4.5 — deep reasoning for involved edits", "provider": "anthropic", "cost": 3},
-        {"id": "claude-opus-4-1", "name": "Claude Opus 4.1", "role": "architect",
-         "description": "Earlier Opus — solid for complex changes", "provider": "anthropic", "cost": 3},
-        {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "role": "architect",
-         "description": "Fastest — high-volume latency-sensitive work (from $0.10/$0.50 per M tokens)", "provider": "anthropic", "cost": 1},
-        {"id": "claude-haiku-4-5", "name": "Claude Haiku 4.5", "role": "architect",
-         "description": "Fastest Claude — great for quick edits and simple changes", "provider": "anthropic", "cost": 1},
-    ]
+    claude_models = CLAUDE_MODELS
 
     # OpenAI models — only shown when an OpenAI key is configured
     openai_models = []
     has_openai = bool(_resolve_api_key(user_id, "openai"))
     if has_openai:
-        # Newest first. GPT-6 ids from developers.openai.com/api/docs/models.
-        # Keep GPT-5.5 / 5.6 Sol·Terra·Luna selectable.
-        openai_models = [
-            {"id": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "role": "architect",
-             "description": "Most capable GPT — hardest end-to-end work ($10/$50 per M tokens)", "provider": "openai", "cost": 4},
-            {"id": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "role": "architect",
-             "description": "Everyday coding & agents — Responses API for tools ($2/$10)", "provider": "openai", "cost": 2},
-            {"id": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "role": "architect",
-             "description": "Visual reasoning, computer use, clear writing ($2/$10)", "provider": "openai", "cost": 2},
-            {"id": "gpt-6-astra", "name": "GPT-6 Astra", "role": "architect",
-             "description": "Most capable GPT — hardest end-to-end work ($10/$50)", "provider": "openai", "cost": 4},
-            {"id": "gpt-6-sol", "name": "GPT-6 Sol", "role": "architect",
-             "description": "Complex coding & agents — 1.05M context ($2/$10)", "provider": "openai", "cost": 2},
-            {"id": "gpt-6-luna", "name": "GPT-6 Luna", "role": "architect",
-             "description": "Efficient high-volume — 1.05M context ($0.10/$0.50)", "provider": "openai", "cost": 1},
-            {"id": "gpt-5.5", "name": "GPT-5.5", "role": "architect",
-             "description": "Prior GPT flagship — powerful general-purpose model", "provider": "openai", "cost": 2},
-            {"id": "gpt-5.6-sol", "name": "GPT-5.6 Sol", "role": "architect",
-             "description": "Frontier reasoning — hardest problems, 1M context", "provider": "openai", "cost": 3},
-            {"id": "gpt-5.6-terra", "name": "GPT-5.6 Terra", "role": "architect",
-             "description": "Balanced reasoning — 2× cheaper than Sol, 1M context", "provider": "openai", "cost": 2},
-            {"id": "gpt-5.6-luna", "name": "GPT-5.6 Luna", "role": "architect",
-             "description": "Fast reasoning — 5× cheaper than Sol, 1M context", "provider": "openai", "cost": 1},
-        ]
+        openai_models = list(OPENAI_MODELS)
 
     # xAI Grok models — only shown when a Grok key is configured (same
     # key-gating pattern as the OpenAI block above; Claude is ungated).
@@ -308,20 +321,7 @@ def get_available_models(request: Request):
     grok_models = []
     has_grok = bool(_resolve_api_key(user_id, "grok"))
     if has_grok:
-        grok_models = [
-            # Confirmed shipping id: docs.x.ai/developers/models/grok-4.7
-            {"id": "grok-4.7", "name": "Grok 4.7", "role": "architect",
-             "description": "xAI recommended coding/agents — 500K context ($2/$6)",
-             "provider": "grok", "cost": 2},
-            # Confirmed shipping id: docs.x.ai/developers/models/grok-4.6
-            # (dot, not hyphen — grok-4-6 is rejected by xAI).
-            {"id": "grok-4.6", "name": "Grok 4.6", "role": "architect",
-             "description": "xAI frontier coding/agents — 500K context ($2/$6, same as 4.7)",
-             "provider": "grok", "cost": 2},
-            {"id": "grok-4.5", "name": "Grok 4.5", "role": "architect",
-             "description": "xAI reasoning — 500K context ($2/$6 per M tokens)",
-             "provider": "grok", "cost": 2},
-        ]
+        grok_models = list(GROK_MODELS)
     _dlog("settings_models_grok_gate", user_id=user_id, has_grok=has_grok,
           grok_model_count=len(grok_models))
 

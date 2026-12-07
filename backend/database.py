@@ -402,6 +402,43 @@ def _init_sqlite():
         )
     """)
     cur.execute("""
+        CREATE TABLE IF NOT EXISTS llm_usage_events (
+            id TEXT PRIMARY KEY,
+            session_id TEXT,
+            turn_id TEXT,
+            user_id TEXT,
+            provider TEXT,
+            model TEXT,
+            requested_model TEXT,
+            purpose TEXT,
+            input_tokens INTEGER DEFAULT 0,
+            cache_read_tokens INTEGER DEFAULT 0,
+            cache_write_tokens INTEGER DEFAULT 0,
+            output_tokens INTEGER DEFAULT 0,
+            reasoning_tokens INTEGER DEFAULT 0,
+            web_search_calls INTEGER DEFAULT 0,
+            cost_nano_usd INTEGER,
+            price_version TEXT,
+            rates_json TEXT DEFAULT '{}',
+            status TEXT DEFAULT 'ok',
+            estimated INTEGER DEFAULT 0,
+            unpriced INTEGER DEFAULT 0,
+            unattributed INTEGER DEFAULT 0,
+            provider_request_id TEXT,
+            latency_ms INTEGER,
+            service_tier TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS idx_llm_usage_session_created
+        ON llm_usage_events(session_id, created_at)
+    """)
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS idx_llm_usage_user_created
+        ON llm_usage_events(user_id, created_at)
+    """)
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS change_history (
             id TEXT PRIMARY KEY,
             file_path TEXT NOT NULL,
@@ -757,6 +794,7 @@ def _seed_defaults_sqlite(cur):
         # default — see services/claude_web_search.py.
         "web_search_enabled": "false",
         "local_agent_tools": "false",
+        "usage_tracking": "true",
     }
     for k, v in defaults.items():
         cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
@@ -817,6 +855,43 @@ def _init_postgres():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE
             )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS llm_usage_events (
+                id TEXT PRIMARY KEY,
+                session_id TEXT,
+                turn_id TEXT,
+                user_id TEXT,
+                provider TEXT,
+                model TEXT,
+                requested_model TEXT,
+                purpose TEXT,
+                input_tokens INTEGER DEFAULT 0,
+                cache_read_tokens INTEGER DEFAULT 0,
+                cache_write_tokens INTEGER DEFAULT 0,
+                output_tokens INTEGER DEFAULT 0,
+                reasoning_tokens INTEGER DEFAULT 0,
+                web_search_calls INTEGER DEFAULT 0,
+                cost_nano_usd BIGINT,
+                price_version TEXT,
+                rates_json TEXT DEFAULT '{}',
+                status TEXT DEFAULT 'ok',
+                estimated INTEGER DEFAULT 0,
+                unpriced INTEGER DEFAULT 0,
+                unattributed INTEGER DEFAULT 0,
+                provider_request_id TEXT,
+                latency_ms INTEGER,
+                service_tier TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_llm_usage_session_created
+            ON llm_usage_events(session_id, created_at)
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_llm_usage_user_created
+            ON llm_usage_events(user_id, created_at)
         """)
         # change_history
         conn.execute("""
@@ -1189,6 +1264,7 @@ def _seed_defaults_postgres(conn):
         # default — see services/claude_web_search.py.
         "web_search_enabled": "false",
         "local_agent_tools": "false",
+        "usage_tracking": "true",
     }
     for k, v in defaults.items():
         conn.execute(

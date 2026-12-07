@@ -15,6 +15,7 @@ import { RepoChip } from './Repositories'
 import { PickedElementsTray } from './PickedElementsTray'
 import { CollapseHint, ComposerPastedTray, UserMessageBody } from './PastedBlocks'
 import { QueuedMessagesTray } from './QueuedMessagesTray'
+import { ChatCostChip } from './ChatCostChip'
 import { messageTitle, newPastedId, parsePastedBlocks, serializePastedBlocks, shouldPillPaste, stripPastedMarkers, pastedTotalChars, PASTE_WARN_CHARS, type PastedBlock } from '../lib/pastedBlocks'
 import type { SteerQueueItem } from '../stores/appStore'
 
@@ -985,6 +986,7 @@ export function ChatPanel() {
     repositories, setRepositories,
   } = useAppStore()
   const [provisionalEdits, setProvisionalEdits] = useState<Record<string, any>>({})
+  const [costRefreshKey, setCostRefreshKey] = useState(0)
   const setProvisionalEdit = (sid: string, result: any) => {
     setProvisionalEdits(prev => {
       if (!result) {
@@ -1316,6 +1318,7 @@ export function ChatPanel() {
       })
     }
     clearSessionStream(sid)
+    setCostRefreshKey(k => k + 1)
   }
 
   const sentMessageRef = useRef<string>('')
@@ -2011,6 +2014,7 @@ export function ChatPanel() {
         const _tools = snapshotTools(sessionId)
         cancelStreamFrames()
         clearSessionStream(sessionId)
+        setCostRefreshKey(k => k + 1)
         if (useAppStore.getState().activeSessions === sessionId) setIsBuildingEdit(false)
         const _sources = webSearchSourcesRef.current.length ? [...webSearchSourcesRef.current] : undefined
         setWebSearchLive(null)
@@ -3012,6 +3016,16 @@ export function ChatPanel() {
             >
               {activeSessions.slice(0, 8)}
             </button>
+          )}
+          {activeSessions && (
+            <ChatCostChip
+              sessionId={activeSessions}
+              refreshKey={costRefreshKey}
+              pollWhileActive={
+                !!streamingSessions[activeSessions]?.isStreaming ||
+                planRun?.phase === 'implementing'
+              }
+            />
           )}
           {/* Inline model picker */}
           <div className="relative">
