@@ -9,6 +9,30 @@ export interface ImageModelInfo {
   complexity: boolean
 }
 
+/** Short copy for the Image model help popover in Image Studio. */
+export const IMAGE_MODEL_HELP: readonly { name: string; summary: string }[] = [
+  {
+    name: 'GPT Image 2 (default)',
+    summary: 'The safe everyday choice. Standard quality (up to High). No XHigh/Max or Complexity.',
+  },
+  {
+    name: 'GPT Image 2.5 Flare',
+    summary: 'Newer and faster. Supports XHigh and Max quality.',
+  },
+  {
+    name: 'GPT Image 2.5 Sunburst',
+    summary: 'Newer, tuned for stronger / more precise output (especially edits). XHigh/Max too.',
+  },
+  {
+    name: 'GPT Image 2.6 Flare',
+    summary: 'Latest fast line. XHigh/Max plus Complexity (low/medium/high).',
+  },
+  {
+    name: 'GPT Image 2.6 Sunburst',
+    summary: 'Latest edit-focused line. Same top qualities + Complexity when you want finer control.',
+  },
+]
+
 export const IMAGE_MODELS: readonly ImageModelInfo[] = [
   { id: 'gpt-image-2', label: 'GPT Image 2 (default)', qualities: BASE_Q, complexity: false },
   { id: 'gpt-image-2.6-flare', label: 'GPT Image 2.6 Flare (fast)', qualities: TOP_Q, complexity: true },

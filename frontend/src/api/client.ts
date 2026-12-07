@@ -1487,6 +1487,15 @@ export interface ImageStudioResult {
   response_id?: string // OpenAI response id — chain follow-up edits onto it
   applied?: ImageApplied
   notes?: string[]
+  cancellable?: boolean
+}
+
+export interface ImageCancelResult {
+  ok: boolean
+  found: boolean
+  confirmed: boolean
+  status?: string | null
+  mode: string
 }
 
 /** Calls the Image Studio backend. Errors come back as { ok:false, detail }
@@ -1507,9 +1516,19 @@ export function generateImage(body: {
   action?: string
   complexity?: string
   moderation?: string
-}): Promise<ImageStudioResult> {
+  request_id?: string
+}, signal?: AbortSignal): Promise<ImageStudioResult> {
   return request<ImageStudioResult>('/images/generate', {
     method: 'POST',
     body: JSON.stringify(body),
+    signal,
+  })
+}
+
+export function cancelImage(requestId: string, opts?: { keepalive?: boolean }) {
+  return request<ImageCancelResult>('/images/cancel', {
+    method: 'POST',
+    body: JSON.stringify({ request_id: requestId }),
+    keepalive: opts?.keepalive,
   })
 }

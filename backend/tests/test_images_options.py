@@ -6,10 +6,18 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 _BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _BACKEND)
 
 from routers import images  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _blocking_image_mode(monkeypatch):
+    """Existing tests mock a single finished POST; disable background polling."""
+    monkeypatch.setattr(images, "_flag_default_on", lambda name: False)
 from routers.images import (  # noqa: E402
     IMAGE_TOOL_MODEL,
     IMAGE_TOOL_MODELS,

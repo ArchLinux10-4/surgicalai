@@ -1,12 +1,83 @@
-import React, { type ReactNode } from 'react'
+import React, { useState, type ReactNode } from 'react'
+import { HelpOutline } from '@mui/icons-material'
 import {
   IMAGE_MODELS,
+  IMAGE_MODEL_HELP,
   qualitiesFor,
   supportsComplexity,
   SIZE_GROUPS,
   isExperimentalSize,
 } from '../lib/imageCapabilities'
 import type { ImageOptions } from '../lib/imageOptions'
+
+function ImageModelHelpTable() {
+  return (
+    <>
+      <p className="text-[11px] font-semibold text-fg mb-2">Which image model?</p>
+      <table className="w-full text-[11px] text-muted border-collapse">
+        <tbody>
+          {IMAGE_MODEL_HELP.map(row => (
+            <tr key={row.name} className="border-t border-border/50 first:border-0">
+              <td className="py-1.5 pr-2 align-top font-medium text-fg leading-snug">
+                {row.name}
+              </td>
+              <td className="py-1.5 align-top leading-snug">{row.summary}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  )
+}
+
+function ImageModelHelpIcon(props: React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      aria-label="Which image model should I use?"
+      className="text-muted hover:text-fg rounded p-0.5 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent/40"
+      {...props}
+    >
+      <HelpOutline sx={{ fontSize: 15 }} />
+    </button>
+  )
+}
+
+const helpPanelBox =
+  'rounded-lg border border-border bg-surface shadow-lg p-3 text-left normal-case tracking-normal'
+
+/** Hover/focus the ? icon to show copy; leave delay via padding bridge on the popover. */
+function ImageModelHelp({ mode }: { mode: 'sidebar' | 'compact' }) {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <div
+      className={mode === 'compact' ? 'relative inline-flex shrink-0' : undefined}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={e => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false)
+      }}
+    >
+      <ImageModelHelpIcon />
+      {open && (
+        <div
+          role="tooltip"
+          className={
+            mode === 'compact'
+              ? 'absolute right-0 top-full z-[100] w-[min(22rem,92vw)] pt-1'
+              : 'absolute left-0 top-6 z-[100] w-full pt-1'
+          }
+        >
+          <div className={helpPanelBox}>
+            <ImageModelHelpTable />
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
 
 const qualityLabel: Record<string, string> = {
   auto: 'Auto (model decides)',
@@ -181,19 +252,39 @@ export function ImageOptionsPanel({
 
   const classSelect = variant === 'sidebar' ? sidebarSelect : compactSelect
 
-  const imageModelSelect = (
-    <FieldSelect
-      label={variant === 'sidebar' ? 'Image model' : undefined}
-      className={classSelect}
+  const imageModelLockedTitle = hasSession
+    ? 'Locked for this session. Start a new session to change.'
+    : 'Image model'
+
+  const imageModelSelectInner = (
+    <select
       value={opts.imageModel}
       disabled={busy || hasSession}
-      title={hasSession ? 'Locked for this session. Start a new session to change.' : 'Image model'}
-      onChange={v => onChange({ imageModel: v })}
+      title={imageModelLockedTitle}
+      onChange={e => onChange({ imageModel: e.target.value })}
+      className={classSelect}
     >
       {IMAGE_MODELS.map(m => (
         <option key={m.id} value={m.id}>{m.label}</option>
       ))}
-    </FieldSelect>
+    </select>
+  )
+
+  const imageModelField = variant === 'sidebar' ? (
+    <div className="relative flex flex-col gap-1.5">
+      <div className="flex items-center gap-1">
+        <label className="text-xs font-medium text-muted uppercase tracking-wide">
+          Image model
+        </label>
+        <ImageModelHelp mode="sidebar" />
+      </div>
+      {imageModelSelectInner}
+    </div>
+  ) : (
+    <div className="inline-flex items-start gap-0.5">
+      {imageModelSelectInner}
+      <ImageModelHelp mode="compact" />
+    </div>
   )
 
   const qualitySelect = (
@@ -269,7 +360,7 @@ export function ImageOptionsPanel({
       <>
         <div className="flex items-center gap-2 flex-wrap">
           {leading}
-          {imageModelSelect}
+          {imageModelField}
           {qualitySelect}
           {sizeSelect}
           {formatSelect}
@@ -290,7 +381,7 @@ export function ImageOptionsPanel({
 
   return (
     <div className="flex flex-col gap-4">
-      {imageModelSelect}
+      {imageModelField}
       {qualitySelect}
       <div className="flex gap-2">
         <div className="flex flex-col gap-1.5 flex-1">

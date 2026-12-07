@@ -23,11 +23,13 @@ Design rules:
   OpenAI response storage, which is on by default (`store` is never disabled).
 - Never raises to the client unhandled: all errors return structured JSON.
 """
+import asyncio
 import base64
 import hashlib
 import json
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass
 
@@ -52,7 +54,15 @@ ALLOWED_IMAGE_MODELS = {
     "gpt-5.6-terra",
     "gpt-5.6-luna",
 }
-REQUEST_TIMEOUT_S = 180          # image generation routinely takes 30-120s
+REQUEST_TIMEOUT_S = 180          # blocking fallback; image generation routinely takes 30-120s
+CREATE_TIMEOUT_S = 60            # background create returns quickly
+JOB_DEADLINE_S = 240               # background poll budget, then cancel on OpenAI
+POLL_INTERVAL_S = 2.0
+MAX_POLL_ERRORS = 5
+CANCEL_ATTEMPTS = 3
+TOMBSTONE_TTL_S = 120
+_TERMINAL = frozenset({"completed", "failed", "cancelled", "incomplete"})
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 MAX_INPUT_IMAGE_BYTES = 20 * 1024 * 1024  # 20 MB decoded — sanity cap
 
 ALLOWED_INPUT_MIMES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
@@ -137,10 +147,50 @@ class ImageRequest(BaseModel):
     action: str | None = None
     complexity: str | None = None
     moderation: str | None = None
+    request_id: str | None = None  # client uuid for cancel coordination
+
+
+class CancelRequest(BaseModel):
+    request_id: str
+
+
+@dataclass
+class _Job:
+    cancel: threading.Event
+    response_id: str | None = None
+
+
+# In-memory job registry — single-process assumption (same as middleware/rate_limiter.py).
+_JOBS: dict[tuple[str, str], _Job] = {}
+_TOMBS: dict[tuple[str, str], float] = {}
+_JOBS_LOCK = threading.Lock()
 
 
 def _flag(name: str) -> bool:
     return (get_setting(name, "") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _flag_default_on(name: str) -> bool:
+    v = (get_setting(name, "") or "").strip().lower()
+    return v not in ("0", "false", "no", "off")
+
+
+def _register_job(user_id: str, rid: str) -> _Job:
+    now = time.time()
+    with _JOBS_LOCK:
+        for k, t in list(_TOMBS.items()):
+            if now - t > TOMBSTONE_TTL_S:
+                _TOMBS.pop(k, None)
+        job = _Job(threading.Event())
+        if _TOMBS.pop((user_id, rid), None) is not None:
+            job.cancel.set()
+        _JOBS[(user_id, rid)] = job
+        return job
+
+
+def _drop_job(user_id: str, rid: str) -> None:
+    with _JOBS_LOCK:
+        _JOBS.pop((user_id, rid), None)
 
 
 def _dlog(msg: str) -> None:
@@ -290,6 +340,7 @@ def _build_request(
     body: ImageRequest,
     file_ids: list[str] | None = None,
     safety_identifier: str | None = None,
+    background: bool = False,
 ) -> tuple[dict, list[str]]:
     resolved_model = body.model if body.model in ALLOWED_IMAGE_MODELS else IMAGE_MODEL
     _dlog(
@@ -319,6 +370,8 @@ def _build_request(
         payload["previous_response_id"] = body.previous_response_id.strip()
     if safety_identifier:
         payload["safety_identifier"] = safety_identifier
+    if background:
+        payload["background"] = True
 
     _dlog(
         f"payload model={resolved_model} tool_model={tool.get('model')} "
@@ -396,13 +449,218 @@ def _upload_input_files(images: list[InputImage], api_key: str) -> list[str] | N
     return uploaded
 
 
+def _is_terminal(data: dict) -> bool:
+    st = data.get("status")
+    if st:
+        return st in _TERMINAL
+    return bool(data.get("output"))
+
+
+def _get_response(rid: str, api_key: str):
+    return httpx.get(
+        f"{OPENAI_RESPONSES_URL}/{rid}",
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=30,
+    )
+
+
+def _cancel_response(rid: str, api_key: str) -> str | None:
+    for attempt in range(CANCEL_ATTEMPTS):
+        try:
+            r = httpx.post(
+                f"{OPENAI_RESPONSES_URL}/{rid}/cancel",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=30,
+            )
+            if r.status_code == 200:
+                st = r.json().get("status")
+                _dlog(f"cancel response_id={rid} status={st}")
+                return st
+            _dlog(f"cancel_http_{r.status_code} response_id={rid} body={r.text[:200]}")
+            if r.status_code in (400, 404, 409):
+                break
+        except Exception as e:
+            _dlog(f"cancel_error response_id={rid} attempt={attempt} err={e}")
+        time.sleep(1)
+    try:
+        st = _get_response(rid, api_key).json().get("status")
+        return st if st in _TERMINAL else None
+    except Exception:
+        return None
+
+
+def _background_fallback(resp, payload: dict) -> bool:
+    if resp.status_code != 400 or not payload.get("background"):
+        return False
+    err = _parse_openai_error(resp.text)
+    param = str(err.get("param") or "").lower()
+    if param.startswith("tools"):
+        return False
+    if "background" not in resp.text.lower():
+        return False
+    return True
+
+
 def _post_responses(payload: dict, api_key: str):
+    timeout = CREATE_TIMEOUT_S if payload.get("background") else REQUEST_TIMEOUT_S
     return httpx.post(
         OPENAI_RESPONSES_URL,
         json=payload,
         headers={"Authorization": f"Bearer {api_key}"},
-        timeout=REQUEST_TIMEOUT_S,
+        timeout=timeout,
     )
+
+
+def _finalize_terminal(
+    data: dict,
+    tool: dict,
+    notes: list[str],
+    tool_model: str,
+    cancellable: bool | None = None,
+) -> dict:
+    st = data.get("status")
+    if st == "failed":
+        err_obj = data.get("error")
+        if isinstance(err_obj, dict):
+            return _map_api_error(200, json.dumps({"error": err_obj}), tool_model)
+        msg = err_obj if isinstance(err_obj, str) else "unknown error"
+        return _map_api_error(200, msg, tool_model)
+    if st == "cancelled":
+        out = _error("cancelled", "Generation was cancelled.")
+    elif st == "incomplete":
+        out = _extract_result(data, tool, notes)
+    else:
+        out = _extract_result(data, tool, notes)
+    if cancellable is not None and isinstance(out, dict):
+        out["cancellable"] = cancellable
+    return out
+
+
+def _poll_background_job(
+    data: dict,
+    api_key: str,
+    job: _Job | None,
+    tool: dict,
+    notes: list[str],
+    tool_model: str,
+) -> dict:
+    rid_oai = data.get("id")
+    if job:
+        job.response_id = rid_oai
+    deadline = time.time() + JOB_DEADLINE_S
+    errors = 0
+    while True:
+        if job and job.cancel.is_set():
+            if rid_oai:
+                _cancel_response(rid_oai, api_key)
+            return _error("cancelled", "Generation cancelled.")
+        if time.time() > deadline:
+            if rid_oai:
+                _cancel_response(rid_oai, api_key)
+            return _error(
+                "timeout",
+                f"Image generation timed out after {JOB_DEADLINE_S}s and was cancelled on OpenAI.",
+            )
+        if job:
+            job.cancel.wait(POLL_INTERVAL_S)
+        else:
+            time.sleep(POLL_INTERVAL_S)
+        if job and job.cancel.is_set():
+            continue
+        if not rid_oai:
+            return _error("bad_json", "OpenAI returned a background response without an id.")
+        try:
+            r = _get_response(rid_oai, api_key)
+            if r.status_code != 200:
+                raise RuntimeError(f"http {r.status_code}")
+            data = r.json()
+            errors = 0
+        except Exception as e:
+            errors += 1
+            _dlog(f"poll_error n={errors} err={e}")
+            if errors >= MAX_POLL_ERRORS:
+                _cancel_response(rid_oai, api_key)
+                return _error(
+                    "network_error",
+                    "Lost contact with OpenAI while waiting; the job was cancelled.",
+                )
+            continue
+        if _is_terminal(data):
+            st = data.get("status")
+            if st == "cancelled":
+                return _error("cancelled", "Generation was cancelled.")
+            return _finalize_terminal(data, tool, notes, tool_model, cancellable=True)
+
+
+def _run_openai_job(
+    payload: dict,
+    api_key: str,
+    tool: dict,
+    notes: list[str],
+    tool_model: str,
+    job: _Job | None,
+    use_bg: bool,
+) -> tuple[dict, str, str | None]:
+    """Returns (result_dict, run_mode, openai_response_id). run_mode is background|blocking."""
+    blocking_fallback = False
+    resp = None
+    try:
+        resp = _post_responses(payload, api_key)
+        if (
+            resp.status_code == 400
+            and "safety_identifier" in payload
+            and "safety_identifier" in resp.text.lower()
+        ):
+            _dlog("retry_without_safety_identifier")
+            payload.pop("safety_identifier", None)
+            resp = _post_responses(payload, api_key)
+        if _background_fallback(resp, payload):
+            _dlog("background_refused fallback_to_blocking")
+            payload.pop("background", None)
+            blocking_fallback = True
+            resp = _post_responses(payload, api_key)
+    except httpx.TimeoutException:
+        return (
+            _error(
+                "timeout",
+                f"Image generation timed out after "
+                f"{CREATE_TIMEOUT_S if use_bg else REQUEST_TIMEOUT_S}s.",
+            ),
+            "blocking" if blocking_fallback else ("background" if use_bg else "blocking"),
+            None,
+        )
+    except Exception as e:
+        return _error("network_error", f"Could not reach OpenAI: {e}"), "blocking", None
+
+    if resp is None:
+        return _error("network_error", "Could not reach OpenAI."), "blocking", None
+
+    if resp.status_code != 200:
+        return _map_api_error(resp.status_code, resp.text, tool_model), "blocking", None
+
+    try:
+        data = resp.json()
+    except Exception:
+        return _error("bad_json", "OpenAI returned an unreadable response."), "blocking", None
+
+    run_mode = "blocking" if blocking_fallback or not use_bg else "background"
+    rid_oai = data.get("id")
+
+    if run_mode == "background" and not _is_terminal(data):
+        result = _poll_background_job(data, api_key, job, tool, notes, tool_model)
+        return result, run_mode, rid_oai
+
+    if data.get("status") == "failed":
+        result = _finalize_terminal(data, tool, notes, tool_model)
+    else:
+        result = _extract_result(data, tool, notes)
+
+    if blocking_fallback and isinstance(result, dict):
+        result["cancellable"] = False
+    elif run_mode == "background" and isinstance(result, dict):
+        result["cancellable"] = True
+
+    return result, run_mode, rid_oai
 
 
 def _extract_result(
@@ -517,6 +775,8 @@ def _map_api_error(status_code: int, body_text: str, tool_model: str | None = No
         param = str(err.get("param") or "").lower()
         msg = str(err.get("message") or "").lower()
         for p in OPTIONAL_TOOL_PARAMS:
+            if p == "background" and param == "background":
+                continue
             if p in param or (
                 ("unknown parameter" in msg or "unsupported parameter" in msg) and p in msg
             ):
@@ -589,64 +849,50 @@ def generate_image(body: ImageRequest, request: Request):
     if audit_images and _flag("image_studio_use_file_ids"):
         file_ids = _upload_input_files(audit_images, api_key)
 
+    rid = None
+    if body.request_id:
+        raw_rid = body.request_id.strip()
+        if _REQUEST_ID_RE.match(raw_rid):
+            rid = raw_rid
+        else:
+            _dlog(f"request_id invalid value={body.request_id!r}")
+
     safety_id = (
         hashlib.sha256(f"surgicalai:{user_id}".encode()).hexdigest()
         if user_id
         else None
     )
-    payload, notes = _build_request(body, file_ids=file_ids, safety_identifier=safety_id)
+    use_bg = _flag_default_on("image_studio_background")
+    payload, notes = _build_request(
+        body,
+        file_ids=file_ids,
+        safety_identifier=safety_id,
+        background=use_bg,
+    )
     tool = payload["tools"][0]
     tool_model = tool.get("model")
 
+    job = _register_job(user_id, rid) if (rid and user_id) else None
     started = time.time()
-    resp = None
     try:
-        resp = _post_responses(payload, api_key)
-        if (
-            resp.status_code == 400
-            and "safety_identifier" in payload
-            and "safety_identifier" in resp.text.lower()
-        ):
-            _dlog("retry_without_safety_identifier")
-            payload.pop("safety_identifier", None)
-            resp = _post_responses(payload, api_key)
-    except httpx.TimeoutException:
-        return _error(
-            "timeout",
-            f"Image generation timed out after {REQUEST_TIMEOUT_S}s. "
-            "This can happen under load — try again.",
+        result, run_mode, oai_rid = _run_openai_job(
+            payload, api_key, tool, notes, tool_model, job, use_bg,
         )
-    except Exception as e:
-        return _error("network_error", f"Could not reach OpenAI: {e}")
     finally:
+        if rid and user_id:
+            _drop_job(user_id, rid)
         if file_ids and _flag("image_studio_delete_uploads"):
             _delete_files(file_ids, api_key)
 
-    if resp is None:
-        return _error("network_error", "Could not reach OpenAI.")
-
     elapsed = time.time() - started
-    _dlog(f"openai_response status={resp.status_code} elapsed={elapsed:.1f}s")
-
-    if resp.status_code != 200:
-        return _map_api_error(resp.status_code, resp.text, tool_model)
-
-    try:
-        data = resp.json()
-    except Exception:
-        return _error("bad_json", "OpenAI returned an unreadable response.")
-
-    if data.get("status") == "failed":
-        err = (data.get("error") or {}).get("message", "unknown error")
-        _dlog(f"response_status=failed error={err[:200]}")
-        return _map_api_error(200, err, tool_model)
-
-    result = _extract_result(data, tool, notes)
+    outcome = "ok" if result.get("ok") else result.get("error_code", "error")
 
     try:
         _dlog(
             f"audit user_id={user_id} model={payload['model']} "
             f"image_model={tool_model} ok={result.get('ok')} "
+            f"openai_mode={run_mode} request_id={rid or '-'} response_id={oai_rid or '-'} "
+            f"outcome={outcome} cancelled={outcome == 'cancelled'} "
             f"mode={'edit' if audit_images else 'generate'} "
             f"input_images={len(audit_images)} "
             f"chained={bool(body.previous_response_id)} "
@@ -662,3 +908,44 @@ def generate_image(body: ImageRequest, request: Request):
         pass
 
     return result
+
+
+@router.post("/cancel")
+async def cancel_image(body: CancelRequest, request: Request):
+    user_id = getattr(request.state, "user_id", "")
+    rid = body.request_id.strip()
+    if not _REQUEST_ID_RE.match(rid):
+        return {"ok": False, "found": False, "confirmed": False, "mode": "unknown", "status": None}
+
+    with _JOBS_LOCK:
+        job = _JOBS.get((user_id, rid))
+        if job is None:
+            _TOMBS[(user_id, rid)] = time.time()
+        else:
+            job.cancel.set()
+        oai_id = job.response_id if job else None
+
+    if job is None:
+        return {"ok": True, "found": False, "confirmed": False, "mode": "unknown", "status": None}
+
+    if not oai_id:
+        return {
+            "ok": True,
+            "found": True,
+            "confirmed": False,
+            "mode": "pending_or_blocking",
+            "status": None,
+        }
+
+    api_key = _resolve_openai_key(user_id)
+    if not api_key:
+        return {"ok": True, "found": True, "confirmed": False, "mode": "background", "status": None}
+
+    status = await asyncio.to_thread(_cancel_response, oai_id, api_key)
+    return {
+        "ok": True,
+        "found": True,
+        "confirmed": status == "cancelled",
+        "mode": "background",
+        "status": status,
+    }
