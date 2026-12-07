@@ -110,4 +110,40 @@ describe('buildGenerateBody', () => {
     assert.equal(body.previous_response_id, 'resp_abc')
     assert.equal(body.images, undefined)
   })
+
+  it('sends role_hint only on first turn when provided', () => {
+    const body = buildGenerateBody(DEFAULT_IMAGE_OPTIONS, {
+      ...baseCtx,
+      images: [{ base64: 'x', mime: 'image/png' }, { base64: 'y', mime: 'image/png' }],
+      roleHint: 'Edit Image 1.',
+    })
+    assert.equal(body.role_hint, 'Edit Image 1.')
+    const chained = buildGenerateBody(DEFAULT_IMAGE_OPTIONS, {
+      ...baseCtx,
+      hasSession: true,
+      roleHint: 'Edit Image 1.',
+    })
+    assert.equal(chained.role_hint, undefined)
+  })
+
+  it('match size uses first image in ordered list', () => {
+    const body = buildGenerateBody(
+      { ...DEFAULT_IMAGE_OPTIONS, size: 'match' },
+      {
+        ...baseCtx,
+        images: [
+          { base64: 'b', mime: 'image/png', width: 100, height: 100 },
+          { base64: 'a', mime: 'image/png', width: 1920, height: 1080 },
+        ],
+      },
+    )
+    const onlyFirst = buildGenerateBody(
+      { ...DEFAULT_IMAGE_OPTIONS, size: 'match' },
+      {
+        ...baseCtx,
+        images: [{ base64: 'b', mime: 'image/png', width: 100, height: 100 }],
+      },
+    )
+    assert.equal(body.size, onlyFirst.size)
+  })
 })

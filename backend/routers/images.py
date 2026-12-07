@@ -148,6 +148,7 @@ class ImageRequest(BaseModel):
     complexity: str | None = None
     moderation: str | None = None
     request_id: str | None = None  # client uuid for cancel coordination
+    role_hint: str | None = None  # prepended to prompt when images are sent (first-turn roles)
 
 
 class CancelRequest(BaseModel):
@@ -232,6 +233,10 @@ def _validate(body: ImageRequest) -> dict | None:
     """Returns an error dict if the request is invalid, else None."""
     if not body.prompt or not body.prompt.strip():
         return _error("empty_prompt", "Prompt is required.")
+    if body.role_hint is not None:
+        hint = body.role_hint.strip()
+        if len(hint) > 500:
+            return _error("bad_role_hint", "Image role note is too long.")
     images = _normalize_images(body)
     if len(images) > MAX_INPUT_IMAGES:
         return _error("too_many_images", f"Maximum {MAX_INPUT_IMAGES} images allowed.")
@@ -348,8 +353,12 @@ def _build_request(
         f"rejected={body.model not in ALLOWED_IMAGE_MODELS and body.model is not None}"
     )
 
-    content: list[dict] = [{"type": "input_text", "text": body.prompt.strip()}]
     images = _normalize_images(body)
+    hint = (body.role_hint or "").strip() if images else ""
+    prompt_text = body.prompt.strip()
+    if hint:
+        prompt_text = f"{hint}\n\n{prompt_text}"
+    content: list[dict] = [{"type": "input_text", "text": prompt_text}]
     if file_ids and len(file_ids) == len(images):
         for fid in file_ids:
             content.append({"type": "input_image", "file_id": fid})
@@ -375,7 +384,7 @@ def _build_request(
 
     _dlog(
         f"payload model={resolved_model} tool_model={tool.get('model')} "
-        f"input_images={len(images)} prompt_len={len(body.prompt)} "
+        f"input_images={len(images)} prompt_len={len(body.prompt)} role_hint_len={len(hint)} "
         f"quality={tool.get('quality', 'auto')} size={tool.get('size', 'auto')} "
         f"format={tool.get('output_format', 'png')} background={tool.get('background', 'auto')} "
         f"complexity={tool.get('complexity', 'auto')} chained={bool(body.previous_response_id)} "
@@ -895,6 +904,7 @@ def generate_image(body: ImageRequest, request: Request):
             f"outcome={outcome} cancelled={outcome == 'cancelled'} "
             f"mode={'edit' if audit_images else 'generate'} "
             f"input_images={len(audit_images)} "
+            f"role_hint_len={len((body.role_hint or '').strip()) if audit_images else 0} "
             f"chained={bool(body.previous_response_id)} "
             f"quality={body.quality or 'auto'} size={body.size or 'auto'} "
             f"format={body.output_format or 'png'} "
