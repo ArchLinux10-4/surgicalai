@@ -527,6 +527,8 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
             used_model = ""
             if anthropic_key:
                 from anthropic import AsyncAnthropic as _AsyncAnthropic
+                from services.pipeline import _extract_claude_text
+
                 aclient = _AsyncAnthropic(api_key=anthropic_key)
                 resp = await aclient.messages.create(
                     model="claude-sonnet-5",
@@ -534,7 +536,7 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
                     system=compact_prompt,
                     messages=[{"role": "user", "content": turns_text}],
                 )
-                new_chunk_summary = resp.content[0].text if resp.content else ""
+                new_chunk_summary = _extract_claude_text(resp)
                 used_model = "claude-sonnet-5"
             elif openai_key:
                 from services.pipeline import rename_openai_max_tokens
@@ -558,6 +560,7 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
             if not new_chunk_summary.strip():
                 _dlog("compact_session_empty_summary_from_model", session_id=session_id,
                       used_model=used_model)
+                return existing, 0
 
             # Append (do not replace): the running summary accumulates each
             # round's chunk as its own dated section, so information from
@@ -591,6 +594,8 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
                 try:
                     if anthropic_key:
                         from anthropic import AsyncAnthropic as _AsyncAnthropic2
+                        from services.pipeline import _extract_claude_text
+
                         aclient2 = _AsyncAnthropic2(api_key=anthropic_key)
                         meta_resp = await aclient2.messages.create(
                             model="claude-sonnet-5",
@@ -598,7 +603,7 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
                             system=meta_prompt,
                             messages=[{"role": "user", "content": new_summary}],
                         )
-                        meta_summary = meta_resp.content[0].text if meta_resp.content else ""
+                        meta_summary = _extract_claude_text(meta_resp)
                     else:
                         from services.pipeline import rename_openai_max_tokens
                         client2 = _openai_mod.AsyncOpenAI(api_key=openai_key)

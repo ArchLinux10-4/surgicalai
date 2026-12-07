@@ -1,15 +1,18 @@
-"""Per-user memory: ownership, recall ranking, and secret clipping. No model calls."""
+"""Per-user memory: ownership, recall ranking, and secret clipping."""
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
 _BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _BACKEND)
 
+from services import user_memory  # noqa: E402
 from services.user_memory import (  # noqa: E402
     clip_memory_text,
     load_user_memory_block,
@@ -69,6 +72,68 @@ def test_recall_prefers_overlapping_summary_over_newer_unrelated_session():
     ]
     lines = recall_lines(rows, "postgres pooling")
     assert lines[0].startswith("Old")
+
+
+def test_extract_and_save_reads_text_after_thinking_block(mem_db, monkeypatch):
+    dlogs = []
+    monkeypatch.setattr(user_memory, "_dlog", lambda event, **kw: dlogs.append((event, kw)))
+    monkeypatch.setattr(
+        "routers.chat._resolve_chat_key",
+        lambda _uid, kind: "k" if kind == "anthropic" else "",
+    )
+
+    class _FakeMessages:
+        async def create(self, **_kwargs):
+            return SimpleNamespace(
+                content=[
+                    SimpleNamespace(type="thinking", thinking="x"),
+                    SimpleNamespace(type="text", text="- likes tests"),
+                ],
+            )
+
+    class _FakeAnthropic:
+        def __init__(self, api_key=None):
+            self.messages = _FakeMessages()
+
+    monkeypatch.setattr("anthropic.AsyncAnthropic", _FakeAnthropic)
+    asyncio.run(user_memory._extract_and_save("user-a", "s", "hi", "there"))
+    with mem_db.get_db_ctx() as conn:
+        row = conn.execute(
+            "SELECT content FROM user_memory WHERE user_id = ?",
+            ("user-a",),
+        ).fetchone()
+    assert row is not None
+    assert "- likes tests" in row["content"]
+    assert not any(name == "user_memory_extract_failed" for name, _ in dlogs)
+
+
+def test_extract_and_save_thinking_only_leaves_no_row(mem_db, monkeypatch):
+    dlogs = []
+    monkeypatch.setattr(user_memory, "_dlog", lambda event, **kw: dlogs.append((event, kw)))
+    monkeypatch.setattr(
+        "routers.chat._resolve_chat_key",
+        lambda _uid, kind: "k" if kind == "anthropic" else "",
+    )
+
+    class _FakeMessages:
+        async def create(self, **_kwargs):
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="thinking", thinking="x")],
+            )
+
+    class _FakeAnthropic:
+        def __init__(self, api_key=None):
+            self.messages = _FakeMessages()
+
+    monkeypatch.setattr("anthropic.AsyncAnthropic", _FakeAnthropic)
+    asyncio.run(user_memory._extract_and_save("user-b", "s", "hi", "there"))
+    with mem_db.get_db_ctx() as conn:
+        row = conn.execute(
+            "SELECT content FROM user_memory WHERE user_id = ?",
+            ("user-b",),
+        ).fetchone()
+    assert row is None
+    assert not any(name == "user_memory_extract_failed" for name, _ in dlogs)
 
 
 def test_extract_clips_to_25_bullets_and_drops_secret_lines():

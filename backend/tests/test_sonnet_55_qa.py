@@ -29,8 +29,8 @@ def _func_src(src: str, name: str) -> str:
 def _pipeline_module():
     try:
         from services import pipeline as p
-    except Exception as exc:  # pragma: no cover - env without full deps
-        pytest.skip(f"pipeline import unavailable: {exc}")
+    except ModuleNotFoundError as exc:  # pragma: no cover - env without full deps
+        pytest.skip(f"dependency unavailable: {exc}")
     return p
 
 
