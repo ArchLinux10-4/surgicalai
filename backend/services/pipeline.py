@@ -512,6 +512,17 @@ REASONING_EFFORT_MODELS = {
 # GPT-6.2 Astra/Sol: tool calling requires Responses API; none effort is rejected.
 _GPT62_MODELS = ("gpt-6.2-astra", "gpt-6.2-sol")
 
+_GPT_TOOLS_EFFORT_REJECTED_RE = re.compile(r"^gpt-5\.[45](?:$|[-:])")
+
+
+def _chat_rejects_tools_with_effort(model: str) -> bool:
+    """True for models whose /v1/chat/completions rejects function tools when
+    reasoning_effort is set to anything but "none" (gpt-5.4 and gpt-5.5
+    families, including dated snapshots and -mini/-nano/-pro). OpenAI's 400:
+    "Function tools with reasoning_effort are not supported for gpt-5.5 in
+    /v1/chat/completions. To use function tools, use /v1/responses"."""
+    return bool(_GPT_TOOLS_EFFORT_REJECTED_RE.match((model or "").split(":")[0].lower()))
+
 # GPT-6 Sol/Luna: Chat Completions function calling only works with
 # reasoning_effort="none" (official model pages). Astra has no "none" level.
 _GPT6_TOOLS_REQUIRE_NONE_EFFORT = ("gpt-6-sol", "gpt-6-luna")
@@ -2388,6 +2399,22 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
                     "request mapping failed — check logs for gpt_responses_*."
                 )
             return _shim
+        # gpt-5.4+/5.5: Chat Completions 400s on function tools + reasoning
+        # effort. Non-stream calls go to the Responses API (keeps reasoning).
+        # If mapping fails, or the call is a stream (the Responses shim is
+        # non-stream only), fall through with effort forced to "none" below.
+        _tools_reject_effort = bool(kwargs.get("tools")) and _chat_rejects_tools_with_effort(base_model)
+        if _tools_reject_effort and not _is_stream and _gh_responses_create is not None:
+            _shim = _gh_responses_create(client, model, messages, kwargs,
+                                         api_call_with_retry, _dlog)
+            if _shim is not None:
+                return _shim
+            _dlog("gpt55_tools_responses_unavailable", model=model)
+        if _tools_reject_effort and kwargs.get("reasoning_effort") != "none":
+            _dlog("gpt55_stream_tools_force_none_effort",
+                  model=model, previous_effort=kwargs.get("reasoning_effort"),
+                  stream=_is_stream)
+            kwargs["reasoning_effort"] = "none"
         # Phase 3 (flag: gpt_responses_api, default OFF): route non-stream calls
         # to the Responses API via a chat-completions-shaped shim. Any mapping
         # or API problem returns None and we fall back to Chat Completions.

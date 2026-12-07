@@ -197,3 +197,94 @@ def test_gpt55_tools_never_chat_completions_with_effort():
     # GPT-6 / Grok behaviour must remain untouched by the new branches.
     assert "gpt62_none_effort_rewritten" in func_src
     assert "gpt6_sol_luna_tools_force_none_effort" in func_src
+
+
+class _FakeCompletions:
+    def __init__(self):
+        self.calls = []
+
+    def create(self, **kw):
+        self.calls.append(kw)
+
+        class _Msg:
+            content = "ok"
+            tool_calls = None
+
+        class _Choice:
+            message = _Msg()
+            finish_reason = "stop"
+
+        class _Resp:
+            choices = [_Choice()]
+
+        return _Resp()
+
+
+class _FakeResponses:
+    def __init__(self):
+        self.calls = []
+
+    def create(self, **kw):
+        self.calls.append(kw)
+
+        class _Item:
+            type = "message"
+
+            class _Part:
+                type = "output_text"
+                text = "ok"
+
+            content = [_Part()]
+
+        class _Resp:
+            id = "r1"
+            status = "completed"
+            output = [_Item()]
+            incomplete_details = None
+
+        return _Resp()
+
+
+class _FakeClient:
+    def __init__(self):
+        self.chat = type("C", (), {"completions": _FakeCompletions()})()
+        self.responses = _FakeResponses()
+
+
+_TOOLS = [{"type": "function", "function": {"name": "t", "description": "d",
+                                            "parameters": {"type": "object", "properties": {}}}}]
+
+
+def _pipeline_or_skip():
+    try:
+        import services.pipeline as p  # noqa: WPS433
+        return p
+    except Exception as exc:  # pragma: no cover
+        import pytest
+        pytest.skip(f"pipeline import unavailable: {exc}")
+
+
+def test_gpt55_stream_with_tools_forces_effort_none():
+    p = _pipeline_or_skip()
+    client = _FakeClient()
+    p._chat_create(client, "gpt-5.5", [{"role": "user", "content": "hi"}],
+                   tools=_TOOLS, stream=True)
+    call = client.chat.completions.calls[0]
+    assert call["reasoning_effort"] == "none"
+    assert not client.responses.calls
+
+
+def test_gpt55_non_stream_with_tools_uses_responses_api():
+    p = _pipeline_or_skip()
+    client = _FakeClient()
+    p._chat_create(client, "gpt-5.5", [{"role": "user", "content": "hi"}], tools=_TOOLS)
+    assert client.responses.calls, "tools on gpt-5.5 must go to /v1/responses"
+    assert not client.chat.completions.calls
+
+
+def test_gpt55_without_tools_keeps_reasoning_effort():
+    p = _pipeline_or_skip()
+    client = _FakeClient()
+    p._chat_create(client, "gpt-5.5", [{"role": "user", "content": "hi"}])
+    call = client.chat.completions.calls[0]
+    assert call["reasoning_effort"] == "low"
