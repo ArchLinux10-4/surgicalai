@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { generateImage, type ImageStudioResult } from '../api/client'
+import { computeMatchSize } from '../lib/imageSize'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { AddPhotoAlternateOutlined, AutoAwesome, Close, FileDownload, ImageOutlined, RestartAlt, WarningAmber } from '@mui/icons-material'
@@ -27,6 +28,7 @@ const ALLOWED_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 
 const SIZE_OPTIONS = [
   { value: 'auto', label: 'Auto' },
+  { value: 'match', label: 'Match upload (keep aspect ratio)' },
   { value: '1024x1024', label: 'Square (1024×1024)' },
   { value: '1536x1024', label: 'Landscape (1536×1024)' },
   { value: '1024x1536', label: 'Portrait (1024×1536)' },
@@ -48,11 +50,26 @@ interface Turn {
   responseId: string  // OpenAI response id — chain target for follow-ups
 }
 
+function readImageDimensions(dataUrl: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight })
+    img.onerror = () => reject(new Error('dimension read failed'))
+    img.src = dataUrl
+  })
+}
+
 export function ImageStudio() {
   const open = useAppStore(s => s.imageStudioOpen)
   const setOpen = useAppStore(s => s.setImageStudioOpen)
   const [prompt, setPrompt] = useState('')
-  const [inputImages, setInputImages] = useState<{ base64: string; mime: string; name: string }[]>([])
+  const [inputImages, setInputImages] = useState<{
+    base64: string
+    mime: string
+    name: string
+    width?: number
+    height?: number
+  }[]>([])
   const [turns, setTurns] = useState<Turn[]>([])
   const [activeIdx, setActiveIdx] = useState(0) // version shown on canvas + chain target
   const [error, setError] = useState('')
@@ -60,7 +77,7 @@ export function ImageStudio() {
   const [busy, setBusy] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [quality, setQuality] = useState('auto') // auto | low | medium | high
-  const [size, setSize] = useState('auto') // auto | 1024x1024 | 1536x1024 | 1024x1536
+  const [size, setSize] = useState('auto') // auto | match | 1024x1024 | 1536x1024 | 1024x1536 | 2048x2048
   const [outputFormat, setOutputFormat] = useState('png') // png | jpeg | webp
   const [model, setModel] = useState('gpt-5.5') // gpt-5.5 | gpt-5.6-sol | gpt-5.6-terra | gpt-5.6-luna
   const isAdmin = useAuthStore(s => s.user?.is_admin ?? false)
@@ -71,6 +88,9 @@ export function ImageStudio() {
 
   const active: Turn | null = turns[activeIdx] ?? null
   const hasSession = turns.length > 0
+  const matchPreview = size === 'match'
+    ? computeMatchSize(inputImages[0]?.width, inputImages[0]?.height)
+    : null
 
   // Esc closes the modal (never mid-generation; confirm if a session is active).
   useEffect(() => {
@@ -128,13 +148,22 @@ export function ImageStudio() {
     // Read all valid files
     for (const file of toAdd) {
       const reader = new FileReader()
-      reader.onload = () => {
+      reader.onload = async () => {
         const dataUrl = String(reader.result || '')
         const b64 = dataUrl.split(',')[1] || ''
         if (!b64) return
+        let width: number | undefined
+        let height: number | undefined
+        try {
+          const dims = await readImageDimensions(dataUrl)
+          width = dims.width
+          height = dims.height
+        } catch {
+          /* upload still succeeds without dimensions */
+        }
         setInputImages(prev => {
           if (prev.length >= MAX_INPUT_IMAGES) return prev
-          return [...prev, { base64: b64, mime: file.type, name: file.name }]
+          return [...prev, { base64: b64, mime: file.type, name: file.name, width, height }]
         })
       }
       reader.onerror = () => setError(`Could not read "${file.name}".`)
@@ -161,6 +190,11 @@ export function ImageStudio() {
     setError('')
     setIsRefusal(false)
     try {
+      const resolvedSize = size === 'match'
+        ? computeMatchSize(inputImages[0]?.width, inputImages[0]?.height) ?? undefined
+        : size !== 'auto'
+          ? size
+          : undefined
       const res: ImageStudioResult = await generateImage({
         prompt: prompt.trim(),
         model,
@@ -171,7 +205,7 @@ export function ImageStudio() {
           : undefined,
         // Omit defaults so the request stays byte-identical to before when unchanged.
         quality: quality !== 'auto' ? quality : undefined,
-        size: size !== 'auto' ? size : undefined,
+        size: resolvedSize,
         output_format: outputFormat !== 'png' ? outputFormat : undefined,
         previous_response_id: hasSession ? active!.responseId : undefined,
       })
@@ -396,6 +430,15 @@ export function ImageStudio() {
                         >
                           {SIZE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                         </select>
+                        {size === 'match' && (
+                          <p className="text-[11px] text-muted">
+                            {inputImages.length === 0
+                              ? 'Upload an image to use Match.'
+                              : matchPreview
+                                ? `Output: ${matchPreview}${inputImages.length > 1 ? ' (from first upload)' : ''}.`
+                                : 'Dimensions unknown — output size falls back to Auto.'}
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-col gap-1.5 flex-1">
                         <label className="text-xs font-medium text-muted uppercase tracking-wide">Format</label>
