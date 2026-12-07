@@ -775,7 +775,8 @@ def plan_build_user_request(session_id: str, steps: list[dict]) -> str:
         + checklist
         + "\n\nImplement the attached implementation_plan steps exactly. "
         + "Do not invent a different plan and do not emit an implementation_plan fence. "
-        + "Follow the plan's Best practices section."
+        + "Follow the plan's Best practices section. "
+        + "Use the Flow diagram, if present, for ordering and dependencies."
     )
 
 

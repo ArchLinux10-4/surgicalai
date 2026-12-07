@@ -48,9 +48,7 @@ function markdownComponents(compact: boolean) {
     ? 'text-[13px] leading-relaxed text-ink'
     : 'text-[15px] leading-[1.65] text-ink'
   return {
-    code: (({ className, children, ...props }: any) => (
-      <MarkdownCode className={className} {...props}>{children}</MarkdownCode>
-    )) as any,
+    code: MarkdownCode as any,
     h1: ({ children }: any) => (
       <h1 className="text-lg font-bold text-ink mt-5 mb-2">{children}</h1>
     ),
@@ -100,6 +98,9 @@ function markdownComponents(compact: boolean) {
   }
 }
 
+const CHAT_COMPONENTS = markdownComponents(false)
+const COMPACT_COMPONENTS = markdownComponents(true)
+
 const MarkdownBody = memo(function MarkdownBody({
   text,
   streaming,
@@ -112,7 +113,7 @@ const MarkdownBody = memo(function MarkdownBody({
   const source = prepareAssistantMarkdown(text, { streaming })
   if (!source) return null
   return (
-    <ReactMarkdown remarkPlugins={plugins} components={markdownComponents(density === 'compact')}>
+    <ReactMarkdown remarkPlugins={plugins} components={density === 'compact' ? COMPACT_COMPONENTS : CHAT_COMPONENTS}>
       {source}
     </ReactMarkdown>
   )

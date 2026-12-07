@@ -3,6 +3,8 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { useThemeStore } from '../stores/themeStore'
+import { MermaidDiagram, MermaidPendingPlaceholder } from './MermaidDiagram'
+import { PENDING_LANG } from '../lib/mermaidFence'
 import { Check, ContentCopy, FileDownload, KeyboardArrowDown, KeyboardArrowUp } from '@mui/icons-material';
 
 const COLLAPSE_LINES = 8
@@ -215,6 +217,13 @@ export function MarkdownCode({
   const lang = match ? match[1] : ''
   const code = String(children).replace(/\n$/, '')
   const lines = code.split('\n')
+
+  if (lang === 'mermaid') {
+    return <MermaidDiagram code={code} />
+  }
+  if (lang === PENDING_LANG) {
+    return <MermaidPendingPlaceholder />
+  }
 
   // Inline pill: no language tag + fits on one short line
   const isInlinePill = !lang && lines.length === 1 && code.length < 80

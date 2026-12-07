@@ -132,6 +132,11 @@ _PLAN_DIRECTIVE = (
     "for the user's request. Reference specific files, functions, and line "
     "numbers from the provided code. Use this structure:\n"
     "## Overview\nBrief summary of the approach.\n\n"
+    "## Flow\n"
+    "Only when the change spans 3 or more components or has real branching or "
+    "ordering: one ```mermaid flowchart TD or LR block (at most 12 nodes, quoted "
+    "labels, real file/symbol names from Steps). Skip this section for small "
+    "single-file changes.\n\n"
     + PLAN_BEST_PRACTICES
     + "\n\n"
     "## Steps\n"
@@ -164,7 +169,7 @@ _PLAN_JSON_TRAILER = (
     "allowed in the PLAN QUESTIONS section, end with a ```implementation_plan "
     "JSON fence listing every step as {\"filename\",\"symbol\",\"description\"}. "
     + PLAN_FENCE_SYMBOL_RULES_SHORT
-    + " Do NOT produce <surgical_edit> tags."
+    + " Include a Flow mermaid diagram when the plan needs it. Do NOT produce <surgical_edit> tags."
 )
 
 _PLAN_FENCE_RETRY = (
@@ -242,7 +247,8 @@ def _build_mode_history(conversation_history: list) -> list:
         if role == "assistant":
             content = _clean_history_content(content)
         if content:
-            messages.append({"role": role, "content": content[:4000]})
+            from services.diagram_spec import trim_keep_fences
+            messages.append({"role": role, "content": trim_keep_fences(content, 4000)})
     return messages
 
 
@@ -2177,6 +2183,14 @@ async def smart_stream(req: dict, request: Request):
             _mode_text = "".join(_mode_collected)
             if _mode_text and not _mode_error:
                 try:
+                    from services.diagram_spec import log_diagram_lint as _log_diagram_lint
+                    _log_diagram_lint(
+                        _mode_text, _dlog, session_id=session_id,
+                        user_id=current_user_id, mode=_eff_mode,
+                    )
+                except Exception:
+                    pass
+                try:
                     with get_db_ctx() as _mdb:
                         _mode_metadata: dict = {"model": _mode_model or ""}
                         if _mode_web_search_sources:
@@ -2543,6 +2557,14 @@ async def smart_stream(req: dict, request: Request):
                             with get_db_ctx() as db:
                                 resp_id = str(uuid.uuid4())
                                 natural_text = "".join(collected_tokens).strip()
+                                try:
+                                    from services.diagram_spec import log_diagram_lint as _log_diagram_lint
+                                    _log_diagram_lint(
+                                        natural_text, _dlog, session_id=session_id,
+                                        user_id=current_user_id, mode=mode,
+                                    )
+                                except Exception:
+                                    pass
 
                                 if result_content:
                                     parsed_result = _json.loads(result_content)
@@ -3230,6 +3252,7 @@ async def execute_task(req: dict, request: Request):
                 client_inbox=getattr(request.state, "client_inbox", None),
                 steer_inbox=getattr(request.state, "steer_inbox", None),
                 is_agent_task=True,
+                answer_only=(_task_kind == "answer"),
                 web_search_enabled=_task_web_search_enabled,
             )):
                 poll += 1

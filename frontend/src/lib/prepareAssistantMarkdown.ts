@@ -3,6 +3,7 @@
  * Strips protocol tags, and while streaming closes an open fence or bold
  * marker so partial output does not flash as raw syntax.
  */
+import { splitOpenMermaid, PENDING_LANG } from './mermaidFence.ts'
 import { stripPlanQuestionsFence } from './planQuestions.ts'
 
 export function stripInternalTags(text: string, streaming = false): string {
@@ -44,5 +45,11 @@ export function prepareAssistantMarkdown(text: string, opts?: { streaming?: bool
   const streaming = !!opts?.streaming
   const stripped = stripInternalTags(text || '', streaming)
   if (!streaming) return stripped
+  const { before, open } = splitOpenMermaid(stripped)
+  if (open) {
+    const trimmed = before.replace(/\s+$/, '')
+    const sep = trimmed ? '\n\n' : ''
+    return closeOpenMarkdown(`${trimmed}${sep}\`\`\`${PENDING_LANG}\n\`\`\``)
+  }
   return closeOpenMarkdown(stripped)
 }

@@ -31,6 +31,22 @@ describe('planOverview', () => {
     assert.equal(planOverview(md), 'Intro line.')
   })
 
+  it('skips mermaid fence and uses later prose', () => {
+    const md = [
+      '# Plan',
+      '',
+      '## Flow',
+      '```mermaid',
+      'flowchart TD',
+      '  A-->B',
+      '```',
+      '',
+      '## Overview',
+      'Real overview sentence.',
+    ].join('\n')
+    assert.equal(planOverview(md), 'Real overview sentence.')
+  })
+
   it('clamps long overview', () => {
     const long = 'x'.repeat(400)
     assert.equal(planOverview(`# T\n\n${long}`, 50).length, 50)

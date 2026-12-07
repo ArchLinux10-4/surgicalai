@@ -120,6 +120,7 @@ TOOL_REQUEST_MCP = "request_mcp"
 TOOL_REQUEST_REPO = "request_repo"
 TOOL_READ_BROWSER = "read_browser"
 TOOL_REPORT_BLOCKED = "report_blocked"
+TOOL_SHOW_DIAGRAM = "show_diagram"
 
 WRITE_TOOLS = frozenset({
     TOOL_WRITE_SURGICAL_EDIT, TOOL_WRITE_NEW_FILE, TOOL_WRITE_EDIT_PLAN,
@@ -670,7 +671,7 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
                            aws_enabled=False, preview_enabled=False,
                            websearch_enabled=False, mcp_enabled=False,
                            repo_enabled=False, git_enabled=False, local_enabled=False,
-                           browser_enabled=False,
+                           browser_enabled=False, diagram_enabled=False,
                            dlog=None, session_id="", user_id=""):
     """Return the OpenAI-style tool schemas Grok should be offered for ``mode``.
 
@@ -716,6 +717,9 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
         tools.append(_schema_request_repo())
     if browser_enabled:
         tools.append(_schema_read_browser())
+    if diagram_enabled and m != "plan":
+        from services.diagram_spec import show_diagram_schema
+        tools.append(show_diagram_schema())
 
     # report_blocked is meaningful in every mode as a clean terminal signal.
     tools.append(_schema_report_blocked())
@@ -747,6 +751,7 @@ TOOL_PROGRESS_LABELS = {
     TOOL_GIT_CLI: "Running git…",
     TOOL_LOCAL: "Running on this Mac…",
     TOOL_REPORT_BLOCKED: "Reporting blocked…",
+    TOOL_SHOW_DIAGRAM: "Drawing a diagram…",
 }
 
 
@@ -832,6 +837,8 @@ def summarize_translation_progress(tr) -> str:
         if ctx is not None:
             kind = ctx[0] if isinstance(ctx, (tuple, list)) and ctx else "context"
             parts.append(f"fetching {kind}")
+        if getattr(tr, "diagram_fences", None):
+            parts.append("diagram")
         if getattr(tr, "blocked_reason", None):
             parts.append("blocked")
     except Exception:
@@ -964,12 +971,13 @@ class TranslationResult:
         self.results_by_id = {}              # tool_call_id -> tool-result text
         self.errors = []                     # list of (tool_call_id, feedback)
         self.calls = []                      # raw completed calls (for messages)
+        self.diagram_fences = []             # rendered ```mermaid fences for SSE
 
     def produced_any(self):
         return bool(
             self.edit_json_strings or self.new_file_json_strings
             or self.edit_plan is not None or self.context_request is not None
-            or self.blocked_reason is not None
+            or self.blocked_reason is not None or self.diagram_fences
         )
 
 
@@ -1111,6 +1119,25 @@ def translate_tool_calls(calls, dlog=None, session_id="", user_id=""):
             _log(dlog, "grok_translate_report_blocked", session_id=session_id,
                  user_id=user_id, tool_call_id=cid,
                  reason_preview=res.blocked_reason[:200])
+
+        elif name == TOOL_SHOW_DIAGRAM:
+            from services.diagram_spec import lint_mermaid, render_fence
+            src = str(args.get("mermaid") or "")
+            title = str(args.get("title") or "Diagram")
+            errs = lint_mermaid(src)
+            _log(dlog, "grok_translate_diagram", session_id=session_id, user_id=user_id,
+                 tool_call_id=cid, ok=not errs, errors=errs[:8], chars=len(src),
+                 rejected=bool(errs))
+            if errs:
+                msg = (
+                    "Diagram could not be shown: " + "; ".join(errs[:6])
+                    + " Fix and call show_diagram again."
+                )
+                res.errors.append((cid, msg))
+                res.results_by_id[cid] = msg
+                continue
+            res.diagram_fences.append(render_fence(title, src))
+            res.results_by_id[cid] = "Diagram shown to the user."
 
         elif name == TOOL_GIT_CLI:
             # Do not run yet. resolve_git_call decides auto-run, refusal, or a card.
@@ -1621,6 +1648,13 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
     if github_enabled or repo_enabled:
         from services.github_natural_tag import LOOKUP_BEFORE_ANSWER
         lines.append(LOOKUP_BEFORE_ANSWER)
+    from services.diagram_spec import DIAGRAM_RULES as _diagram_rules
+    if m == "plan":
+        lines += ["", _diagram_rules,
+                  "Write diagrams as a ```mermaid fence in your reply (Plan has no show_diagram tool)."]
+    elif m == "ask" or (m in _EDIT_MODES and not wants_edit):
+        lines += ["", _diagram_rules,
+                  "To draw one, call show_diagram with valid Mermaid source."]
     suffix = "\n".join(lines)
     _log(dlog, "grok_system_suffix_built", session_id=session_id, user_id=user_id,
          mode=m, length=len(suffix), github_enabled=bool(github_enabled),
