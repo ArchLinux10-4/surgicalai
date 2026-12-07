@@ -185,6 +185,19 @@ async def startup():
     except Exception as _usage_err:
         import logging
         logging.getLogger("main").warning("usage_meter install failed: %s", _usage_err)
+    try:
+        # OpenAI publishes shutdown dates; the app hardcodes some ids (QA, memory, summaries, web
+        # search) and users can pick others. Say so loudly while there is still time to migrate.
+        import logging
+        from database import get_setting as _gs
+        from services.openai_model_caps import lifecycle_warnings
+        _ids = ["gpt-4.1", "gpt-4.1-mini"] + [
+            _gs(k, "") for k in ("architect_model", "surgeon_model", "qa_model", "chat_model")
+        ]
+        for _w in lifecycle_warnings(_ids):
+            logging.getLogger("main").warning("OpenAI model lifecycle: %s", _w)
+    except Exception:
+        pass
     import asyncio as _asyncio
     import time as _time
 

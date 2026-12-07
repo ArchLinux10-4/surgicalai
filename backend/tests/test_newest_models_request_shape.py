@@ -288,3 +288,43 @@ def test_gpt55_without_tools_keeps_reasoning_effort():
     p._chat_create(client, "gpt-5.5", [{"role": "user", "content": "hi"}])
     call = client.chat.completions.calls[0]
     assert call["reasoning_effort"] == "low"
+
+
+# GPT-5.6 family: OpenAI now rejects function tools + reasoning_effort on /v1/chat/completions
+# for these too (400: "Function tools with reasoning_effort are not supported for gpt-5.6-luna ...").
+_GPT56 = ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna")
+
+
+def test_gpt56_is_recognised_as_rejecting_tools_with_effort():
+    p = _pipeline_or_skip()
+    for mid in _GPT56:
+        assert p._chat_rejects_tools_with_effort(mid) is True, mid
+    # neighbours that must not be re-routed
+    for mid in ("gpt-5.7-x", "gpt-6-luna", "gpt-6.1-terra", "gpt-5.2", "gpt-5"):
+        assert p._chat_rejects_tools_with_effort(mid) is False, mid
+
+
+def test_gpt56_non_stream_with_tools_uses_responses_api():
+    p = _pipeline_or_skip()
+    for mid in _GPT56:
+        client = _FakeClient()
+        p._chat_create(client, mid, [{"role": "user", "content": "hi"}], tools=_TOOLS)
+        assert client.responses.calls, f"tools on {mid} must go to /v1/responses"
+        assert not client.chat.completions.calls, mid
+
+
+def test_gpt56_stream_with_tools_never_sends_effort_with_tools():
+    p = _pipeline_or_skip()
+    for mid in _GPT56:
+        client = _FakeClient()
+        p._chat_create(client, mid, [{"role": "user", "content": "hi"}], tools=_TOOLS, stream=True)
+        call = client.chat.completions.calls[0]
+        assert call["reasoning_effort"] == "none", mid
+        assert not client.responses.calls
+
+
+def test_gpt56_without_tools_keeps_reasoning_effort():
+    p = _pipeline_or_skip()
+    client = _FakeClient()
+    p._chat_create(client, "gpt-5.6-luna", [{"role": "user", "content": "hi"}])
+    assert client.chat.completions.calls[0]["reasoning_effort"] == "low"

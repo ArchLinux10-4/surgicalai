@@ -489,7 +489,7 @@ NO_TEMPERATURE_MODELS = {
     "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano",
     "gpt-5.5", "gpt-5.5-pro",
     "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
-    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra",
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra",
     "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
     "o1", "o1-mini", "o1-preview", "o3", "o3-mini", "o4-mini",
 }
@@ -504,7 +504,7 @@ REASONING_EFFORT_MODELS = {
     "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano",
     "gpt-5.5", "gpt-5.5-pro",
     "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
-    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra",
+    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra",
     "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
     "o3", "o3-mini", "o4-mini",
 }
@@ -512,15 +512,16 @@ REASONING_EFFORT_MODELS = {
 # GPT-6.2 Astra/Sol: tool calling requires Responses API; none effort is rejected.
 _GPT62_MODELS = ("gpt-6.2-astra", "gpt-6.2-sol")
 
-_GPT_TOOLS_EFFORT_REJECTED_RE = re.compile(r"^gpt-5\.[45](?:$|[-:])")
+_GPT_TOOLS_EFFORT_REJECTED_RE = re.compile(r"^gpt-5\.[456](?:$|[-:])")
 
 
 def _chat_rejects_tools_with_effort(model: str) -> bool:
     """True for models whose /v1/chat/completions rejects function tools when
-    reasoning_effort is set to anything but "none" (gpt-5.4 and gpt-5.5
-    families, including dated snapshots and -mini/-nano/-pro). OpenAI's 400:
-    "Function tools with reasoning_effort are not supported for gpt-5.5 in
-    /v1/chat/completions. To use function tools, use /v1/responses"."""
+    reasoning_effort is set to anything but "none" (gpt-5.4, gpt-5.5 and
+    gpt-5.6 families, including dated snapshots and -mini/-nano/-pro/-sol/
+    -terra/-luna). OpenAI's 400: "Function tools with reasoning_effort are not
+    supported for gpt-5.6-luna in /v1/chat/completions. To use function tools,
+    use /v1/responses"."""
     return bool(_GPT_TOOLS_EFFORT_REJECTED_RE.match((model or "").split(":")[0].lower()))
 
 # GPT-6 Sol/Luna: Chat Completions function calling only works with
@@ -2290,7 +2291,13 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
     Also injects max_completion_tokens for reasoning models that require it.
     Retries automatically on transient API errors (429, 500, 503, overloaded)."""
     from services.api_retry import api_call_with_retry as _base_api_call_with_retry
-    base_model = model.split(":")[0].lower()
+    # normalize_model: lowercases/strips ":suffix" like before, and also maps the `gpt-5.6` alias to
+    # Sol and dated snapshots (gpt-5.5-2026-04-23) to the base id so they get the same request shape.
+    from services.openai_model_caps import (
+        normalize_model as _caps_normalize, clamp_effort as _caps_clamp,
+        chat_supported as _caps_chat_ok, responses_only_for_tools as _caps_resp_only_tools,
+    )
+    base_model = _caps_normalize(model)
     for _ck, _cv in openai_prompt_cache_kwargs(model, session_id).items():
         kwargs.setdefault(_ck, _cv)
     # Gap D: _chat_create is the single shared choke point (~24 call sites:
@@ -2376,6 +2383,19 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
         if base_model in _GPT62_MODELS and kwargs.get("reasoning_effort") == "none":
             kwargs["reasoning_effort"] = "low"
             _dlog("gpt62_none_effort_rewritten", model=model, effort="low")
+        # Every model accepts a different set of effort values (docs, per model page): e.g. `max` is
+        # a 400 on gpt-5.5, `none` is a 400 on gpt-6-astra/6.1-sol/6.2, `low` is a 400 on the -pro
+        # models. The global `reasoning_effort` setting and call-site values are therefore snapped to
+        # the nearest supported level here, the one place every OpenAI request passes through.
+        if kwargs.get("reasoning_effort"):
+            _clamped = _caps_clamp(base_model, kwargs["reasoning_effort"])
+            if _clamped != kwargs["reasoning_effort"]:
+                _dlog("reasoning_effort_clamped", model=model, requested=kwargs["reasoning_effort"],
+                      sent=_clamped)
+                if _clamped is None:
+                    kwargs.pop("reasoning_effort", None)
+                else:
+                    kwargs["reasoning_effort"] = _clamped
         _dlog("chat_create_reasoning_model",
               model=model, base_model=base_model,
               reasoning_effort=kwargs.get("reasoning_effort", "<not set>"),
@@ -2384,12 +2404,36 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
               stream=kwargs.get("stream", False),
               gpt_hardened=_gpt_hardened)
         _is_stream = bool(kwargs.get("stream", False))
+        # Models whose Chat Completions has no function calling at all (GPT-6 Astra, 6.1 Sol/Terra,
+        # 6.2 Astra/Sol) and models that are Responses-only (the -pro ids): always the Responses API.
         _must_responses_for_tools = (
             not _is_stream
-            and base_model in _GPT62_MODELS
+            and (base_model in _GPT62_MODELS or _caps_resp_only_tools(base_model))
             and kwargs.get("tools")
             and _gh_responses_create is not None
         )
+        if not _is_stream and not _caps_chat_ok(base_model) and not kwargs.get("tools") \
+                and _gh_responses_create is not None:
+            _shim = _gh_responses_create(client, model, messages, kwargs,
+                                         api_call_with_retry, _dlog)
+            if _shim is None:
+                raise RuntimeError(
+                    f"{base_model} is Responses-API-only; request mapping failed — "
+                    "check logs for gpt_responses_*."
+                )
+            return _shim
+        if _is_stream and kwargs.get("tools") and _caps_resp_only_tools(base_model):
+            # Chat Completions has no function calling for this model and the Responses shim is
+            # non-stream only. Fail with a message the user can act on instead of an opaque 400.
+            raise ValueError(
+                f"{base_model} supports tool calling only through the Responses API, which this "
+                "streaming call path does not use. Pick another model in Settings."
+            )
+        if _is_stream and not _caps_chat_ok(base_model):
+            raise ValueError(
+                f"{base_model} is available only through the Responses API and cannot be streamed "
+                "through Chat Completions. Pick another model in Settings."
+            )
         if _must_responses_for_tools:
             _shim = _gh_responses_create(client, model, messages, kwargs,
                                          api_call_with_retry, _dlog)
