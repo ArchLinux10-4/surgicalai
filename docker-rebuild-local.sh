@@ -77,8 +77,9 @@ fi
 
 docker image inspect surgicalai:latest >/dev/null 2>&1 && docker tag surgicalai:latest surgicalai:previous || true
 if [ -f backend/scripts/check_model_prices.py ]; then
+  # Absolute path: the check runs after `cd backend`.
   _PY=python3
-  if [ -x backend/.venv/bin/python ]; then _PY=backend/.venv/bin/python; fi
+  if [ -x "$PWD/backend/.venv/bin/python" ]; then _PY="$PWD/backend/.venv/bin/python"; fi
   (cd backend && PYTHONPATH=. "$_PY" scripts/check_model_prices.py) || \
     echo "WARNING: model price coverage check failed — see backend/data/PRICING.md"
 fi
