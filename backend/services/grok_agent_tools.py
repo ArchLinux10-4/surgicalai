@@ -1160,6 +1160,18 @@ def translate_tool_calls(calls, dlog=None, session_id="", user_id=""):
                  command=_aws_cmd[:180], intent=_aws_intent)
 
         elif name in CONTEXT_TOOLS:
+            if name == TOOL_REQUEST_GITHUB:
+                from services.github_tool_spec import normalize_native_github_call
+                call, err, fixups = normalize_native_github_call(args)
+                _log(dlog, "grok_translate_github_call", session_id=session_id, user_id=user_id,
+                     tool_call_id=cid, arg_keys=sorted(args)[:12],
+                     args_preview=_json.dumps(args, default=str)[:200], fixups=fixups,
+                     rejected=bool(err))
+                if err:
+                    res.errors.append((cid, err))
+                    res.results_by_id[cid] = err
+                    continue
+                args = call
             # Same tool again: fold files or search terms into the request
             # already kept, up to the cap. A different tool still waits.
             if res.context_request is not None and name == res.kept_context_tool:
@@ -1272,7 +1284,14 @@ def _context_body(name, args):
         payload = {"terms": args.get("terms", []), "reason": args.get("reason", "")}
         return "search", _json.dumps(payload)
     if name == TOOL_REQUEST_GITHUB:
-        payload = {"tool": args.get("tool", ""), "args": args.get("args", {}) or {}}
+        from services.github_tool_spec import normalize_native_github_call
+        call, err, _fixups = normalize_native_github_call(
+            args if isinstance(args, dict) else {},
+        )
+        if call is not None:
+            payload = call
+        else:
+            payload = {"tool": args.get("tool", ""), "args": args.get("args", {}) or {}}
         return "github", _json.dumps(payload)
     if name == TOOL_REQUEST_HISTORY:
         payload = {"filename": args.get("filename", "")}
