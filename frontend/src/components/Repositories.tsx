@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Close, FolderOpen, GitHub, Refresh } from '@mui/icons-material'
 import { api } from '../api/client'
 import { isLocalInstall, openFolderChat } from '../lib/openFolder'
@@ -135,8 +136,12 @@ export function OpenFolderModal() {
 
   if (!open || !localInstall) return null
 
-  return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4" onClick={() => setOpen(false)}>
+  // Rendered in a portal on document.body. The sidebar <aside> sits in a
+  // stacking context (z-20) with a width transition, and Safari can clip or
+  // hide a position:fixed child there while Chrome draws it. The delete
+  // dialogs in Sidebar.tsx portal for the same reason.
+  return createPortal(
+    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/50 p-4" onClick={() => setOpen(false)}>
       <div
         ref={dialogRef}
         role="dialog"
@@ -270,7 +275,8 @@ export function OpenFolderModal() {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
