@@ -2,44 +2,68 @@ import { useState } from 'react'
 import { api } from '../api/client'
 import { toast } from './toast'
 import { handleBuildEvent } from './planBuildAttach'
+import { canStartBuild } from './planBuildGate'
 import { useAppStore } from '../stores/appStore'
 
-let buildInFlight = false
-let buildController: AbortController | null = null
+const buildControllers = new Map<string, AbortController>()
+
+export function buildInFlightSessions(): ReadonlySet<string> {
+  return new Set(buildControllers.keys())
+}
 
 export function usePlanBuild() {
   const planRunId = useAppStore((s) => s.planRunId)
+  const planTasks = useAppStore((s) => s.planTasks)
+  const planPhase = useAppStore((s) => s.planPhase)
   const planTitle = useAppStore((s) => s.planTitle)
   const activeSessions = useAppStore((s) => s.activeSessions)
   const applyPlanEvent = useAppStore((s) => s.applyPlanEvent)
   const addMessage = useAppStore((s) => s.addMessage)
-  const [busy, setBusy] = useState(false)
+  const setPlanBuildError = useAppStore((s) => s.setPlanBuildError)
+  const clearPlanBuildError = useAppStore((s) => s.clearPlanBuildError)
   const [downloading, setDownloading] = useState(false)
 
+  const sid = activeSessions || ''
+  const busy = !!sid && (buildControllers.has(sid) || planPhase === 'implementing')
+  const planBuildError = sid ? (useAppStore.getState().planBuildErrorBySession[sid] || '') : ''
+
   const stop = async () => {
-    if (!planRunId) return
+    if (!planRunId || !sid) return
     try {
       await api.stream.stopBuild(planRunId)
     } catch { /* still abort local stream */ }
-    buildController?.abort()
-    buildController = null
-    buildInFlight = false
-    setBusy(false)
+    buildControllers.get(sid)?.abort()
+    buildControllers.delete(sid)
   }
 
   const build = () => {
-    if (!activeSessions || !planRunId || busy || buildInFlight) return
-    buildInFlight = true
-    setBusy(true)
+    const gate = canStartBuild({
+      sessionId: sid || null,
+      runId: planRunId,
+      tasks: planTasks,
+      phase: planPhase,
+      inFlightSessions: buildInFlightSessions(),
+    })
+    if (!gate.ok) {
+      toast.info(gate.reason)
+      if (sid) setPlanBuildError(sid, gate.reason)
+      return
+    }
+    if (!sid) return
+    clearPlanBuildError(sid)
+    const runId = gate.runId
     const turnStarted = Date.now()
-    const sid = activeSessions
     const onPlan = (event: any) => {
       applyPlanEvent(event)
       handleBuildEvent(sid, event)
+      if (event?.type === 'plan_coverage') {
+        toast.success('Build complete', 'Review your changes in chat')
+        useAppStore.getState().setPlanTabOpen(false)
+      }
     }
-    buildController = api.stream.implementPlan(
+    const controller = api.stream.implementPlan(
       sid,
-      planRunId,
+      runId,
       () => {},
       (result) => {
         addMessage({
@@ -54,20 +78,19 @@ export function usePlanBuild() {
         } as any)
       },
       () => {
-        buildInFlight = false
-        buildController = null
-        setBusy(false)
+        buildControllers.delete(sid)
         handleBuildEvent(sid, { type: 'build_message' })
       },
       (err) => {
-        buildInFlight = false
-        buildController = null
-        setBusy(false)
-        toast.error('Implement failed', err)
+        buildControllers.delete(sid)
+        const msg = typeof err === 'string' ? err : String(err)
+        setPlanBuildError(sid, msg)
+        toast.error('Implement failed', msg)
       },
       onPlan,
       () => handleBuildEvent(sid, { type: 'build_message' }),
     )
+    buildControllers.set(sid, controller)
   }
 
   const download = async () => {
@@ -83,5 +106,5 @@ export function usePlanBuild() {
     }
   }
 
-  return { busy, downloading, build, stop, download }
+  return { busy, downloading, build, stop, download, planBuildError }
 }

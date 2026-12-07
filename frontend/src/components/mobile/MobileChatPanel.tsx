@@ -3,7 +3,7 @@
  * Mirrors ChatPanel.tsx logic exactly — same API calls, same store, same streaming.
  * Render layer is completely separate: no shared JSX with desktop ChatPanel.
  */
-import React, { useState, useRef, useEffect, useCallback, memo } from 'react'
+import React, { useState, useRef, useEffect, useCallback, useMemo, memo } from 'react'
 import { useAppStore, type LiveEditCardState } from '../../stores/appStore'
 import { api, type SteerStream } from '../../api/client'
 import { toast } from '../../lib/toast'
@@ -38,7 +38,7 @@ import { SessionFilesTray } from '../SessionFilesTray'
 import { GitHubBranchChip } from '../GitHubBranchChip'
 import { RepoChip } from '../Repositories'
 import { AgentMissionControl } from '../AgentMissionControl'
-import { PlanCard } from '../plan/PlanCard'
+import { PlanTab } from '../plan/PlanTab'
 import { isPlanReply } from '../../lib/planCardModel'
 import { AwsTerminalDock } from '../AwsTerminalDock'
 import { LocalTerminalDock } from '../LocalTerminalDock'
@@ -57,6 +57,9 @@ import { ToolActivityFeed } from '../ToolActivityFeed'
 import { phaseLabel, phaseRank } from '../../api/streamEvents'
 import { finalizeTrail, modelFamily } from '../../lib/toolActivity'
 import type { ToolRow } from '../../types'
+import { thinkingPreview } from '../../lib/thinkingPreview'
+import { useStickToBottom } from '../../lib/useStickToBottom'
+import { ScrollToLatestButton } from '../ScrollToLatestButton'
 
 function snapshotTools(sessionId: string): ToolRow[] | undefined {
   const rows = finalizeTrail(useAppStore.getState().toolActivity[sessionId]?.rows ?? [])
@@ -95,14 +98,14 @@ function ProgressSteps({ steps }: { steps: string[] }) {
 
 /** Lightweight thinking toggle — plain text (no Prism) to preserve lag wins. */
 function MobileThinkingBlock({ text, isStreaming, label }: { text: string; isStreaming: boolean; label?: string }) {
-  const [expanded, setExpanded] = useState(isStreaming)
-  const userToggledRef = useRef(false)
+  const [expanded, setExpanded] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
   const followRef = useRef(true)
   const adjustingRef = useRef(false)
-  useEffect(() => {
-    if (isStreaming && !userToggledRef.current) setExpanded(true)
-  }, [isStreaming])
+  const preview = useMemo(
+    () => (isStreaming && !expanded ? thinkingPreview(text) : ''),
+    [text, isStreaming, expanded],
+  )
   useEffect(() => {
     if (!isStreaming || !expanded) return
     const box = boxRef.current
@@ -124,12 +127,26 @@ function MobileThinkingBlock({ text, isStreaming, label }: { text: string; isStr
     <div className="mb-2">
       <button
         type="button"
-        onClick={() => { userToggledRef.current = true; setExpanded(e => !e) }}
+        onClick={() => setExpanded(e => !e)}
+        aria-expanded={expanded}
         className="flex items-center gap-1.5 text-[11px] text-purple"
       >
         <span className={`transform transition-transform ${expanded ? 'rotate-90' : ''}`}>▶</span>
         {isStreaming ? <span>Thinking<span className="animate-pulse">…</span></span> : <span>{label || 'Reasoning'}</span>}
       </button>
+      {isStreaming && !expanded && preview && (
+        <button
+          type="button"
+          onClick={() => setExpanded(e => !e)}
+          tabIndex={-1}
+          aria-hidden
+          className="mt-1 ml-3 block w-[calc(100%-0.75rem)] cursor-pointer text-left"
+        >
+          <span className="thinking-fade flex h-[2.9em] flex-col justify-end overflow-hidden whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.45] text-muted/80">
+            <span className="block">{preview}</span>
+          </span>
+        </button>
+      )}
       {expanded && text && (
         <div ref={boxRef} className="mt-1.5 ml-3 pl-2 border-l-2 border-purple/30 text-[11px] text-muted/90 whitespace-pre-wrap max-h-48 overflow-y-auto overscroll-contain font-mono leading-relaxed">
           {text}
@@ -609,6 +626,10 @@ export function MobileChatPanel() {
   const setPlanTasks = useAppStore(s => s.setPlanTasks)
   const setPlanRunId = useAppStore(s => s.setPlanRunId)
   const setPlanPhase = useAppStore(s => s.setPlanPhase)
+  const planPhase = useAppStore(s => s.planPhase)
+  const planMarkdown = useAppStore(s => s.planMarkdown)
+  const planTabOpen = useAppStore(s => s.planTabOpen)
+  const setPlanTabOpen = useAppStore(s => s.setPlanTabOpen)
   const planRun = useBuildRun(activeSessions)
   const isPlanRun = planRun?.kind === 'plan'
 
@@ -681,17 +702,7 @@ export function MobileChatPanel() {
   // per-task execution queue can start once /smart-stream returns.
   const pendingRunRef      = useRef<{ runId: string; tasks: any[] } | null>(null)
   const bottomRef          = useRef<HTMLDivElement>(null)
-  const scrollContainerRef = useRef<HTMLDivElement>(null)
-  const contentRef = useRef<HTMLDivElement>(null)
-  const stickToBottomRef = useRef(true)
-  const adjustingScrollRef = useRef(false)
-  const jumpToBottom = useCallback((el: HTMLElement | null) => {
-    if (!el) return
-    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) return
-    adjustingScrollRef.current = true
-    el.scrollTop = el.scrollHeight
-    adjustingScrollRef.current = false
-  }, [])
+  const { scrollRef, contentRef, showJump, repin } = useStickToBottom()
   const tokenRafRef        = useRef(0)
   const textareaRef        = useRef<HTMLTextAreaElement>(null)
   const thinkingTextRef    = useRef('')
@@ -756,31 +767,9 @@ export function MobileChatPanel() {
   }
   const fileInputRef       = useRef<HTMLInputElement>(null)
 
-  const showTranscript = messages.length > 0 || isStreaming
-  useEffect(() => {
-    const el = scrollContainerRef.current
-    const column = contentRef.current
-    if (!el || !column) return
-    const onScroll = () => {
-      if (adjustingScrollRef.current) return
-      stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
-    }
-    el.addEventListener('scroll', onScroll, { passive: true })
-    const observer = new ResizeObserver(() => {
-      if (stickToBottomRef.current) jumpToBottom(el)
-    })
-    observer.observe(column)
-    if (stickToBottomRef.current) jumpToBottom(el)
-    return () => {
-      el.removeEventListener('scroll', onScroll)
-      observer.disconnect()
-    }
-  }, [showTranscript, jumpToBottom])
-
   // Load session files when active session changes
   useEffect(() => {
-    stickToBottomRef.current = true
-    jumpToBottom(scrollContainerRef.current)
+    repin()
     setResumableRun(null)
     setCreditPause(null)
     setFileRequest(null)
@@ -846,7 +835,7 @@ export function MobileChatPanel() {
       setSessionFiles([])
       clearAgentTasks()
     }
-  }, [activeSessions, jumpToBottom])
+  }, [activeSessions, repin])
 
   // Poll Anthropic until credits restore (same 15s cadence as desktop).
   useEffect(() => {
@@ -938,8 +927,7 @@ export function MobileChatPanel() {
   }, [activeSessions, setSessions, setActiveSession])
 
   const handleSend = useCallback(async (override?: unknown, mode: 'auto' | 'queue' | 'now' = 'auto') => {
-    stickToBottomRef.current = true
-    jumpToBottom(scrollContainerRef.current)
+    repin()
     // onClick handlers pass the click event; only a string is answer text.
     const overrideText = typeof override === 'string' ? override : undefined
     const typed = (overrideText ?? input).trim()
@@ -1614,7 +1602,7 @@ export function MobileChatPanel() {
     ctrlRef.current = ctrl
   }, [input, pastedBlocks, draftKey, isStreaming, settings, ensureSession, messages.length, sessionFiles,
       addMessage, setSessions, stopStream, updateAgentTask, setAgentPhase, setTaskRunId,
-      setTaskPreamble, setAgentTasks, setSessionFiles, activeSessions, handleStopClick, jumpToBottom])
+      setTaskPreamble, setAgentTasks, setSessionFiles, activeSessions, handleStopClick, repin])
 
   const gitFollowup = useAppStore(s => s.gitFollowup)
   useEffect(() => {
@@ -1942,7 +1930,8 @@ export function MobileChatPanel() {
 
   return (
     <div className="flex flex-col h-full bg-base">
-      <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto">
+      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto">
         {!isPlanRun ? <BuildRunHeader sessionId={activeSessions} /> : null}
         {messages.length === 0 && !isStreaming ? (
           <EmptyHomeScreen />
@@ -1969,7 +1958,15 @@ export function MobileChatPanel() {
                 }}
               />
             )}
-            <PlanCard />
+            {(planPhase !== 'idle' || (planMarkdown || '').trim()) && (
+              <button
+                type="button"
+                className="mx-3 mb-2 w-[calc(100%-1.5rem)] rounded-xl border border-border bg-surface px-3 py-2.5 text-left text-[13px] font-semibold text-accent"
+                onClick={() => setPlanTabOpen(true)}
+              >
+                Open plan
+              </button>
+            )}
             {resumableRun && resumableRun.sid === activeSessions && !isStreaming && (
               <div className="mx-3 mb-2 flex items-center justify-between gap-3 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5">
                 <span className="text-[12px] text-ink leading-snug">
@@ -2084,6 +2081,8 @@ export function MobileChatPanel() {
           </div>
         )}
         <div ref={bottomRef} />
+      </div>
+      <ScrollToLatestButton visible={showJump} streaming={isStreaming} onClick={repin} />
       </div>
 
       {/* Session file drawer — single docked source of truth atop the composer */}
@@ -2359,6 +2358,19 @@ export function MobileChatPanel() {
       <GitTerminalDock compact />
       <LocalTerminalDock compact />
       <AwsTerminalDock compact />
+      {planTabOpen && (
+        <div className="fixed inset-0 z-[70] flex flex-col bg-base">
+          <div className="flex items-center justify-between border-b border-border px-3 py-2">
+            <span className="text-sm font-semibold text-ink">Plan</span>
+            <button type="button" className="text-[12px] text-accent font-semibold" onClick={() => setPlanTabOpen(false)}>
+              Close
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <PlanTab sessionId={activeSessions} />
+          </div>
+        </div>
+      )}
     </div>
   )
 }

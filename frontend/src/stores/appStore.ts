@@ -330,6 +330,11 @@ interface AppState {
   setPlanDocument: (doc: { markdown?: string; title?: string; version?: number | null }) => void
   applyPlanEvent: (event: any) => void
   clearPlanTracker: () => void
+  planBuildErrorBySession: Record<string, string>
+  setPlanBuildError: (sessionId: string, message: string) => void
+  clearPlanBuildError: (sessionId: string) => void
+  planTabOpen: boolean
+  setPlanTabOpen: (open: boolean) => void
 
   // Pending chat input — set from sidebar components (e.g. deploy watcher)
   pendingChatInput: string | null
@@ -743,6 +748,19 @@ export const useAppStore = create<AppState>((set) => ({
     planTitle: 'Plan',
     planVersion: null,
   }),
+  planBuildErrorBySession: {},
+  setPlanBuildError: (sessionId, message) => set((s) => ({
+    planBuildErrorBySession: { ...s.planBuildErrorBySession, [sessionId]: message },
+  })),
+  clearPlanBuildError: (sessionId) => set((s) => {
+    const next = { ...s.planBuildErrorBySession }
+    delete next[sessionId]
+    return { planBuildErrorBySession: next }
+  }),
+  planTabOpen: false,
+  setPlanTabOpen: (planTabOpen) => set(
+    planTabOpen ? { planTabOpen: true, browserOpen: false } : { planTabOpen: false },
+  ),
   applyPlanEvent: (event) => {
     if (!event || typeof event !== 'object') return
     const t = event.type
@@ -834,7 +852,9 @@ export const useAppStore = create<AppState>((set) => ({
   appendToComposer: (text) => set({ composerAppend: { id: `${Date.now()}-${Math.random()}`, text } }),
 
   browserOpen: false,
-  setBrowserOpen: (browserOpen) => set({ browserOpen }),
+  setBrowserOpen: (browserOpen) => set(
+    browserOpen ? { browserOpen: true, planTabOpen: false } : { browserOpen: false },
+  ),
 
   pickedElements: [],
   addPickedElement: (el) => set((s) => (

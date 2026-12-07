@@ -710,6 +710,48 @@ def test_omitted_fence_retry_empty_emits_plan_missing(stream_env, monkeypatch):
     assert latest_plan_run(stream_env["sid"]) is None
 
 
+def test_implement_rejects_no_session_files_without_folder(stream_env):
+    import asyncio
+    from fastapi import HTTPException
+
+    sid = stream_env["sid"]
+    ev = persist_plan_from_assistant_text(sid, CLAUDE_STYLE)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(stream_env["chat"].implement_plan(
+            {"session_id": sid, "run_id": ev["run_id"]},
+            stream_env["req"],
+        ))
+    assert exc.value.status_code == 400
+    assert exc.value.detail["code"] == "no_session_files"
+
+
+def test_implement_allows_open_folder_without_session_files(stream_env, tmp_path):
+    import asyncio
+    from starlette.responses import StreamingResponse
+
+    sid = stream_env["sid"]
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    (folder / "app.py").write_text("def main():\n    pass\n", encoding="utf-8")
+    repo_id = str(uuid.uuid4())
+    with stream_env["db"].get_db_ctx() as conn:
+        conn.execute(
+            "INSERT INTO repositories (id, user_id, name, root_path) VALUES (?, ?, ?, ?)",
+            (repo_id, "user-a", "proj", str(folder)),
+        )
+        conn.execute(
+            "UPDATE chat_sessions SET repository_id = ? WHERE id = ?",
+            (repo_id, sid),
+        )
+        conn.commit()
+    ev = persist_plan_from_assistant_text(sid, CLAUDE_STYLE)
+    resp = asyncio.run(stream_env["chat"].implement_plan(
+        {"session_id": sid, "run_id": ev["run_id"]},
+        stream_env["req"],
+    ))
+    assert isinstance(resp, StreamingResponse)
+
+
 def test_implement_exception_emits_plan_failed_not_coverage(stream_env, monkeypatch):
     import asyncio
     sid = stream_env["sid"]

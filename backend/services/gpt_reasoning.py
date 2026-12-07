@@ -170,10 +170,16 @@ class _ShimToolCall:
 
 
 class _ShimMessage:
-    def __init__(self, content, tool_calls):
+    def __init__(self, content, tool_calls, reasoning_items=None):
         self.role = "assistant"
         self.content = content
         self.tool_calls = tool_calls or None
+        # Reasoning items emitted alongside function calls. Per OpenAI docs,
+        # these must be replayed verbatim ahead of the matching function_call
+        # items on the NEXT turn (otherwise the tool-call turn is rejected /
+        # the model loses its chain of thought). Captured here so callers
+        # that round-trip this shim back into `messages` can preserve them.
+        self.reasoning_items = reasoning_items or None
 
 
 class _ShimChoice:
@@ -214,10 +220,74 @@ def _convert_tools_to_responses(tools, dlog):
     return converted
 
 
+def _convert_messages_to_responses_input(messages, dlog):
+    """Flatten chat-completions-shaped history into Responses API input
+    items. Handles the two shapes Chat Completions uses for tool turns that
+    Responses does NOT accept verbatim:
+      - role="tool" messages (tool results) → {"type":"function_call_output"}
+      - assistant messages with tool_calls → {"type":"function_call"} items,
+        with any reasoning items captured by _adapt_response replayed first
+        (docs: reasoning items must be passed back alongside the matching
+        tool call/output on the next turn).
+    Returns None if a message shape can't be mapped safely (caller falls back
+    to Chat Completions rather than guessing)."""
+    input_items = []
+    for msg in messages or []:
+        is_dict = isinstance(msg, dict)
+        role = msg.get("role") if is_dict else getattr(msg, "role", None)
+
+        if role == "tool":
+            call_id = msg.get("tool_call_id") if is_dict else getattr(msg, "tool_call_id", None)
+            content = msg.get("content") if is_dict else getattr(msg, "content", None)
+            if not call_id:
+                dlog("gpt_responses_unmapped_tool_message", message=str(msg)[:200])
+                return None
+            input_items.append({
+                "type": "function_call_output",
+                "call_id": call_id,
+                "output": content if isinstance(content, str) else str(content),
+            })
+            continue
+
+        tool_calls = msg.get("tool_calls") if is_dict else getattr(msg, "tool_calls", None)
+        if role == "assistant" and tool_calls:
+            reasoning_items = msg.get("reasoning_items") if is_dict else getattr(msg, "reasoning_items", None)
+            for r_item in reasoning_items or []:
+                input_items.append(r_item)
+
+            content = msg.get("content") if is_dict else getattr(msg, "content", None)
+            if content:
+                input_items.append({"role": "assistant", "content": content})
+
+            for tc in tool_calls:
+                tc_is_dict = isinstance(tc, dict)
+                tc_id = tc.get("id") if tc_is_dict else getattr(tc, "id", None)
+                fn = tc.get("function") if tc_is_dict else getattr(tc, "function", None)
+                fn_is_dict = isinstance(fn, dict)
+                fn_name = fn.get("name") if fn_is_dict else getattr(fn, "name", None)
+                fn_args = fn.get("arguments") if fn_is_dict else getattr(fn, "arguments", None)
+                if not tc_id or not fn_name:
+                    dlog("gpt_responses_unmapped_tool_call", tool_call=str(tc)[:200])
+                    return None
+                input_items.append({
+                    "type": "function_call",
+                    "call_id": tc_id,
+                    "name": fn_name,
+                    "arguments": fn_args or "{}",
+                })
+            continue
+
+        input_items.append(msg)
+    return input_items
+
+
 def _build_responses_kwargs(model: str, messages: list, kwargs: dict, dlog):
     """Translate chat-completions kwargs → responses kwargs (per migration guide).
     Returns None if any argument cannot be mapped safely (caller falls back)."""
-    rk = {"model": model, "input": messages, "store": False}
+    converted_input = _convert_messages_to_responses_input(messages, dlog)
+    if converted_input is None:
+        return None
+    rk = {"model": model, "input": converted_input, "store": False}
 
     if "max_completion_tokens" in kwargs:
         rk["max_output_tokens"] = kwargs["max_completion_tokens"]
@@ -264,6 +334,7 @@ def _adapt_response(resp, dlog, model: str = ""):
     """Convert a Responses API result into a chat-completions-shaped shim."""
     text_parts = []
     tool_calls = []
+    reasoning_items = []
     for item in getattr(resp, "output", None) or []:
         itype = getattr(item, "type", "")
         if itype == "message":
@@ -276,7 +347,18 @@ def _adapt_response(resp, dlog, model: str = ""):
                 getattr(item, "name", ""),
                 getattr(item, "arguments", "") or "{}",
             ))
-        # "reasoning" and other item types are intentionally ignored.
+        elif itype == "reasoning":
+            # Captured (not discarded) so it can be replayed ahead of the
+            # matching function_call item(s) on the next turn, as required
+            # by OpenAI's reasoning-items guidance for tool-calling turns.
+            try:
+                reasoning_items.append(item.model_dump())
+            except Exception:
+                reasoning_items.append({
+                    "type": "reasoning",
+                    "id": getattr(item, "id", ""),
+                    "summary": getattr(item, "summary", []),
+                })
 
     status = getattr(resp, "status", "") or ""
     incomplete_reason = ""
@@ -293,12 +375,13 @@ def _adapt_response(resp, dlog, model: str = ""):
 
     content = "".join(text_parts)
     shim = _ShimResponse(
-        _ShimChoice(_ShimMessage(content, tool_calls), finish_reason),
+        _ShimChoice(_ShimMessage(content, tool_calls, reasoning_items), finish_reason),
         getattr(resp, "id", ""),
     )
     dlog("gpt_responses_adapted", model=model, status=status,
          incomplete_reason=incomplete_reason, finish_reason=finish_reason,
-         content_len=len(content), tool_call_count=len(tool_calls))
+         content_len=len(content), tool_call_count=len(tool_calls),
+         reasoning_item_count=len(reasoning_items))
     return shim
 
 

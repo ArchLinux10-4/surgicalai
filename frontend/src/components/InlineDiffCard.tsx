@@ -666,6 +666,18 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
     fileData.file_id ||
     sessionFilesForId.find(f => f.filename === (fileData.filename || filename))?.id ||
     ''
+  useEffect(() => {
+    if (!effectiveFileId) return
+    const onFocus = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail
+      if (detail?.fileId !== effectiveFileId) return
+      setFileExpanded(true)
+      const el = document.getElementById(`diff-${effectiveFileId}`)
+      el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+    window.addEventListener('sai-focus-file', onFocus)
+    return () => window.removeEventListener('sai-focus-file', onFocus)
+  }, [effectiveFileId])
   const [applying, setApplying] = useState(false)
   // "Save to folder": Apply updates the chat copy. In a folder chat the file
   // only reaches disk when auto-apply is on, so the card offers the write too.
@@ -1253,7 +1265,9 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   }
 
   return (
-    <div className={`border rounded-xl mb-2 overflow-hidden ${
+    <div
+      id={effectiveFileId ? `diff-${effectiveFileId}` : undefined}
+      className={`border rounded-xl mb-2 overflow-hidden ${
       allApplied ? 'border-success/30 bg-success/5' : 'border-border'
     }`}>
       {/* ── Collapsed-by-default file row (Cursor-like) ─────────────────── */}
