@@ -40,6 +40,14 @@ def _launch_dsf() -> float:
     return max(1.0, min(2.0, scale))
 
 
+def _screencast_quality() -> int:
+    try:
+        q = int(float(os.environ.get("SURGICALAI_BROWSER_SCREENCAST_QUALITY", "70")))
+    except (TypeError, ValueError):
+        q = 70
+    return max(40, min(100, q))
+
+
 @dataclass
 class _Tab:
     page: object
@@ -1094,7 +1102,7 @@ class BrowserSession:
         max_w, max_h = self._screencast_dims()
         await self._cdp.send("Page.startScreencast", {
             "format": "jpeg",
-            "quality": 70,
+            "quality": _screencast_quality(),
             "maxWidth": max_w,
             "maxHeight": max_h,
             "everyNthFrame": 1,

@@ -19,6 +19,8 @@ services:
     environment:
       SURGICALAI_BROWSE_ROOT: /Users/pm
       SURGICALAI_PICKER_URL: http://host.docker.internal:18765
+      SURGICALAI_BROWSER_SCREENCAST_QUALITY: "90"
+      # SURGICALAI_BROWSER_DSF: "2"
       # Do not set DATABASE_URL. That switches the app to hosted mode and turns Open Folder off.
       # Do not set JWT_SECRET. Saved API keys and AWS credentials decrypt with the secret stored in the database.
     volumes:

@@ -88,6 +88,8 @@ The shell loads `http://127.0.0.1:8000` by default. Override with `SURGICALAI_UR
 
 Without the desktop app, the Browser tab still works in your normal browser using **Stream** mode (headless Chromium in Docker) or **Preview** for localhost (iframe).
 
+**Stream image quality** (the canvas JPEG): defaults to quality 70. In `docker-compose.yml` (or `.env.local` loaded by compose), set `SURGICALAI_BROWSER_SCREENCAST_QUALITY: "90"` (40–100) and rebuild. Optional: `SURGICALAI_BROWSER_DSF: "2"` for a sharper page capture (max 2). After the page is still for ~0.7s, sharpen swaps in a PNG frame unless a text field is focused (caret blink). Best quality: `./desktop.sh` (native view, not a JPEG stream).
+
 ## Run
 
 **Production mode** (uses the built frontend):
