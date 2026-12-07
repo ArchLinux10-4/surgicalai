@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { generateImage, type ImageApplied, type ImageStudioResult } from '../api/client'
+import { generateImage, cancelImage, type ImageApplied, type ImageStudioResult } from '../api/client'
+import { cancelNotice, isAbortError } from '../lib/imageCancel'
 import { ImageOptionsPanel } from './ImageOptionsPanel'
 import {
   DEFAULT_IMAGE_OPTIONS,
@@ -68,6 +69,7 @@ export function ImageStudio() {
   const [error, setError] = useState('')
   const [isRefusal, setIsRefusal] = useState(false) // true => render "no image" warning style
   const [busy, setBusy] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [opts, setOpts] = useState<ImageOptions>(DEFAULT_IMAGE_OPTIONS)
   const onOptsChange = (patch: Partial<ImageOptions>) =>
@@ -79,6 +81,24 @@ export function ImageStudio() {
   const [versionTipDismissed, setVersionTipDismissed] = useState(false) // one-time branching tip
   const fileRef = useRef<HTMLInputElement>(null)
   const threadRef = useRef<HTMLDivElement>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const requestIdRef = useRef<string | null>(null)
+  const runSeq = useRef(0)
+  const busyRef = useRef(false)
+
+  useEffect(() => {
+    busyRef.current = busy
+  }, [busy])
+
+  useEffect(() => {
+    const onPageHide = () => {
+      const id = requestIdRef.current
+      if (!id || !busyRef.current) return
+      void cancelImage(id, { keepalive: true }).catch(() => {})
+    }
+    window.addEventListener('pagehide', onPageHide)
+    return () => window.removeEventListener('pagehide', onPageHide)
+  }, [])
 
   const active: Turn | null = turns[activeIdx] ?? null
   const hasSession = turns.length > 0
@@ -169,6 +189,25 @@ export function ImageStudio() {
     setInputImages(prev => prev.filter((_, i) => i !== idx))
   }
 
+  const cancelGeneration = async () => {
+    const id = requestIdRef.current
+    if (!id || !busy || cancelling) return
+    setCancelling(true)
+    let r = null
+    try {
+      r = await cancelImage(id)
+    } catch {
+      r = null
+    }
+    runSeq.current += 1
+    abortRef.current?.abort()
+    setBusy(false)
+    setCancelling(false)
+    setError('')
+    setIsRefusal(false)
+    setNotice(cancelNotice(r))
+  }
+
   /** Runs one turn: fresh generation when no session, chained edit otherwise. */
   const run = async () => {
     if (!prompt.trim() || busy) return
@@ -180,20 +219,30 @@ export function ImageStudio() {
       setError('This version cannot be edited further — start a new session.')
       return
     }
+    const requestId = crypto.randomUUID()
+    const controller = new AbortController()
+    const token = ++runSeq.current
+    requestIdRef.current = requestId
+    abortRef.current = controller
     setBusy(true)
     setError('')
     setNotice('')
     setIsRefusal(false)
     try {
       const res: ImageStudioResult = await generateImage(
-        buildGenerateBody(opts, {
-          prompt,
-          model,
-          images: inputImages,
-          hasSession,
-          previousResponseId: hasSession ? active!.responseId : undefined,
-        }),
+        {
+          ...buildGenerateBody(opts, {
+            prompt,
+            model,
+            images: inputImages,
+            hasSession,
+            previousResponseId: hasSession ? active!.responseId : undefined,
+          }),
+          request_id: requestId,
+        },
+        controller.signal,
       )
+      if (token !== runSeq.current) return
       if (res.ok && res.image_base64) {
         const turn: Turn = {
           prompt: prompt.trim(),
@@ -203,7 +252,11 @@ export function ImageStudio() {
           responseId: res.response_id || '',
           meta: res.applied,
         }
-        setNotice((res.notes ?? []).join(' '))
+        const noteParts = (res.notes ?? []).filter(Boolean)
+        if (res.cancellable === false) {
+          noteParts.push('This run used non-cancellable mode; cancel may not stop OpenAI billing.')
+        }
+        setNotice(noteParts.join(' '))
         // Branching: editing from an older version discards nothing — the new
         // turn is simply appended and becomes the active version. Both states
         // derive from the same snapshot so they can never disagree ("busy"
@@ -212,6 +265,8 @@ export function ImageStudio() {
         setTurns(next)
         setActiveIdx(next.length - 1)
         setPrompt('')
+      } else if (res.error_code === 'cancelled') {
+        setNotice(cancelNotice({ found: true, confirmed: true, mode: 'background' }))
       } else {
         // tool_choice forces the image tool server-side, so a text-only reply
         // means the model refused (e.g. content policy). Label it clearly —
@@ -219,11 +274,17 @@ export function ImageStudio() {
         setIsRefusal(res.error_code === 'no_image_text_response')
         setError(res.detail || 'Generation failed for an unknown reason.')
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
+      if (token !== runSeq.current) return
+      if (isAbortError(e)) return
       setIsRefusal(false)
-      setError(e?.message || 'Request failed.')
+      setError(e instanceof Error ? e.message : 'Request failed.')
     } finally {
-      setBusy(false)
+      if (token === runSeq.current) {
+        setBusy(false)
+        requestIdRef.current = null
+        abortRef.current = null
+      }
     }
   }
 
@@ -261,6 +322,10 @@ export function ImageStudio() {
       run()
     }
   }
+
+  const noticeBanner = notice && (
+    <p className="text-[11px] text-muted whitespace-pre-wrap break-words">{notice}</p>
+  )
 
   const errorBanner = error && (
     <div
@@ -410,9 +475,20 @@ export function ImageStudio() {
                         : inputImages.length > 0 ? `Edit${inputImages.length > 1 ? ` (${inputImages.length} images)` : ' image'}` : 'Generate image'}
                     </button>
                     {busy && (
+                      <button
+                        type="button"
+                        onClick={cancelGeneration}
+                        disabled={cancelling}
+                        className="w-full px-4 py-2 rounded-lg border border-border text-sm text-muted hover:text-fg hover:border-accent/60 disabled:opacity-50 transition-colors"
+                      >
+                        {cancelling ? 'Cancelling…' : 'Cancel generation'}
+                      </button>
+                    )}
+                    {busy && (
                       <p className="text-[11px] text-muted text-center -mt-2">Image models can take 1–2 minutes</p>
                     )}
 
+                    {noticeBanner}
                     {errorBanner}
                   </div>
                 ) : (
@@ -452,6 +528,7 @@ export function ImageStudio() {
 
                     {/* Composer: next edit, chained from the active version */}
                     <div className="border-t border-border p-4 flex flex-col gap-2 shrink-0">
+                      {noticeBanner}
                       {errorBanner}
                       <p className="text-[11px] text-muted">
                         Editing from <span className="text-fg font-medium">v{activeIdx + 1}</span>
@@ -502,13 +579,25 @@ export function ImageStudio() {
                           </select>
                         ) : null}
                         trailing={(
-                          <button
-                            onClick={run}
-                            disabled={busy || !prompt.trim()}
-                            className="flex-1 px-4 py-2 rounded-lg bg-accent text-white text-sm font-medium disabled:opacity-50 hover:opacity-90 transition-opacity"
-                          >
-                            {busy ? `Applying… ${elapsed}s` : 'Apply edit'}
-                          </button>
+                          <>
+                            {busy && (
+                              <button
+                                type="button"
+                                onClick={cancelGeneration}
+                                disabled={cancelling}
+                                className="px-3 py-2 rounded-lg border border-border text-xs text-muted hover:text-fg disabled:opacity-50"
+                              >
+                                {cancelling ? 'Cancelling…' : 'Cancel'}
+                              </button>
+                            )}
+                            <button
+                              onClick={run}
+                              disabled={busy || !prompt.trim()}
+                              className="flex-1 px-4 py-2 rounded-lg bg-accent text-white text-sm font-medium disabled:opacity-50 hover:opacity-90 transition-opacity"
+                            >
+                              {busy ? `Applying… ${elapsed}s` : 'Apply edit'}
+                            </button>
+                          </>
                         )}
                       />
                       <span className="text-[11px] text-muted">Ctrl+Enter to apply · every edit is kept as a version</span>
@@ -543,9 +632,6 @@ export function ImageStudio() {
                           .filter(Boolean)
                           .join(' · ')}
                       </p>
-                    )}
-                    {notice && (
-                      <p className="text-[11px] text-muted shrink-0">{notice}</p>
                     )}
                     {active.meta?.revised_prompt && (
                       <details className="shrink-0 text-sm">
