@@ -9,9 +9,21 @@ export interface TabInfo {
   active: boolean
 }
 
+export interface SurgicalDesktop {
+  isDesktop: true
+  setBrowserBounds: (rect: { x: number; y: number; width: number; height: number }) => void
+  setBrowserVisible: (on: boolean) => void
+  captureBrowser: () => Promise<string>
+  focusBrowser: () => void
+  onShortcut: (fn: (name: string) => void) => () => void
+}
+
+export const desktop = (globalThis as { surgicalDesktop?: SurgicalDesktop }).surgicalDesktop
+
 export interface BrowserStatus {
   enabled: boolean
   running: boolean
+  mode?: 'native' | 'stream'
   url: string
   display_url: string
   title: string
@@ -84,6 +96,12 @@ export const browserApi = {
   clearStyle: (token: string) => request<{ ok: boolean }>(`/browser/style/${encodeURIComponent(token)}`, { method: 'DELETE' }),
   locate: (sessionId: string, node: PickedNode) =>
     request<{ candidates: SourceHit[] }>('/browser/locate', json({ session_id: sessionId, node })),
+  frameable: (url: string) => request<{ frameable: boolean; reason?: string; url?: string }>('/browser/frameable', json({ url })),
+  previewUrl: (url: string) => request<{ ok: boolean; url: string }>('/browser/preview-url', json({ url })),
+}
+
+export function browserEventsUrl(): string {
+  return wsUrl('/browser/ws')
 }
 
 export function browserSocketUrl(w: number, h: number, dpr: number): string {

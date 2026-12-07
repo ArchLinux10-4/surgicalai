@@ -3,13 +3,21 @@ import { api } from '../api/client'
 import { useAppStore, type PickedElementRef } from '../stores/appStore'
 import {
   browserApi,
+  browserEventsUrl,
   browserSocketUrl,
   type BrowserStatus,
   type PickedNode,
   type SourceHit,
 } from './browserClient'
 import { parseFrame } from './frame'
-import { clearPaintedFrame, createFrameGate, nextBinaryFrame, paintFrame, takeBinaryFrame } from './framePump'
+import {
+  clearPaintedFrame,
+  createFrameGate,
+  nextBinaryFrame,
+  paintFrame,
+  recordDecode,
+  takeBinaryFrame,
+} from './framePump'
 import { pushConsole, useBrowserStore } from './browserStore'
 
 const frameGate = createFrameGate()
@@ -31,11 +39,15 @@ function queueHover(rect: { x: number; y: number; width: number; height: number 
 async function decodeFrame(buf: ArrayBuffer) {
   let current: ArrayBuffer | null = buf
   while (current) {
+    const t0 = performance.now()
     try {
       const parsed = parseFrame(current)
       const bytes = parsed.jpeg
       const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-      const bitmap = await createImageBitmap(new Blob([copy as ArrayBuffer], { type: 'image/jpeg' }))
+      const meta = parsed.metadata as { format?: string; sharp?: boolean; snapshot?: boolean }
+      const mime = meta.format === 'png' ? 'image/png' : 'image/jpeg'
+      const bitmap = await createImageBitmap(new Blob([copy as ArrayBuffer], { type: mime }))
+      recordDecode(copy.byteLength, performance.now() - t0, meta)
       paintFrame(bitmap)
     } catch { /* a bad frame is dropped; the next one paints */ }
     current = nextBinaryFrame(frameGate)
@@ -55,6 +67,7 @@ export function applyStatus(status: BrowserStatus) {
     tabs: status.tabs || [],
     activeTab: status.active_tab ?? 0,
     sessionUsed: status.running || useBrowserStore.getState().sessionUsed,
+    mode: status.mode || useBrowserStore.getState().mode,
   })
   if (status.display_url) {
     useBrowserStore.getState().rememberUrl(useAppStore.getState().activeSessions, status.display_url)
@@ -151,6 +164,19 @@ async function onSocketData(data: string | ArrayBuffer) {
       const next = typeof event.active === 'number' ? event.active : prev
       if (next !== prev) clearPaintedFrame()
       useBrowserStore.setState({ tabs: event.tabs || [], activeTab: next })
+    } else if (event.type === 'clipboard' && typeof event.text === 'string') {
+      void navigator.clipboard.writeText(event.text).catch(() => {})
+    } else if (event.type === 'mode') {
+      useBrowserStore.setState({ mode: event.mode === 'native' ? 'native' : 'stream' })
+    } else if (event.type === 'dialog') {
+      useBrowserStore.setState({
+        activeDialog: {
+          id: event.id,
+          kind: event.kind || 'alert',
+          message: event.message || '',
+          defaultText: event.default || '',
+        },
+      })
     }
     return
   }
@@ -158,11 +184,16 @@ async function onSocketData(data: string | ArrayBuffer) {
   if (start) void decodeFrame(start)
 }
 
-export function useBrowserSocket(open: boolean, box: { w: number; h: number; dpr: number } | null) {
+export function useBrowserSocket(
+  open: boolean,
+  box: { w: number; h: number; dpr: number } | null,
+  eventsOnly = false,
+) {
   const sendRef = useRef<(msg: object) => void>(() => {})
   const boxRef = useRef(box)
   boxRef.current = box
-  const ready = open && !!box
+  const mode = useBrowserStore((s) => s.mode)
+  const ready = eventsOnly ? open : open && !!box
 
   useEffect(() => {
     if (!ready) return
@@ -173,8 +204,10 @@ export function useBrowserSocket(open: boolean, box: { w: number; h: number; dpr
     let pending: object | null = null
     const connect = () => {
       const size = boxRef.current
-      if (!size) return
-      ws = new WebSocket(browserSocketUrl(size.w, size.h, size.dpr))
+      const url = eventsOnly
+        ? browserEventsUrl()
+        : browserSocketUrl(size!.w, size!.h, size!.dpr)
+      ws = new WebSocket(url)
       ws.binaryType = 'arraybuffer'
       ws.onopen = () => {
         delay = 500
@@ -203,10 +236,10 @@ export function useBrowserSocket(open: boolean, box: { w: number; h: number; dpr
       sendRef.current = () => {}
       ws?.close()
     }
-  }, [ready])
+  }, [ready, eventsOnly, mode])
 
   useEffect(() => {
-    if (!ready || !box) return
+    if (!ready || eventsOnly || !box) return
     useBrowserStore.setState({ viewport: { w: box.w, h: box.h } })
     sendRef.current({ t: 'resize', w: box.w, h: box.h, dpr: box.dpr })
   }, [ready, box?.w, box?.h, box?.dpr])

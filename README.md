@@ -76,6 +76,18 @@ Supported platforms: **Debian Linux** and **macOS (Apple Silicon)**.
 
 ---
 
+## Desktop app (native Browser tab)
+
+For a Cursor-like browser (native Chromium view on your GPU instead of a streamed canvas), run SurgicalAI in Docker as usual, then in another terminal:
+
+```bash
+./desktop.sh
+```
+
+The shell loads `http://127.0.0.1:8000` by default. Override with `SURGICALAI_URL` (and `SURGICALAI_BACKEND` if the API is elsewhere). The first run installs Electron under `desktop/`.
+
+Without the desktop app, the Browser tab still works in your normal browser using **Stream** mode (headless Chromium in Docker) or **Preview** for localhost (iframe).
+
 ## Run
 
 **Production mode** (uses the built frontend):

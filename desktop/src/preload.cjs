@@ -1,0 +1,14 @@
+const { contextBridge, ipcRenderer } = require('electron')
+
+contextBridge.exposeInMainWorld('surgicalDesktop', {
+  isDesktop: true,
+  setBrowserBounds: (rect) => ipcRenderer.send('browser:bounds', rect),
+  setBrowserVisible: (on) => ipcRenderer.send('browser:visible', !!on),
+  captureBrowser: () => ipcRenderer.invoke('browser:capture'),
+  focusBrowser: () => ipcRenderer.send('browser:focus'),
+  onShortcut: (fn) => {
+    const handler = (_e, name) => fn(name)
+    ipcRenderer.on('shortcut', handler)
+    return () => ipcRenderer.removeListener('shortcut', handler)
+  },
+})

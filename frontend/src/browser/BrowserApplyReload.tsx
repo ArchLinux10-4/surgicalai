@@ -8,6 +8,10 @@ export function BrowserApplyReload() {
     const onApplied = () => {
       const state = useBrowserStore.getState()
       if (!state.sessionUsed || !state.reloadAfterApply) return
+      if (state.viewMode === 'preview' && state.frameable) {
+        state.bumpPreviewFrame()
+        return
+      }
       browserApi.reload().catch(() => {})
     }
     window.addEventListener('sai-applied-refresh', onApplied)

@@ -8,15 +8,26 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import json
 import struct
 import time
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
+from starlette.websockets import WebSocketDisconnect
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from services.inapp_browser import BrowserError, browser_enabled, coalesce_continuous, session
+from services.inapp_browser import (
+    BrowserError,
+    active,
+    browser_enabled,
+    coalesce_continuous,
+    normalize_url,
+    rewrite_for_docker,
+    session,
+)
+from services.inapp_browser_native import bridge_token, native as native_backend
 from services.inapp_browser import _dlog as browser_log
 from services.inapp_browser_locate import locate_in_files
 from services.session_auth import require_session_access_from_request
@@ -75,14 +86,14 @@ def _load_session_files(session_id: str) -> list[dict]:
 @router.get("/status")
 async def browser_status():
     _guard_local_only()
-    return session.status()
+    return active().status()
 
 
 @router.post("/start")
 async def browser_start():
     _guard_local_only()
     try:
-        return await session.start()
+        return await active().start()
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -90,14 +101,14 @@ async def browser_start():
 @router.post("/stop")
 async def browser_stop():
     _guard_local_only()
-    return await session.stop()
+    return await active().stop()
 
 
 @router.post("/navigate")
 async def browser_navigate(body: UrlBody):
     _guard_local_only()
     try:
-        return await session.navigate(body.url)
+        return await active().navigate(body.url)
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -106,7 +117,7 @@ async def browser_navigate(body: UrlBody):
 async def browser_back():
     _guard_local_only()
     try:
-        return await session.back()
+        return await active().back()
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -115,7 +126,7 @@ async def browser_back():
 async def browser_forward():
     _guard_local_only()
     try:
-        return await session.forward()
+        return await active().forward()
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -124,7 +135,7 @@ async def browser_forward():
 async def browser_reload():
     _guard_local_only()
     try:
-        return await session.reload()
+        return await active().reload()
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -133,7 +144,7 @@ async def browser_reload():
 async def browser_new_tab(body: TabBody | None = None):
     _guard_local_only()
     try:
-        return await session.new_tab(body.url if body and body.url else None)
+        return await active().new_tab(body.url if body and body.url else "")
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -142,7 +153,7 @@ async def browser_new_tab(body: TabBody | None = None):
 async def browser_activate_tab(index: int):
     _guard_local_only()
     try:
-        return await session.switch_tab(index)
+        return await active().switch_tab(index)
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -151,7 +162,7 @@ async def browser_activate_tab(index: int):
 async def browser_close_tab(index: int):
     _guard_local_only()
     try:
-        return await session.close_tab(index)
+        return await active().close_tab(index)
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -160,7 +171,7 @@ async def browser_close_tab(index: int):
 async def browser_stop_loading():
     _guard_local_only()
     try:
-        return await session.stop_loading()
+        return await active().stop_loading()
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -169,7 +180,7 @@ async def browser_stop_loading():
 async def browser_pick_mode(body: PickBody):
     _guard_local_only()
     try:
-        return await session.pick_mode(body.on)
+        return await active().pick_mode(body.on)
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -177,14 +188,58 @@ async def browser_pick_mode(body: PickBody):
 @router.get("/console")
 async def browser_console(since: float = 0):
     _guard_local_only()
-    return {"entries": session.console_entries(since)}
+    try:
+        await active().ensure_preview_loaded()
+    except BrowserError:
+        pass
+    return {"entries": active().console_entries(since)}
+
+
+@router.post("/preview-url")
+async def browser_preview_url(body: UrlBody):
+    _guard_local_only()
+    try:
+        preview = await active().set_preview_url(body.url)
+        return {"ok": True, "url": preview}
+    except BrowserError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/frameable")
+async def browser_frameable(body: UrlBody):
+    _guard_local_only()
+    return await _probe_frameable(body.url)
+
+
+async def _probe_frameable(raw_url: str) -> dict:
+    from urllib.parse import urlsplit
+    from urllib.request import Request, urlopen
+
+    display = normalize_url(raw_url)
+    parts = urlsplit(display)
+    host = (parts.hostname or "").lower()
+    if host not in {"localhost", "127.0.0.1", "0.0.0.0"}:
+        return {"frameable": False, "reason": "not_local"}
+    nav, _ = rewrite_for_docker(display)
+    req = Request(nav, method="GET", headers={"User-Agent": "SurgicalAI-Browser-Probe/1"})
+    try:
+        with urlopen(req, timeout=8) as res:
+            xfo = res.headers.get("X-Frame-Options", "")
+            csp = res.headers.get("Content-Security-Policy", "")
+    except Exception:
+        return {"frameable": False, "reason": "unreachable"}
+    if xfo and xfo.lower() != "allowall":
+        return {"frameable": False, "reason": "x_frame_options"}
+    if "frame-ancestors" in csp.lower():
+        return {"frameable": False, "reason": "csp_frame_ancestors"}
+    return {"frameable": True, "url": display}
 
 
 @router.post("/style")
 async def browser_style(body: StyleBody):
     _guard_local_only()
     try:
-        return await session.eval_style(body.token, body.css)
+        return await active().eval_style(body.token, body.css)
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -193,7 +248,7 @@ async def browser_style(body: StyleBody):
 async def browser_clear_style(token: str):
     _guard_local_only()
     try:
-        return await session.clear_styles(token)
+        return await active().clear_styles(token)
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -211,7 +266,7 @@ async def browser_locate(body: LocateBody, request: Request):
 async def browser_screenshot():
     _guard_local_only()
     try:
-        png = await session.screenshot_page()
+        png = await active().screenshot_page()
     except BrowserError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return Response(content=png, media_type="image/png")
@@ -242,12 +297,15 @@ async def _send_frame(websocket: WebSocket, frame: dict) -> int:
     return len(jpeg)
 
 
-async def _sender(websocket: WebSocket, sub_q: asyncio.Queue) -> None:
+async def _sender(websocket: WebSocket, sub_q: asyncio.Queue, browser) -> None:
     frame_count = 0
     latency_total = 0.0
     window_start = time.monotonic()
     last_jpeg = 0
-    frame_task = asyncio.create_task(session.next_frame())
+    win_snap = browser._snapshot_count
+    win_sharp = browser._sharp_count
+    win_echo = browser._echo_dropped
+    frame_task = asyncio.create_task(browser.next_frame())
     event_task = asyncio.create_task(sub_q.get())
     try:
         while True:
@@ -256,7 +314,7 @@ async def _sender(websocket: WebSocket, sub_q: asyncio.Queue) -> None:
             )
             if frame_task in done:
                 frame = frame_task.result()
-                frame_task = asyncio.create_task(session.next_frame())
+                frame_task = asyncio.create_task(browser.next_frame())
                 last_jpeg = await _send_frame(websocket, frame)
                 captured = frame.get("captured_at")
                 if captured:
@@ -270,9 +328,15 @@ async def _sender(websocket: WebSocket, sub_q: asyncio.Queue) -> None:
                             fps=round(frame_count / elapsed, 1),
                             avg_capture_to_wire_ms=round((latency_total / frame_count) * 1000, 1),
                             last_jpeg_bytes=last_jpeg,
+                            snapshots=browser._snapshot_count - win_snap,
+                            sharp=browser._sharp_count - win_sharp,
+                            echo_dropped=browser._echo_dropped - win_echo,
                         )
                     frame_count = 0
                     latency_total = 0.0
+                    win_snap = browser._snapshot_count
+                    win_sharp = browser._sharp_count
+                    win_echo = browser._echo_dropped
                     window_start = time.monotonic()
             if event_task in done:
                 event = event_task.result()
@@ -283,7 +347,32 @@ async def _sender(websocket: WebSocket, sub_q: asyncio.Queue) -> None:
         event_task.cancel()
 
 
-async def _receiver(websocket: WebSocket) -> None:
+async def _event_sender(websocket: WebSocket, sub_q: asyncio.Queue) -> None:
+    while True:
+        event = await sub_q.get()
+        await websocket.send_text(json.dumps(event))
+
+
+async def _events_receiver(websocket: WebSocket, browser) -> None:
+    while True:
+        raw = await websocket.receive_text()
+        try:
+            msg = json.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(msg, dict):
+            continue
+        kind = msg.get("t")
+        try:
+            if kind == "nav":
+                await browser.navigate(msg.get("url") or "")
+            elif kind == "pick":
+                await browser.pick_mode(bool(msg.get("on")))
+        except BrowserError as exc:
+            await websocket.send_text(json.dumps({"type": "nav_error", "message": str(exc)}))
+
+
+async def _receiver(websocket: WebSocket, browser) -> None:
     pending: dict[str, dict] = {}
     dispatching: set[str] = set()
     resize_holder: dict[str, asyncio.Task | None] = {"task": None}
@@ -295,7 +384,7 @@ async def _receiver(websocket: WebSocket) -> None:
                 if ev is None:
                     return
                 try:
-                    await session.mouse(
+                    await browser.mouse(
                         kind, ev["x"], ev["y"], ev.get("button") or "left",
                         ev.get("buttons") or 0, ev.get("clickCount") or 0,
                         ev.get("modifiers") or 0, ev.get("dx") or 0, ev.get("dy") or 0,
@@ -318,8 +407,8 @@ async def _receiver(websocket: WebSocket) -> None:
 
         async def _apply() -> None:
             try:
-                await asyncio.sleep(0.15)
-                await session.set_viewport(w, h, dpr)
+                await asyncio.sleep(0.05)
+                await browser.set_viewport(w, h, dpr)
             except asyncio.CancelledError:
                 return
             except BrowserError:
@@ -343,25 +432,39 @@ async def _receiver(websocket: WebSocket) -> None:
                     if mouse_kind in ("mouseMoved", "mouseWheel"):
                         queue_continuous(mouse_kind, msg)
                     else:
-                        await session.mouse(
+                        await browser.mouse(
                             mouse_kind, msg.get("x") or 0, msg.get("y") or 0,
                             msg.get("button") or "left", msg.get("buttons") or 0,
                             msg.get("clickCount") or 0, msg.get("modifiers") or 0,
                             msg.get("dx") or 0, msg.get("dy") or 0,
                         )
                 elif kind == "key":
-                    await session.key(
+                    cmds = msg.get("commands")
+                    await browser.key(
                         msg.get("kind"), msg.get("key"), msg.get("code"),
                         msg.get("text"), msg.get("modifiers") or 0, msg.get("keyCode") or 0,
+                        commands=cmds if isinstance(cmds, list) else None,
+                    )
+                elif kind == "copy":
+                    text = await browser.read_selection()
+                    await websocket.send_text(json.dumps({"type": "clipboard", "text": text}))
+                    if msg.get("cut"):
+                        await browser.key("keyDown", "Backspace", "Backspace", "", 0, 8)
+                        await browser.key("keyUp", "Backspace", "Backspace", "", 0, 8)
+                elif kind == "dialog_reply":
+                    await browser.reply_dialog(
+                        int(msg.get("id") or 0),
+                        bool(msg.get("accept")),
+                        str(msg.get("text") or ""),
                     )
                 elif kind == "text":
-                    await session.insert_text(msg.get("text") or "")
+                    await browser.insert_text(msg.get("text") or "")
                 elif kind == "resize":
                     schedule_resize(msg.get("w"), msg.get("h"), msg.get("dpr"))
                 elif kind == "nav":
-                    await session.navigate(msg.get("url") or "")
+                    await browser.navigate(msg.get("url") or "")
                 elif kind == "pick":
-                    await session.pick_mode(bool(msg.get("on")))
+                    await browser.pick_mode(bool(msg.get("on")))
             except BrowserError as exc:
                 await websocket.send_text(json.dumps({"type": "nav_error", "message": str(exc)}))
     finally:
@@ -377,6 +480,38 @@ async def _reject(websocket: WebSocket) -> None:
         pass
 
 
+@router.websocket("/bridge")
+async def browser_bridge(websocket: WebSocket):
+    if not browser_enabled():
+        await _reject(websocket)
+        return
+    if websocket.headers.get("origin"):
+        await _reject(websocket)
+        return
+    sent = (websocket.headers.get("authorization") or "").removeprefix("Bearer ").strip()
+    want = bridge_token()
+    if not want or not hmac.compare_digest(sent, want):
+        await _reject(websocket)
+        return
+    await websocket.accept()
+    await native_backend.bridge.attach(websocket)
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue
+            try:
+                await native_backend.bridge.on_message(msg)
+            except Exception as exc:
+                browser_log("browser_bridge_error", error=str(exc))
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await native_backend.bridge.detach(websocket)
+
+
 @router.websocket("/ws")
 async def browser_ws(websocket: WebSocket):
     if not browser_enabled():
@@ -390,11 +525,34 @@ async def browser_ws(websocket: WebSocket):
         await _reject(websocket)
         return
     await websocket.accept()
+    b = active()
+    if b is native_backend:
+        try:
+            await b.ensure_started()
+        except BrowserError as exc:
+            await websocket.send_text(json.dumps({"type": "error", "message": str(exc)}))
+            await websocket.close(code=1011)
+            return
+        b.note_client(1)
+        sub_q = b.subscribe()
+        try:
+            await websocket.send_text(json.dumps({"type": "hello", "status": b.status()}))
+            sender = asyncio.create_task(_event_sender(websocket, sub_q))
+            receiver = asyncio.create_task(_events_receiver(websocket, b))
+            done, pending = await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*done, *pending, return_exceptions=True)
+        finally:
+            b.unsubscribe(sub_q)
+            b.note_client(-1)
+        return
     width, height, dpr = _query_viewport(websocket)
     try:
         await session.ensure_started()
         await session.set_viewport(width, height, dpr)
         await session.start_screencast()
+        await session.push_snapshot()
     except BrowserError as exc:
         await websocket.send_text(json.dumps({"type": "error", "message": str(exc)}))
         await websocket.close(code=1011)
@@ -403,8 +561,8 @@ async def browser_ws(websocket: WebSocket):
     sub_q = session.subscribe()
     try:
         await websocket.send_text(json.dumps({"type": "hello", "status": session.status()}))
-        sender = asyncio.create_task(_sender(websocket, sub_q))
-        receiver = asyncio.create_task(_receiver(websocket))
+        sender = asyncio.create_task(_sender(websocket, sub_q, session))
+        receiver = asyncio.create_task(_receiver(websocket, session))
         done, pending = await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
         for task in pending:
             task.cancel()
