@@ -343,21 +343,19 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
     ...options,
   })
   if (!res.ok) {
-    // Auto-logout if the server says our token is invalid/expired.
-    // Only redirect if we actually had a token — prevents infinite loop on login page.
-    if (res.status === 401) {
-      const hadToken = !!getAuthToken()
-      try { localStorage.removeItem('surgicalai-auth') } catch {}
-      if (hadToken) {
-        // Hard navigate to root — authStore will see no token and show login.
-        // Use replace so back-button doesn't loop.
-        window.location.replace('/')
-      }
-    }
     const err = await res.json().catch(() => ({ detail: res.statusText }))
+    const message = errorText(err.detail, res.status)
+    // Only a rejected SurgicalAI session logs the user out. A 401 from a
+    // provider (GitHub, OpenAI, and the rest) must stay on the page that
+    // sent it, or Settings closes and the error flashes past.
+    const sessionRejected = message === 'Not authenticated' || message === 'Invalid or expired token'
+    if (res.status === 401 && sessionRejected && getAuthToken()) {
+      try { localStorage.removeItem('surgicalai-auth') } catch {}
+      window.location.replace('/')
+    }
     const hdr = Number(res.headers.get('Retry-After'))
     const retryAfter = Number(err?.retry_after) || (Number.isFinite(hdr) && hdr > 0 ? hdr : undefined)
-    throw new ApiError(errorText(err.detail, res.status), res.status, retryAfter)
+    throw new ApiError(message, res.status, retryAfter)
   }
   return res.json()
 }
