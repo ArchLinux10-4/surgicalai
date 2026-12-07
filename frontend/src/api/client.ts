@@ -1517,6 +1517,7 @@ export function generateImage(body: {
   complexity?: string
   moderation?: string
   request_id?: string
+  role_hint?: string
 }, signal?: AbortSignal): Promise<ImageStudioResult> {
   return request<ImageStudioResult>('/images/generate', {
     method: 'POST',

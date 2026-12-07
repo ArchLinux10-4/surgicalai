@@ -62,6 +62,7 @@ export interface BuildGenerateBodyContext {
   images: ImageGenerateInputImage[]
   hasSession: boolean
   previousResponseId?: string
+  roleHint?: string
 }
 
 export interface ImageGenerateBody {
@@ -78,6 +79,7 @@ export interface ImageGenerateBody {
   action?: string
   complexity?: string
   moderation?: string
+  role_hint?: string
 }
 
 export function buildGenerateBody(
@@ -100,6 +102,9 @@ export function buildGenerateBody(
   }
   if (!ctx.hasSession && ctx.images.length > 0) {
     body.images = ctx.images.map(img => ({ base64: img.base64, mime: img.mime }))
+  }
+  if (!ctx.hasSession && ctx.roleHint) {
+    body.role_hint = ctx.roleHint
   }
   if (opts.quality !== 'auto') {
     body.quality = opts.quality

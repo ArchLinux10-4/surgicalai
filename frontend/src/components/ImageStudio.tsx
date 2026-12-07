@@ -9,6 +9,13 @@ import {
   type ImageOptions,
 } from '../lib/imageOptions'
 import { computeMatchSize } from '../lib/imageSize'
+import {
+  orderForSend,
+  buildRoleHint,
+  nextTargetAfterRemove,
+  sentOrderLabels,
+  type EditTarget,
+} from '../lib/imageRoles'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { AddPhotoAlternateOutlined, AutoAwesome, Close, FileDownload, ImageOutlined, RestartAlt, WarningAmber } from '@mui/icons-material'
@@ -64,6 +71,7 @@ export function ImageStudio() {
     width?: number
     height?: number
   }[]>([])
+  const [editTarget, setEditTarget] = useState<EditTarget>(0)
   const [turns, setTurns] = useState<Turn[]>([])
   const [activeIdx, setActiveIdx] = useState(0) // version shown on canvas + chain target
   const [error, setError] = useState('')
@@ -102,9 +110,45 @@ export function ImageStudio() {
 
   const active: Turn | null = turns[activeIdx] ?? null
   const hasSession = turns.length > 0
+  const sentImages = orderForSend(inputImages, editTarget)
+  const roleHint = buildRoleHint(inputImages.length, editTarget)
   const matchPreview = opts.size === 'match'
-    ? computeMatchSize(inputImages[0]?.width, inputImages[0]?.height)
+    ? computeMatchSize(sentImages[0]?.width, sentImages[0]?.height)
     : null
+  const sentLabels = sentOrderLabels(inputImages, editTarget)
+
+  const imagesHelper =
+    inputImages.length === 0
+      ? 'Upload an image to edit it, or add references to guide a new image.'
+      : inputImages.length === 1
+        ? 'This image will be edited.'
+        : 'Choose which image to edit. The others are used only as references.'
+
+  const promptPlaceholder =
+    inputImages.length === 0
+      ? 'Describe the image to generate — or upload images to edit…'
+      : editTarget === 'none'
+        ? 'Describe the new image to create from your references…'
+        : `Describe the edit to Image 1…`
+
+  const primaryButtonLabel = (): string => {
+    if (busy) return `Generating… ${elapsed}s`
+    if (inputImages.length === 0) return 'Generate image'
+    if (editTarget === 'none') {
+      const n = inputImages.length
+      return `Generate from ${n} reference${n === 1 ? '' : 's'}`
+    }
+    if (inputImages.length === 1) return 'Edit image'
+    const refs = inputImages.length - 1
+    return `Edit with ${refs} reference${refs === 1 ? '' : 's'}`
+  }
+
+  const chooseTarget = (next: EditTarget) => {
+    setEditTarget(next)
+    if (next === 'none' && opts.action === 'edit') {
+      onOptsChange({ action: 'auto' })
+    }
+  }
 
   // Esc closes the modal (never mid-generation; confirm if a session is active).
   useEffect(() => {
@@ -186,6 +230,8 @@ export function ImageStudio() {
   }
 
   const removeImage = (idx: number) => {
+    const newCount = inputImages.length - 1
+    setEditTarget(prev => nextTargetAfterRemove(prev, idx, newCount))
     setInputImages(prev => prev.filter((_, i) => i !== idx))
   }
 
@@ -234,7 +280,8 @@ export function ImageStudio() {
           ...buildGenerateBody(opts, {
             prompt,
             model,
-            images: inputImages,
+            images: sentImages,
+            roleHint: roleHint || undefined,
             hasSession,
             previousResponseId: hasSession ? active!.responseId : undefined,
           }),
@@ -295,6 +342,7 @@ export function ImageStudio() {
     if (turns.length > 0 && !window.confirm('Start a new session? Your current versions will be lost.')) return
     setPrompt('')
     setInputImages([])
+    setEditTarget(0)
     setTurns([])
     setActiveIdx(0)
     setError('')
@@ -388,9 +436,7 @@ export function ImageStudio() {
                       <textarea
                         value={prompt}
                         onChange={e => setPrompt(e.target.value)}
-                        placeholder={inputImages.length > 0
-                          ? `Describe how to use your ${inputImages.length} image${inputImages.length > 1 ? 's' : ''}…`
-                          : 'Describe the image to generate — or upload images to edit…'}
+                        placeholder={promptPlaceholder}
                         onKeyDown={onPromptKeyDown}
                         className="w-full flex-1 min-h-[120px] rounded-lg border border-border bg-base p-3 text-sm resize-none focus:outline-none focus:border-accent/60 focus:ring-1 focus:ring-accent/30"
                       />
@@ -416,8 +462,9 @@ export function ImageStudio() {
 
                     <div className="flex flex-col gap-1.5">
                       <label className="text-xs font-medium text-muted uppercase tracking-wide">
-                        Reference images <span className="font-normal">(optional, up to {MAX_INPUT_IMAGES})</span>
+                        Images <span className="font-normal">(optional, up to {MAX_INPUT_IMAGES})</span>
                       </label>
+                      <p className="text-[11px] text-muted leading-snug">{imagesHelper}</p>
                       <input
                         ref={fileRef}
                         type="file"
@@ -437,20 +484,83 @@ export function ImageStudio() {
                         </button>
                       )}
                       {inputImages.length > 0 && (
-                        <div className="flex flex-col gap-1.5 max-h-[200px] overflow-y-auto">
-                          {inputImages.map((img, i) => (
-                            <div key={i} className="flex items-center gap-2 text-xs text-muted rounded-lg border border-border p-2">
-                              <img
-                                src={`data:${img.mime};base64,${img.base64}`}
-                                alt={`input ${i + 1}`}
-                                className="h-10 w-10 object-cover rounded border border-border shrink-0"
+                        <div className="flex flex-col gap-1.5 max-h-[240px] overflow-y-auto">
+                          {inputImages.map((img, i) => {
+                            const isTarget = editTarget !== 'none' && editTarget === i
+                            const role: 'edit' | 'reference' =
+                              editTarget === 'none' ? 'reference' : isTarget ? 'edit' : 'reference'
+                            return (
+                              <div
+                                key={i}
+                                className={`flex flex-col gap-1.5 text-xs text-muted rounded-lg border p-2 ${
+                                  isTarget ? 'border-accent/60 ring-1 ring-accent/20' : 'border-border'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2">
+                                  <img
+                                    src={`data:${img.mime};base64,${img.base64}`}
+                                    alt={`input ${i + 1}`}
+                                    className="h-10 w-10 object-cover rounded border border-border shrink-0"
+                                  />
+                                  <span className="flex-1 truncate">{img.name}</span>
+                                  <span
+                                    className={`shrink-0 text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded ${
+                                      role === 'edit'
+                                        ? 'text-accent bg-accent/10'
+                                        : 'text-muted bg-border/40'
+                                    }`}
+                                  >
+                                    {role === 'edit' ? 'Edit' : 'Reference'}
+                                  </span>
+                                  <button onClick={() => removeImage(i)} disabled={busy} className="text-muted hover:text-fg flex items-center shrink-0" title="Remove">
+                                    <Close sx={{ fontSize: 16 }} />
+                                  </button>
+                                </div>
+                                {inputImages.length > 1 && (
+                                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                                    <input
+                                      type="radio"
+                                      name="edit-target"
+                                      checked={editTarget === i}
+                                      onChange={() => chooseTarget(i)}
+                                      disabled={busy}
+                                      className="accent-accent"
+                                    />
+                                    <span className="text-[11px]">Edit this</span>
+                                  </label>
+                                )}
+                              </div>
+                            )
+                          })}
+                          {inputImages.length >= 1 && (
+                            <label className="flex items-start gap-2 cursor-pointer select-none text-[11px] text-muted rounded-lg border border-border p-2">
+                              <input
+                                type="radio"
+                                name="edit-target"
+                                checked={editTarget === 'none'}
+                                onChange={() => chooseTarget('none')}
+                                disabled={busy}
+                                className="accent-accent mt-0.5"
                               />
-                              <span className="flex-1 truncate">{img.name}</span>
-                              <button onClick={() => removeImage(i)} disabled={busy} className="text-muted hover:text-fg flex items-center shrink-0" title="Remove">
-                                <Close sx={{ fontSize: 16 }} />
-                              </button>
-                            </div>
-                          ))}
+                              <span>No edit target: create a new image from these references</span>
+                            </label>
+                          )}
+                          <details className="text-[11px] text-muted rounded-lg border border-border p-2">
+                            <summary className="cursor-pointer select-none font-medium text-fg/80">
+                              What the AI receives
+                            </summary>
+                            <ul className="mt-2 space-y-1 list-none pl-0">
+                              {sentLabels.map(row => (
+                                <li key={row.label}>
+                                  {row.label} = {row.name}{' '}
+                                  <span className="text-muted">({row.role})</span>
+                                </li>
+                              ))}
+                            </ul>
+                            {roleHint ? (
+                              <p className="mt-2 text-muted border-t border-border pt-2">{roleHint}</p>
+                            ) : null}
+                          </details>
                         </div>
                       )}
                     </div>
@@ -461,7 +571,7 @@ export function ImageStudio() {
                       onChange={onOptsChange}
                       busy={busy}
                       hasSession={false}
-                      hasImages={inputImages.length > 0}
+                      hasImages={editTarget !== 'none' && inputImages.length > 0}
                       matchPreview={matchPreview}
                     />
 
@@ -470,9 +580,7 @@ export function ImageStudio() {
                       disabled={busy || !prompt.trim()}
                       className="w-full px-4 py-2.5 rounded-lg bg-accent text-white text-sm font-medium disabled:opacity-50 hover:opacity-90 transition-opacity"
                     >
-                      {busy
-                        ? `Generating… ${elapsed}s`
-                        : inputImages.length > 0 ? `Edit${inputImages.length > 1 ? ` (${inputImages.length} images)` : ' image'}` : 'Generate image'}
+                      {primaryButtonLabel()}
                     </button>
                     {busy && (
                       <button
