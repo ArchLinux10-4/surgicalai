@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -6,19 +7,39 @@ import {
   Menu,
   shell,
   ipcMain,
+  dialog,
 } from 'electron'
 import { BridgeClient } from './bridge.mjs'
 import { TabManager } from './tabs.mjs'
 import { createCommandHandler } from './commands.mjs'
 import { isAllowedUrl } from './pure.mjs'
+import {
+  PORT,
+  pruneBackups,
+  snapshotDb,
+  versionDecision,
+} from './serverCore.mjs'
+import {
+  appendLogLine,
+  forceKill,
+  killStale,
+  startBackend,
+  stopBackend,
+  waitForHealth,
+} from './server.mjs'
+import { checkForUpdates } from './updates.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const UI_URL = process.env.SURGICALAI_URL || 'http://127.0.0.1:8000'
+const PACKAGED = app.isPackaged && !process.env.SURGICALAI_URL
+const UI_URL = process.env.SURGICALAI_URL || (PACKAGED ? `http://127.0.0.1:${PORT}` : 'http://127.0.0.1:8000')
 const BACKEND = process.env.SURGICALAI_BACKEND || UI_URL
 
 let win
 let tabs
 let bridge
+let loadUi = () => {}
+let logFile = ''
+let stateDir = ''
 
 function uiOrigin() {
   return new URL(UI_URL).origin
@@ -33,7 +54,16 @@ function gateSender(event) {
   }
 }
 
-function createWindow() {
+ipcMain.on('app:isPackaged', (event) => {
+  event.returnValue = event.sender === win?.webContents ? PACKAGED : false
+})
+
+function showDataPage(title, body) {
+  const html = `<body style="font:16px sans-serif;padding:24px;max-width:640px"><h1>${title}</h1><p>${body}</p></body>`
+  win?.loadURL(`data:text/html,${encodeURIComponent(html)}`)
+}
+
+function createWindow({ deferLoad = false } = {}) {
   win = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -45,8 +75,16 @@ function createWindow() {
     },
   })
   const load = () => win.loadURL(UI_URL)
+  loadUi = load
   win.webContents.on('did-fail-load', (_e, code, _desc, _url, isMainFrame) => {
     if (!isMainFrame || code === -3) return
+    if (PACKAGED) {
+      showDataPage(
+        'SurgicalAI could not load',
+        `The built-in server may have stopped. Details: ${logFile || 'see Logs'}`,
+      )
+      return
+    }
     const html = '<body style="font:16px sans-serif;padding:24px"><h1>SurgicalAI is not running</h1>'
       + `<p>Start Docker on ${UI_URL}</p></body>`
     win.loadURL(`data:text/html,${encodeURIComponent(html)}`)
@@ -144,12 +182,126 @@ function createWindow() {
       ],
     },
     { role: 'windowMenu' },
+    {
+      role: 'help',
+      submenu: [{
+        label: 'Check for Updates...',
+        enabled: PACKAGED,
+        click: () => checkForUpdates({ manual: true }),
+      }],
+    },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
-  load()
+  if (!deferLoad) load()
 }
 
-app.whenReady().then(createWindow)
+function readLastVersion(dir) {
+  try {
+    return fs.readFileSync(path.join(dir, 'last-version'), 'utf8').trim()
+  } catch {
+    return ''
+  }
+}
+
+async function bootPackaged() {
+  const gotLock = app.requestSingleInstanceLock()
+  if (!gotLock) {
+    app.quit()
+    return
+  }
+  app.on('second-instance', () => {
+    if (win) {
+      if (win.isMinimized()) win.restore()
+      win.focus()
+    }
+  })
+
+  if (!app.isInApplicationsFolder()) {
+    const { response } = await dialog.showMessageBox({
+      type: 'question',
+      buttons: ['Move to Applications', 'Not now'],
+      defaultId: 0,
+      cancelId: 1,
+      message: 'Move SurgicalAI to Applications?',
+      detail: 'The app works best when it lives in your Applications folder.',
+    })
+    if (response === 0) {
+      try {
+        if (app.moveToApplicationsFolder()) return
+      } catch (err) {
+        dialog.showErrorBox('Could not move to Applications', String(err?.message || err))
+      }
+    }
+  }
+
+  stateDir = path.join(app.getPath('userData'), '.surgicalai')
+  fs.mkdirSync(stateDir, { recursive: true })
+  logFile = path.join(app.getPath('logs'), 'backend.log')
+  const bridgeTokenFile = path.join(stateDir, 'browser-bridge-token')
+  process.env.SURGICALAI_BRIDGE_TOKEN_FILE = bridgeTokenFile
+
+  createWindow({ deferLoad: true })
+  showDataPage('Starting SurgicalAI…', 'The built-in server is starting.')
+
+  const stale = await killStale(stateDir)
+  if (!stale.ok) {
+    showDataPage('Port in use', stale.error)
+    return
+  }
+
+  const current = app.getVersion()
+  const last = readLastVersion(stateDir)
+  const dbPath = path.join(stateDir, 'surgicalai.db')
+  const dbExists = fs.existsSync(dbPath)
+  const snapshotExists = fs.existsSync(path.join(stateDir, 'backups', `pre-${current}`))
+  const decision = versionDecision({ current, last, dbExists, snapshotExists })
+
+  if (decision === 'downgrade') {
+    const backups = path.join(stateDir, 'backups')
+    const { response } = await dialog.showMessageBox({
+      type: 'warning',
+      message: `This data was last used by SurgicalAI ${last}.`,
+      detail: 'Install that version or newer. Nothing was changed.',
+      buttons: ['Quit', 'Open Backups Folder'],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    if (response === 1) shell.openPath(backups)
+    app.quit()
+    return
+  }
+  if (decision === 'snapshot') {
+    const snap = snapshotDb(stateDir, current)
+    if (!snap.ok) {
+      await appendLogLine(logFile, `snapshot failed: ${snap.error || 'unknown'}`)
+    } else {
+      pruneBackups(stateDir, 5)
+    }
+  }
+
+  const resourcesPath = process.resourcesPath
+  let proc
+  try {
+    proc = startBackend({ resourcesPath, stateDir, logFile, bridgeTokenFile })
+    await waitForHealth(proc)
+  } catch (err) {
+    showDataPage('SurgicalAI could not start', `${String(err?.message || err)}\n\nLog: ${logFile}`)
+    return
+  }
+
+  fs.writeFileSync(path.join(stateDir, 'last-version'), current, 'utf8')
+  loadUi()
+  setTimeout(() => checkForUpdates({ manual: false }), 5000)
+}
+
+app.on('before-quit', () => {
+  stopBackend()
+})
+app.on('will-quit', () => {
+  forceKill()
+})
+
+app.whenReady().then(() => (PACKAGED ? bootPackaged() : createWindow()))
 app.on('window-all-closed', () => {
   bridge?.stop()
   app.quit()

@@ -83,7 +83,10 @@ def github_connect(body: ConnectRequest, request: Request):
     except Exception as e:
         msg = str(e)
         if "401" in msg or "Bad credentials" in msg:
-            raise HTTPException(status_code=401, detail="Invalid token. Make sure it has 'repo' scope.")
+            # 400, not 401. The app's own session uses 401, and the client
+            # reloads the chat on any 401. A rejected GitHub token must stay
+            # on the Settings page.
+            raise HTTPException(status_code=400, detail="Invalid token. Make sure it has 'repo' scope.")
         raise HTTPException(status_code=500, detail=f"Connection failed: {msg}")
 
     encrypted = encrypt_api_key(body.pat.strip())

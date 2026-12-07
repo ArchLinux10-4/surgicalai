@@ -180,6 +180,14 @@ app.include_router(usage_router.router, prefix="/api/usage", tags=["usage"])
 async def startup():
     init_db()
     try:
+        from database import get_setting as _gs_ollama
+        if (_gs_ollama("ollama_enabled", "false") or "").lower() == "true":
+            from services.offline.bundled_ollama import ensure_started
+            from services.offline.offline_client import ollama_connect_url
+            ensure_started(ollama_connect_url(_gs_ollama("ollama_base_url", "http://localhost:11434")), wait_s=2)
+    except Exception:
+        pass
+    try:
         from services.usage_meter import install as _usage_install
         _usage_install()
     except Exception as _usage_err:

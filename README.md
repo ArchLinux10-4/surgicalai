@@ -90,6 +90,38 @@ Without the desktop app, the Browser tab still works in your normal browser usin
 
 **Stream image quality** (the canvas JPEG): defaults to quality 70. In `docker-compose.yml` (or `.env.local` loaded by compose), set `SURGICALAI_BROWSER_SCREENCAST_QUALITY: "90"` (40–100) and rebuild. Optional: `SURGICALAI_BROWSER_DSF: "2"` for a sharper page capture (max 2). After the page is still for ~0.7s, sharpen swaps in a PNG frame unless a text field is focused (caret blink). Best quality: `./desktop.sh` (native view, not a JPEG stream).
 
+### Mac app (download and drag to Applications)
+
+For users who should not install Docker, Python, or Node: build an Apple Silicon disk image, publish it on [GitHub Releases](https://github.com/ArchLinux10-4/surgicalai/releases) (`mac-vX.Y.Z` tags), and they drag **SurgicalAI** into **Applications**.
+
+**Install (end users):**
+1. Download `SurgicalAI-X.Y.Z-arm64.dmg` from a release.
+2. Open the disk image and drag **SurgicalAI** to **Applications**.
+3. First launch: macOS may block the app. Open **System Settings → Privacy & Security** and choose **Open Anyway** (this can repeat after each downloaded update until the app is signed with an Apple Developer ID).
+
+The installed app starts its own server. It does not use Docker. Your existing Docker or `./start.sh` setup is unchanged.
+
+**Data and updates:** Chats, settings, and saved API keys live in `~/Library/Application Support/SurgicalAI/.surgicalai` (not inside the app). When you install a newer version over the old one, that folder is kept; the app also keeps automatic database backups under `backups/` there. Use **Help → Check for Updates** in the installed app to open the latest release.
+
+**Remove completely:** Drag SurgicalAI to the Trash, then delete `~/Library/Application Support/SurgicalAI/`.
+
+**Not included in the Mac app:** GitHub App sign-in (use a personal token), “Let agents use my computer”, bundled Git, or the AWS CLI. Git and AWS still work if those tools are already on your Mac.
+
+**Offline mode:** the Mac app includes the Ollama application. Turning offline mode on opens it. Models are not downloaded until you press Download in Settings → Models. Cloud chats are unchanged while offline mode is off.
+
+**Build (maintainers, Apple Silicon Mac):**
+```bash
+# bump "version" in desktop/package.json, commit, push to main
+./scripts/build-mac-app.sh
+# or for a release build (clean tree, on origin/main):
+./scripts/build-mac-app.sh --release
+gh release create mac-vX.Y.Z desktop/dist/SurgicalAI-X.Y.Z-arm64.dmg \
+  --target "$(git rev-parse HEAD)" --latest=false \
+  --title "SurgicalAI X.Y.Z" --notes "What changed"
+```
+
+Developers who use `./desktop.sh` against Docker on port 8000 are unaffected.
+
 ## Run
 
 **Production mode** (uses the built frontend):

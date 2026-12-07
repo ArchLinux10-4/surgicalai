@@ -5,9 +5,11 @@ import crypto from 'node:crypto'
 import WebSocket from 'ws'
 import { nextBackoff } from './pure.mjs'
 
-const TOKEN_PATH = path.join(os.homedir(), '.surgicalai', 'browser-bridge-token')
+const tokenPath = () => process.env.SURGICALAI_BRIDGE_TOKEN_FILE
+  || path.join(os.homedir(), '.surgicalai', 'browser-bridge-token')
 
 function readOrCreateToken() {
+  const TOKEN_PATH = tokenPath()
   try {
     const existing = fs.readFileSync(TOKEN_PATH, 'utf8').trim()
     if (existing) return existing

@@ -52,3 +52,40 @@ export function nextPhase(phase, cover) {
   if (phase === 'covered' && !cover) return 'live'
   return 'stay'
 }
+
+export function compareVersions(a, b) {
+  const pa = String(a || '0.0.0').replace(/^mac-v/i, '').split('.').map((n) => Number(n) || 0)
+  const pb = String(b || '0.0.0').replace(/^mac-v/i, '').split('.').map((n) => Number(n) || 0)
+  for (let i = 0; i < 3; i++) {
+    const da = pa[i] || 0
+    const db = pb[i] || 0
+    if (da > db) return 1
+    if (da < db) return -1
+  }
+  return 0
+}
+
+export function latestMacRelease(releases, current) {
+  const list = Array.isArray(releases) ? releases : []
+  let best = null
+  let bestVer = current
+  for (const rel of list) {
+    if (rel.draft || rel.prerelease) continue
+    const tag = String(rel.tag_name || '')
+    const m = tag.match(/^mac-v(\d+\.\d+\.\d+)$/)
+    if (!m) continue
+    const version = m[1]
+    if (compareVersions(version, current) <= 0) continue
+    if (compareVersions(version, bestVer) <= 0) continue
+    const assets = rel.assets || []
+    const dmg = assets.find((a) => String(a.name || '').endsWith('-arm64.dmg'))
+    best = {
+      version,
+      url: dmg?.browser_download_url || null,
+      notes: String(rel.body || '').trim(),
+      page: rel.html_url || null,
+    }
+    bestVer = version
+  }
+  return best
+}
