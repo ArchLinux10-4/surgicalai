@@ -154,3 +154,46 @@ def test_gpt62_none_effort_rewrite_in_chat_create_source():
     assert "gpt62_none_effort_rewritten" in src
     assert 'kwargs["reasoning_effort"] = "low"' in src
     assert "_must_responses_for_tools" in src
+
+
+def test_gpt55_tools_never_chat_completions_with_effort():
+    try:
+        from services.pipeline import _chat_rejects_tools_with_effort  # noqa: WPS433
+    except Exception as exc:  # pragma: no cover - env without full deps
+        import pytest
+        pytest.skip(f"pipeline import unavailable: {exc}")
+
+    for mid in ("gpt-5.5", "gpt-5.5-2026-04-23", "gpt-5.5-mini", "gpt-5.4"):
+        assert _chat_rejects_tools_with_effort(mid) is True
+    for mid in ("gpt-5.2", "gpt-5", "gpt-5.1", "grok-4.1", "grok-4"):
+        assert _chat_rejects_tools_with_effort(mid) is False
+
+    src = pathlib.Path(__file__).parent.parent.joinpath(
+        "services", "pipeline.py"
+    ).read_text(encoding="utf-8")
+    assert "_chat_rejects_tools_with_effort" in src
+    assert "gpt55_stream_tools_force_none_effort" in src
+
+    import ast
+    tree = ast.parse(src)
+    func_src = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "_chat_create":
+            func_src = ast.get_source_segment(src, node)
+            break
+    assert func_src is not None, "_chat_create not found in pipeline.py"
+
+    # Non-stream: tools calls for gpt-5.4+/5.5 must route to the Responses shim.
+    assert "_chat_rejects_tools_with_effort(base_model)" in func_src
+    must_responses_idx = func_src.index("_must_responses_for_tools")
+    reject_idx = func_src.index("_chat_rejects_tools_with_effort(base_model)")
+    assert reject_idx > must_responses_idx
+
+    # Stream: tools calls for gpt-5.4+/5.5 force reasoning_effort to "none".
+    force_none_idx = func_src.index("gpt55_stream_tools_force_none_effort")
+    assert force_none_idx > 0
+    assert 'kwargs["reasoning_effort"] = "none"' in func_src[force_none_idx:]
+
+    # GPT-6 / Grok behaviour must remain untouched by the new branches.
+    assert "gpt62_none_effort_rewritten" in func_src
+    assert "gpt6_sol_luna_tools_force_none_effort" in func_src

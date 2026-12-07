@@ -1,6 +1,7 @@
 /** Dev-only fixture at `/?plan=1`. Not part of the logged-in app. */
 import { useEffect, useState } from 'react'
 import { PlanCard } from '../../components/plan/PlanCard'
+import { PlanTab } from '../../components/plan/PlanTab'
 import { PlanQuestionsCard } from '../../components/PlanQuestionsCard'
 import { useAppStore } from '../../stores/appStore'
 import type { PlanPhase, PlanTask } from '../../types'
@@ -99,6 +100,7 @@ export default function PlanPreview() {
   const [scenario, setScenario] = useState<(typeof SCENARIOS)[number]>('ready')
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
   const [width, setWidth] = useState<'wide' | 'phone'>('wide')
+  const [surface, setSurface] = useState<'card' | 'tab'>('card')
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -137,10 +139,19 @@ export default function PlanPreview() {
         <button type="button" className="rounded-md border border-border px-2 py-1 text-muted" onClick={() => setWidth((v) => (v === 'wide' ? 'phone' : 'wide'))}>
           {width === 'wide' ? '1280' : '390'}
         </button>
+        <button
+          type="button"
+          className={`rounded-md border px-2 py-1 ${surface === 'tab' ? 'border-accent text-ink' : 'border-border text-muted'}`}
+          onClick={() => setSurface((v) => (v === 'card' ? 'tab' : 'card'))}
+        >
+          {surface === 'card' ? 'PlanCard' : 'Plan tab'}
+        </button>
       </div>
       <div className={`mx-auto h-[calc(100vh-42px)] overflow-y-auto border-x border-border py-4 ${width === 'phone' ? 'w-[390px]' : 'w-full max-w-[1280px]'}`}>
         {scenario === 'questions' ? (
           <PlanQuestionsCard questions={QUESTION_FIXTURE} onSubmit={() => {}} />
+        ) : surface === 'tab' ? (
+          <PlanTab sessionId="preview-session" />
         ) : (
           <PlanCard />
         )}

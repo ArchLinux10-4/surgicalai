@@ -4,6 +4,7 @@ import {
   isPlanReply,
   planAction,
   planOverview,
+  planTabBadge,
   rowState,
   todoSummary,
 } from './planCardModel.ts'
@@ -118,5 +119,14 @@ describe('isPlanReply', () => {
 
   it('rejects different revision', () => {
     assert.equal(isPlanReply('Old plan text', 'New plan text'), false)
+  })
+})
+
+describe('planTabBadge', () => {
+  it('shows ready count', () => {
+    assert.deepEqual(planTabBadge('ready', [task({ id: '1', status: 'pending' })]), {
+      kind: 'ready',
+      count: 1,
+    })
   })
 })

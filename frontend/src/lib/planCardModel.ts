@@ -105,6 +105,27 @@ export function todoSummary(phase: PlanPhase, tasks: PlanTask[]): string {
   return ''
 }
 
+export type PlanTabBadgeKind = 'none' | 'ready' | 'building' | 'attention' | 'done'
+
+export function planTabBadge(
+  phase: PlanPhase,
+  tasks: PlanTask[],
+): { kind: PlanTabBadgeKind; count: number } {
+  if (phase === 'implementing') {
+    return {
+      kind: 'building',
+      count: tasks.filter((t) => t.status !== 'done').length,
+    }
+  }
+  if (phase === 'complete') return { kind: 'done', count: 0 }
+  const open = tasks.filter(
+    (t) => t.status === 'pending' || t.status === 'blocked' || t.status === 'error',
+  ).length
+  if (phase === 'blocked') return { kind: 'attention', count: open }
+  if (phase === 'ready' && open > 0) return { kind: 'ready', count: open }
+  return { kind: 'none', count: 0 }
+}
+
 export function isPlanReply(messageContent: string, planMarkdown: string): boolean {
   const a = normalizeText(stripInternalTags(messageContent || ''))
   const b = normalizeText(stripInternalTags(planMarkdown || ''))

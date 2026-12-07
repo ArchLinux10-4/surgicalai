@@ -640,16 +640,20 @@ def forced_edit_plan_from_run(session_id: str, run_id: str) -> list[dict]:
         if (t.get("status") or "") in ("done", "cancelled"):
             continue
         filename = t.get("filename") or ""
-        symbol = t.get("symbol") or ""
-        if filename and symbol:
-            step = {
-                "filename": filename,
-                "symbol": symbol,
-                "description": t.get("detail") or "",
-            }
-            if (t.get("kind") or "") == "create":
-                step["action"] = "create"
-            plan.append(step)
+        symbol = (t.get("symbol") or "").strip()
+        if not filename:
+            continue
+        if not symbol:
+            import os
+            symbol = os.path.basename(filename) or filename
+        step = {
+            "filename": filename,
+            "symbol": symbol,
+            "description": t.get("detail") or "",
+        }
+        if (t.get("kind") or "") == "create":
+            step["action"] = "create"
+        plan.append(step)
     return plan
 
 

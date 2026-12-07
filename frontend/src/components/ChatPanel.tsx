@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback, Component } from 'react'
+import React, { useState, useRef, useEffect, useCallback, useMemo, Component } from 'react'
 import { useAppStore, type BrowserShot, type PickedElementRef, type LiveEditCardState } from '../stores/appStore'
 import { api, type SteerStream } from '../api/client'
 import { toast } from '../lib/toast'
@@ -22,17 +22,18 @@ const NO_PASTED: PastedBlock[] = []
 const NO_QUEUE: SteerQueueItem[] = []
 import { refreshRepoBranch } from './GitTerminalDock'
 import { AgentMissionControl } from './AgentMissionControl'
-import { PlanCard } from './plan/PlanCard'
+import { PlanTab } from './plan/PlanTab'
+import { ChangesStatusBar } from './ChangesStatusBar'
 import { BrowserTab } from '../browser/BrowserTab'
 import { BrowserApplyReload } from '../browser/BrowserApplyReload'
 import { shouldQueueAfterStart } from '../lib/planTab'
-import { isPlanReply } from '../lib/planCardModel'
+import { isPlanReply, planTabBadge } from '../lib/planCardModel'
 import { PlanQuestionsCard } from './PlanQuestionsCard'
 import { BuildLiveStack, BuildRunHeader, useBuildRun } from '../buildux'
 import { normalizeQuestions } from '../lib/planQuestions'
 import { useTaskPolling } from '../hooks/useTaskPolling'
 import type { SessionFile, SmartResult } from '../types'
-import { AccountTree, Add, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Biotech, Bolt, BugReport, Close, Delete, Description, DoneAll, FolderOpen, LightbulbOutlined, Lock, Psychology, Search, Security, Send, Warning } from '@mui/icons-material';
+import { AccountTree, Add, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Biotech, Bolt, BugReport, Close, Delete, Description, FolderOpen, LightbulbOutlined, Lock, Psychology, Search, Security, Send, Warning } from '@mui/icons-material';
 import { ChatEmptyState } from './ChatEmptyState'
 import { isLocalInstall, openFolderChat } from '../lib/openFolder'
 import { VoiceButton } from './VoiceButton'
@@ -44,10 +45,12 @@ import { ApplyProgressStrip } from './ApplyProgressStrip'
 import type { ApplyProgress } from '../lib/applyProgress'
 import { applyStageLabel } from '../lib/applyProgress'
 import { migrateLocalApplied, splitPendingChanges, supersededKeysByMessage } from '../lib/diffChange'
-import { applyChanges as runApply, applyFailureCopy, notifyApplied } from '../hooks/useApplyChange'
 import { ToolActivityFeed } from './ToolActivityFeed'
 import { finalizeTrail, modelFamily, turnWallMs } from '../lib/toolActivity'
 import type { ToolRow } from '../types'
+import { thinkingPreview } from '../lib/thinkingPreview'
+import { useStickToBottom } from '../lib/useStickToBottom'
+import { ScrollToLatestButton } from './ScrollToLatestButton'
 
 function snapshotTools(sessionId: string): ToolRow[] | undefined {
   const rows = finalizeTrail(useAppStore.getState().toolActivity[sessionId]?.rows ?? [])
@@ -98,360 +101,6 @@ function ModelCostIndicator({ cost }: { cost?: number }) {
         <AttachMoney key={`e${i}`} sx={{ fontSize: 11, opacity: 0.2, marginLeft: '-3px' }} />
       ))}
     </span>
-  )
-}
-
-// ── Apply All Button — applies every unapplied change across all messages ─────
-function ApplyAllButton({ messages, sessionId, sessionFiles, setSessionFiles }: {
-  messages: any[]
-  sessionId: string
-  sessionFiles: SessionFile[]
-  setSessionFiles: (files: SessionFile[]) => void
-}) {
-  const [applying, setApplying] = useState(false)
-  const [done, setDone]         = useState(false)
-  const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set())
-  const [applyProgress, setApplyProgress] = useState<ApplyProgress | null>(null)
-  const [applyStartedAt, setApplyStartedAt] = useState(0)
-
-  // Fetch applied IDs from DB on mount + re-sync when individual cards apply changes
-  useEffect(() => {
-    const fetchApplied = () => {
-      migrateLocalApplied(sessionId)
-        .catch(() => {})
-        .finally(() => {
-          api.surgical.getApplied(sessionId)
-            .then(({ applied_ids }: { applied_ids: string[] }) => setAppliedIds(new Set(applied_ids)))
-            .catch(() => {})
-        })
-    }
-    fetchApplied()
-    window.addEventListener('sai-applied-refresh', fetchApplied)
-    return () => window.removeEventListener('sai-applied-refresh', fetchApplied)
-  }, [sessionId])
-
-  // Collect all messages with surgical data
-  const pendingMessages = messages.filter(m =>
-    (m.message_type === 'natural_result' || m.message_type === 'surgical_result') &&
-    m.surgical_data
-  )
-
-  if (pendingMessages.length === 0) return null
-
-  // Count only UNAPPLIED real diffs — same classifier as the click handler
-  // (ghost/no-op diffs + local applied/skipped + DB applied are excluded).
-  // QA-blocked changes are NOT bulk-applyable: the per-row checkbox disables them
-  // (see InlineDiffCard), so Apply All must respect the same gate. We track clean
-  // (applyable) vs flagged (QA-blocked) separately so the button can show the split.
-  const latestByFile = new Map<string, string>()
-  for (const msg of pendingMessages) {
-    try {
-      const parsed: SmartResult = JSON.parse(msg.surgical_data)
-      for (const fileData of Object.values(parsed.changes_by_file || {})) {
-        const name = (fileData as any)?.filename
-        if (name) latestByFile.set(name, msg.id)
-      }
-    } catch {}
-  }
-  let cleanChanges   = 0
-  let flaggedChanges = 0
-  const fileSet      = new Set<string>()
-  for (const msg of pendingMessages) {
-    try {
-      const result: SmartResult = JSON.parse(msg.surgical_data)
-      for (const [fname, fd] of Object.entries(result.changes_by_file || {})) {
-        const name = (fd as any)?.filename || fname
-        if (latestByFile.get(name) !== msg.id) continue
-        const { clean, flagged } = splitPendingChanges(
-          (fd as any)?.changes || [],
-          appliedIds,
-          sessionId,
-        )
-        cleanChanges   += clean.length
-        flaggedChanges += flagged.length
-        if (clean.length > 0) fileSet.add(fname)
-      }
-      // new_files are not edits — don't count them as changes to apply
-    } catch {}
-  }
-  const totalFiles = fileSet.size
-
-  // Nothing clean to bulk-apply → hide the button (flagged changes stay visible
-  // on their individual cards for manual review).
-  if (cleanChanges + flaggedChanges === 0) return null
-
-  const handleApplyAll = async () => {
-    const started = Date.now()
-    clientLog('apply_all_started', {
-      cleanChanges,
-      flaggedChanges,
-      totalFiles,
-    }, sessionId)
-    setApplying(true)
-    setApplyStartedAt(started)
-    setApplyProgress({
-      stage: 'reading',
-      label: applyStageLabel('reading'),
-      detail: `Preparing ${cleanChanges} change${cleanChanges !== 1 ? 's' : ''} across ${totalFiles} file${totalFiles !== 1 ? 's' : ''}…`,
-      fraction: 0,
-    })
-    let wroteDisk = false
-    let appliedFiles   = 0
-    let failed         = 0
-    let appliedChanges = 0
-    let rescuedChanges = 0
-    let failedChanges  = 0
-    let skippedLocked  = 0
-    let firstFailReason = ''
-    let fileCursor = 0
-
-    const markPromises: Promise<any>[] = []
-    const latestByFile = new Map<string, string>()
-    for (const msg of pendingMessages) {
-      try {
-        const parsed: SmartResult = JSON.parse(msg.surgical_data)
-        for (const fname of Object.keys(parsed.changes_by_file || {})) {
-          if (fname) latestByFile.set(fname, msg.id)
-        }
-      } catch {}
-    }
-    try {
-      for (const msg of pendingMessages) {
-        let result: SmartResult
-        try { result = JSON.parse(msg.surgical_data) } catch { continue }
-
-        // Apply edits per file
-        for (const [, fileData] of Object.entries(result.changes_by_file || {})) {
-          const fd = fileData as any
-          if (!fd?.changes?.length) continue
-          if (fd.filename && latestByFile.get(fd.filename) !== msg.id) continue
-          // ── file_id recovery net ──────────────────────────────────────
-          // Apply is keyed on the session_files row id. A pipeline producer
-          // that never persisted its content emits file_id: "" — this used to
-          // `continue` here, so Apply All skipped the file in total silence
-          // and the user was told "Applied 0 changes" or nothing at all.
-          // Recover the id by filename; only if that also fails do we count
-          // it as a real, reported failure. Proven in session d021ff07.
-          const fdFileId: string =
-            fd.file_id ||
-            sessionFiles.find(f => f.filename === fd.filename)?.id ||
-            ''
-          if (!fdFileId) {
-            failed++
-            clientLog('apply_all_missing_file_id', {
-              filename: fd.filename || '',
-            }, sessionId)
-            if (!firstFailReason) {
-              firstFailReason =
-                `${fd.filename || 'file'} is not attached to this session ` +
-                `(no file id) — re-upload it and apply again`
-            }
-            continue
-          }
-          // Only bulk-apply QA-clean real diffs that are not already applied
-          // (DB or local) or skipped — same splitPendingChanges as the label.
-          const { clean, flagged } = splitPendingChanges(
-            fd.changes,
-            appliedIds,
-            sessionId,
-          )
-          const applyChanges = [...clean, ...flagged]
-          if (applyChanges.length === 0) continue
-          // Mutual exclusion with individual diff-card Apply buttons — see
-          // fileApplyLock.ts for the proven race this closes. If a diff card
-          // is already applying this exact file right now, skip it this
-          // round rather than racing on a stale content snapshot; it will
-          // simply no longer need Apply All once the other apply finishes.
-          if (!acquireApplyLock(fdFileId)) {
-            skippedLocked++
-            clientLog('apply_all_file_lock_busy', {
-              filename: fd.filename || '',
-              fileId: fdFileId,
-            }, sessionId)
-            continue
-          }
-          fileCursor += 1
-          const fileFracBase = totalFiles > 0 ? (fileCursor - 1) / totalFiles : 0
-          const fileFracStep = totalFiles > 0 ? 1 / totalFiles : 1
-          try {
-            setApplyProgress({
-              stage: 'reading',
-              label: applyStageLabel('reading'),
-              detail: `File ${fileCursor}/${totalFiles}: reading ${fd.filename}…`,
-              fraction: fileFracBase + fileFracStep * 0.15,
-            })
-            const current = await api.sessionFiles.get(sessionId, fdFileId)
-            setApplyProgress({
-              stage: 'applying',
-              label: applyStageLabel('applying'),
-              detail: `File ${fileCursor}/${totalFiles}: applying ${applyChanges.length} change${applyChanges.length !== 1 ? 's' : ''} to ${fd.filename}…`,
-              fraction: fileFracBase + fileFracStep * 0.45,
-            })
-            const outcome = await runApply({
-              sessionId,
-              filename: fd.filename,
-              fileId: fdFileId,
-              changes: applyChanges,
-              fileContent: current.content,
-              mode: 'all',
-            })
-            const applied = outcome.raw
-            if (applied.modified_content) {
-              setApplyProgress({
-                stage: 'saving',
-                label: applyStageLabel('saving'),
-                detail: `File ${fileCursor}/${totalFiles}: saving ${fd.filename}…`,
-                fraction: fileFracBase + fileFracStep * 0.8,
-              })
-              const saved = await api.sessionFiles.update(sessionId, fdFileId, applied.modified_content,
-                `Applied ${applyChanges.length} change${applyChanges.length !== 1 ? 's' : ''}`)
-              if (saved?.written_to_disk) wroteDisk = true
-              appliedFiles++
-              appliedChanges += applied.applied_count ?? applyChanges.length
-              rescuedChanges += applied.rescued_count ?? 0
-              // Truthful accounting: the engine reports exactly which changes
-              // failed — those stay UNAPPLIED so they remain visible/retryable.
-              // Exception: "already_applied" entries are a structural
-              // idempotency check (new_code already found in current file
-              // content, done server-side — see surgical_editor.py), not a
-              // real failure. Without this split, a change already applied
-              // via a different diff card / a stale change.id would fail
-              // every Apply All forever and keep showing as available.
-              const allFailed = applied.failed_changes || []
-              const alreadyAppliedIds = new Set(
-                allFailed.filter((f: any) => f.already_applied).map((f: any) => f.change_id).filter(Boolean)
-              )
-              const realFailed = allFailed.filter((f: any) => !f.already_applied)
-              const failedIds = new Set(realFailed.map((f: any) => f.change_id).filter(Boolean))
-              failedChanges += realFailed.length
-              if (realFailed.length > 0 && !firstFailReason) {
-                firstFailReason = applyFailureCopy(realFailed[0]?.code) || realFailed[0]?.detail || realFailed[0]?.reason || ''
-              }
-              for (const ch of applyChanges) {
-                if (ch?.id && (alreadyAppliedIds.has(ch.id) || !failedIds.has(ch.id))) {
-                  markPromises.push(api.surgical.markApplied(sessionId, ch.id).catch(() => {}))
-                }
-              }
-            }
-            setApplyProgress({
-              stage: 'applying',
-              label: applyStageLabel('applying'),
-              detail: `File ${fileCursor}/${totalFiles}: finished ${fd.filename}`,
-              fraction: fileFracBase + fileFracStep,
-            })
-          } catch (e: any) {
-            failed++
-            clientLog('apply_all_file_failed', {
-              filename: fd.filename || '',
-              fileId: fdFileId,
-              error: String(e?.message || e).slice(0, 240),
-            }, sessionId)
-            if (!firstFailReason) firstFailReason = e?.message || ''
-          } finally {
-            releaseApplyLock(fdFileId)
-          }
-        }
-      }
-
-      // Refresh file list
-      setApplyProgress({
-        stage: 'finishing',
-        label: applyStageLabel('finishing'),
-        detail: 'Refreshing session files…',
-        fraction: 0.95,
-      })
-      const fresh = await api.sessionFiles.list(sessionId)
-      setSessionFiles(fresh)
-
-      // Wait for all DB marks to land before telling diff cards refresh
-      setApplyProgress({
-        stage: 'marking',
-        label: applyStageLabel('marking'),
-        detail: 'Recording applied status…',
-        fraction: 0.98,
-      })
-      await Promise.all(markPromises)
-
-      const rescuedNote = rescuedChanges > 0 ? ` (${rescuedChanges} AI-rescued)` : ''
-      const lockedNote = skippedLocked > 0
-        ? ` (${skippedLocked} file${skippedLocked !== 1 ? 's' : ''} skipped — already being applied elsewhere, try Apply All again in a moment)`
-        : ''
-      clientLog('apply_all_finished', {
-        appliedFiles,
-        appliedChanges,
-        failedFiles: failed,
-        failedChanges,
-        skippedLocked,
-        rescuedChanges,
-        elapsedMs: Date.now() - started,
-        firstFailReason: firstFailReason.slice(0, 200),
-      }, sessionId)
-      if (failed === 0 && failedChanges === 0) {
-        if (appliedFiles === 0 && skippedLocked > 0) {
-          toast.error(`Nothing applied — every clean file is currently being applied elsewhere. Try again in a moment.`)
-        } else {
-          const dest = wroteDisk ? 'Written to disk' : 'Saved to the session copy'
-          toast.success(
-            `${dest}. Applied ${appliedChanges} change${appliedChanges !== 1 ? 's' : ''} across ` +
-            `${appliedFiles} file${appliedFiles !== 1 ? 's' : ''}${rescuedNote}${lockedNote}`
-          )
-          notifyApplied()
-          if (skippedLocked === 0) setDone(true)
-        }
-      } else if (failedChanges > 0) {
-        toast.error(
-          `Applied ${appliedChanges}${rescuedNote}, but ${failedChanges} ` +
-          `change${failedChanges !== 1 ? 's' : ''} could not be applied${lockedNote}`,
-          firstFailReason ? firstFailReason.slice(0, 200) : undefined
-        )
-        notifyApplied()
-      } else {
-        toast.error(
-          `Applied ${appliedFiles} file(s) — ${failed} file(s) failed entirely${lockedNote}`,
-          firstFailReason ? firstFailReason.slice(0, 200) : undefined
-        )
-      }
-    } catch (e: any) {
-      clientLog('apply_all_crashed', {
-        error: String(e?.message || e).slice(0, 240),
-        elapsedMs: Date.now() - started,
-      }, sessionId)
-      toast.error(e.message || 'Apply all failed')
-    } finally {
-      setApplying(false)
-      setApplyProgress(null)
-    }
-  }
-
-  if (done) return null
-
-  return (
-    <div className="flex flex-col gap-1.5 min-w-0">
-      {applying && applyProgress && (
-        <ApplyProgressStrip
-          progress={applyProgress}
-          startedAt={applyStartedAt}
-          className="min-w-[260px] max-w-[420px]"
-        />
-      )}
-      <button
-        onClick={handleApplyAll}
-        disabled={applying}
-        className="flex items-center gap-2 px-3.5 py-2 rounded-xl border text-[12px] font-medium transition-all
-                   bg-success/10 border-success/30 text-success
-                   hover:bg-success/20 hover:border-success/50 hover:text-success
-                   disabled:opacity-50 disabled:cursor-wait"
-      >
-        <DoneAll sx={{ fontSize: 14 }} />
-        {applying
-          ? (applyProgress?.label || 'Applying…')
-          : flaggedChanges > 0
-            ? `Apply All  ·  ${cleanChanges} clean change${cleanChanges !== 1 ? 's' : ''} ` +
-              `(${flaggedChanges} QA-flagged, apply individually)`
-            : `Apply All  ·  ${cleanChanges} change${cleanChanges !== 1 ? 's' : ''} across ${totalFiles} file${totalFiles !== 1 ? 's' : ''}`
-        }
-      </button>
-    </div>
   )
 }
 
@@ -601,6 +250,13 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { ms
             <span className="text-[10px] text-faint opacity-0 group-hover:opacity-100 transition-opacity">{time}</span>
           </div>
           <p className="text-[13px] text-muted">Created plan: {planTitle || 'Plan'}</p>
+          <button
+            type="button"
+            className="mt-2 text-[12px] font-semibold text-accent hover:underline"
+            onClick={() => useAppStore.getState().setPlanTabOpen(true)}
+          >
+            Open plan
+          </button>
         </div>
       </div>
     )
@@ -791,31 +447,15 @@ const Message = React.memo(MessageImpl, (prev, next) => (
 // ── Streaming bubble with thinking trail ──────────────────
 // ── Claude Thinking Block ─────────────────────────────────
 function ThinkingBlock({ text, isStreaming, sessionId, label }: { text: string; isStreaming: boolean; sessionId?: string; label?: string }) {
-  const [expanded, setExpanded] = useState(isStreaming)
-  // Tracks whether the user has explicitly clicked the toggle for *this*
-  // streaming turn. Claude's thinking often fires several thinking_start/
-  // thinking_end pairs within one turn (one pair per phase — e.g. think,
-  // call the web_search tool during Research, think again, answer). Each
-  // pair used to flip `isStreaming` false→true, and the old effect below
-  // force-synced `expanded` to match on *every* flip — wiping out whatever
-  // the user had just clicked open or closed. That's the "thinking keeps
-  // closing/resetting" bug, worst during Research because native web
-  // search is exactly what injects those extra mid-turn phase toggles.
-  //
-  // Fix: only ever auto-*expand* on the rising edge (thinking resumes) and
-  // only if the user hasn't touched the toggle yet this turn. Never
-  // auto-collapse mid-stream — a real end-of-turn unmounts this whole
-  // component (see StreamingBubble's isStreaming-gated render + the
-  // separate isStreaming={false} instance used for finalized messages), so
-  // there is nothing to reset once the turn truly ends.
-  const userToggledRef = useRef(false)
+  const [expanded, setExpanded] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
   const followRef = useRef(true)
   const adjustingRef = useRef(false)
 
-  useEffect(() => {
-    if (isStreaming && !userToggledRef.current) setExpanded(true)
-  }, [isStreaming])
+  const preview = useMemo(
+    () => (isStreaming && !expanded ? thinkingPreview(text) : ''),
+    [text, isStreaming, expanded],
+  )
 
   useEffect(() => {
     if (!isStreaming || !expanded) return
@@ -835,7 +475,6 @@ function ThinkingBlock({ text, isStreaming, sessionId, label }: { text: string; 
   }, [text, isStreaming, expanded])
 
   const handleToggle = () => {
-    userToggledRef.current = true
     setExpanded(prev => {
       const next = !prev
       clientLog('thinking_block_toggled', { expanded: next, isStreaming }, sessionId || '')
@@ -870,7 +509,9 @@ function ThinkingBlock({ text, isStreaming, sessionId, label }: { text: string; 
   return (
     <div className="mb-3">
       <button
+        type="button"
         onClick={handleToggle}
+        aria-expanded={expanded}
         className="flex items-center gap-2 text-xs text-purple hover:text-purple transition-colors"
       >
         <span className={`transform transition-transform duration-200 ${expanded ? 'rotate-90' : ''}`}>▶</span>
@@ -883,6 +524,22 @@ function ThinkingBlock({ text, isStreaming, sessionId, label }: { text: string; 
           <span>{label || 'Reasoning'} ({text.length.toLocaleString()} characters)</span>
         )}
       </button>
+      {isStreaming && !expanded && preview && (
+        <button
+          type="button"
+          onClick={handleToggle}
+          tabIndex={-1}
+          aria-hidden
+          className="mt-1 ml-5 block w-[calc(100%-1.25rem)] cursor-pointer text-left"
+        >
+          <span className="thinking-fade flex h-[2.9em] flex-col justify-end overflow-hidden whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.45] text-muted/80">
+            <span className="block">{preview}</span>
+          </span>
+        </button>
+      )}
+      {isStreaming && !expanded && staleSec > 0 && (
+        <div className="mt-1 ml-5 text-[11px] text-purple/80">Still working {staleSec}s</div>
+      )}
       {expanded && text && (
         <div ref={boxRef} className="mt-2 ml-5 pl-3 border-l-2 border-purple/30 text-[12px] text-muted/90 whitespace-pre-wrap max-h-80 overflow-y-auto overscroll-contain leading-relaxed font-mono">
           {text}
@@ -1320,7 +977,8 @@ export function ChatPanel() {
     applyPlanEvent, clearPlanTracker, setPlanTasks, setPlanRunId, setPlanPhase,
     pendingPlanQuestions,
     pendingChatInput, setPendingChatInput,
-    browserOpen, setBrowserOpen, composerAppend,
+    browserOpen, setBrowserOpen, planTabOpen, setPlanTabOpen, composerAppend,
+    planPhase, planMarkdown, planTasks,
     pickedElements, clearPickedElements, browserShots, clearBrowserShots,
     availableModels, refreshModels,
     setSettingsOpen, setSettingsInitialTab, setOpenFolderOpen,
@@ -1346,7 +1004,8 @@ export function ChatPanel() {
   // A question card belongs to one session; never carry it across a switch.
   useEffect(() => {
     useAppStore.getState().clearPendingPlanQuestions()
-  }, [activeSessions])
+    setPlanTabOpen(false)
+  }, [activeSessions, setPlanTabOpen])
 
   // Restore Chat Plan tracker on session switch / reload. Own slice — does
   // not read or write agentTasks.
@@ -1450,17 +1109,7 @@ export function ChatPanel() {
   // note there) so verifying a provider key in SettingsModal updates this
   // picker immediately, without needing a page reload.
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
-  const scrollContainerRef = useRef<HTMLDivElement>(null)
-  const contentRef = useRef<HTMLDivElement>(null)
-  const stickToBottomRef = useRef(true)
-  const adjustingRef = useRef(false)
-  const jumpToBottom = useCallback((el: HTMLElement | null) => {
-    if (!el) return
-    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) return
-    adjustingRef.current = true
-    el.scrollTop = el.scrollHeight
-    adjustingRef.current = false
-  }, [])
+  const { scrollRef, contentRef, showJump, repin } = useStickToBottom()
   // ── Agent Mode toggle (multi-agent task breakdown) ───────────────────────
   // Mode selector: Edit (default) | Ask | Plan | Agent.
   // Read localStorage at send time (not from a closure) so doStream never sees
@@ -1479,7 +1128,16 @@ export function ChatPanel() {
   const isPlanRun = planRun?.kind === 'plan'
   const hosted = !!settings?.is_hosted
   const localInstall = isLocalInstall(settings)
-  const view: 'chat' | 'browser' = browserOpen && !hosted ? 'browser' : 'chat'
+  const view: 'chat' | 'plan' | 'browser' = planTabOpen
+    ? 'plan'
+    : browserOpen && !hosted
+      ? 'browser'
+      : 'chat'
+  const showPlanTab = planPhase !== 'idle' || !!(planMarkdown || '').trim()
+  const planBadge = planTabBadge(planPhase, planTasks)
+  const activeRepoId = sessions.find((s) => s.id === activeSessions)?.repository_id
+  const activeRepoRow = repositories.find((r) => r.id === activeRepoId && !r.removed)
+  const repoMode = localInstall && !!activeRepoRow
 
   useEffect(() => {
     if (!localInstall) return
@@ -1704,33 +1362,9 @@ export function ChatPanel() {
     })
   }, [])
 
-  // Follow new output while the reader is at the bottom. A real scroll away
-  // pauses it. Our own scrollTop write is ignored so growth cannot unpin.
-  const showTranscript = messages.length > 0 || isStreaming
-  useEffect(() => {
-    const el = scrollContainerRef.current
-    const column = contentRef.current
-    if (!el || !column) return
-    const onScroll = () => {
-      if (adjustingRef.current) return
-      stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
-    }
-    el.addEventListener('scroll', onScroll, { passive: true })
-    const observer = new ResizeObserver(() => {
-      if (stickToBottomRef.current) jumpToBottom(el)
-    })
-    observer.observe(column)
-    if (stickToBottomRef.current) jumpToBottom(el)
-    return () => {
-      el.removeEventListener('scroll', onScroll)
-      observer.disconnect()
-    }
-  }, [showTranscript, jumpToBottom])
-
   // Load session files when session changes
   useEffect(() => {
-    stickToBottomRef.current = true
-    jumpToBottom(scrollContainerRef.current)
+    repin()
     // Concurrent sessions: no abort on switch — streams continue in background
     setResumableRun(null)  // stale banner never survives a session switch
     setCreditPause(null)
@@ -1819,7 +1453,7 @@ export function ChatPanel() {
       setSessionFiles([])
       clearAgentTasks()
     }
-  }, [activeSessions, jumpToBottom])
+  }, [activeSessions, repin])
 
   // Poll Anthropic until credits restore; only then enable the Resume button.
   useEffect(() => {
@@ -3204,11 +2838,10 @@ export function ChatPanel() {
     }
     setError(null)
     if (overrideText === undefined) clearDraft()
-    stickToBottomRef.current = true
-    jumpToBottom(scrollContainerRef.current)
+    repin()
     const sessionId = await ensureSession()
     launchFresh(sessionId, payload, messages.length === 0)
-  }, [input, isStreaming, settings, activeSessions, pastedBlocks, pickedElements, browserShots, doStream, fileRequest, draftKey, messages.length, launchFresh, jumpToBottom])
+  }, [input, isStreaming, settings, activeSessions, pastedBlocks, pickedElements, browserShots, doStream, fileRequest, draftKey, messages.length, launchFresh, repin])
 
   // handleSend's identity changes with the draft and stream state. Message is
   // memoized on onRetryWithQA, so a fresh callback would re-render every row
@@ -3327,22 +2960,37 @@ export function ChatPanel() {
           <span className="text-sm font-semibold text-ink">
             SurgicalAI
           </span>
-          {!hosted && (
-            <div className="flex items-center gap-0.5 ml-1">
+          <div className="flex items-center gap-0.5 ml-1">
               <button
                 type="button"
-                onClick={() => { setBrowserOpen(false) }}
+                onClick={() => { setPlanTabOpen(false); setBrowserOpen(false) }}
                 className={`text-[12px] font-semibold px-2 py-0.5 rounded-md ${view === 'chat' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
               >
                 Chat
               </button>
+              {showPlanTab && (
+                <button
+                  type="button"
+                  onClick={() => { setPlanTabOpen(true); setBrowserOpen(false) }}
+                  className={`text-[12px] font-semibold px-2 py-0.5 rounded-md relative ${view === 'plan' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
+                >
+                  Plan
+                  {planBadge.kind !== 'none' && planBadge.count > 0 && (
+                    <span className="ml-1 rounded-full bg-accent/20 px-1.5 text-[10px] text-accent tabular-nums">
+                      {planBadge.count}
+                    </span>
+                  )}
+                </button>
+              )}
+              {!hosted && (
               <button
                 type="button"
-                onClick={() => setBrowserOpen(true)}
+                onClick={() => { setBrowserOpen(true); setPlanTabOpen(false) }}
                 className={`text-[12px] font-semibold px-2 py-0.5 rounded-md ${view === 'browser' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
               >
                 Browser
               </button>
+              )}
               {view === 'browser' && (
                 <button
                   type="button"
@@ -3354,7 +3002,6 @@ export function ChatPanel() {
                 </button>
               )}
             </div>
-          )}
         </div>
         <div className="flex items-center gap-1.5">
           {activeSessions && (
@@ -3480,8 +3127,13 @@ export function ChatPanel() {
 
       {view === 'browser' ? (
         <BrowserTab />
+      ) : view === 'plan' ? (
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <PlanTab sessionId={activeSessions} />
+        </div>
       ) : (
-      <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto" style={{ overflowAnchor: 'none' }}>
+      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto" style={{ overflowAnchor: 'none' }}>
         {!isPlanRun ? <BuildRunHeader sessionId={activeSessions} /> : null}
         {messages.length === 0 && !isStreaming ? (
           <div className="min-h-full flex flex-col">
@@ -3576,7 +3228,6 @@ export function ChatPanel() {
                 }}
               />
             )}
-            <PlanCard />
             {activeSessions && provisionalEdits[activeSessions] && (
               <div className="px-4">
                 <InlineDiffCard result={provisionalEdits[activeSessions]} sessionId={activeSessions} />
@@ -3637,6 +3288,8 @@ export function ChatPanel() {
           </div>
         )}
       </div>
+      <ScrollToLatestButton visible={showJump} streaming={isStreaming} onClick={repin} />
+      </div>
       )}
 
       {view !== 'browser' && (
@@ -3644,11 +3297,12 @@ export function ChatPanel() {
       {/* Apply All — single click to apply every pending change across all files */}
       {activeSessions && !isStreaming && (
         <div className="px-3 pt-2 flex-shrink-0">
-          <ApplyAllButton
+          <ChangesStatusBar
             messages={messages}
             sessionId={activeSessions}
             sessionFiles={sessionFiles}
             setSessionFiles={setSessionFiles}
+            repoMode={repoMode}
           />
         </div>
       )}

@@ -90,13 +90,13 @@ function TodoRow({ task, phase }: { task: PlanTask; phase: string }) {
   )
 }
 
-export function PlanCard() {
+export function PlanCard({ defaultDocOpen = false }: { defaultDocOpen?: boolean }) {
   const planTasks = useAppStore((s) => s.planTasks)
   const planPhase = useAppStore((s) => s.planPhase)
   const planMarkdown = useAppStore((s) => s.planMarkdown)
   const planTitle = useAppStore((s) => s.planTitle)
-  const { busy, downloading, build, stop, download } = usePlanBuild()
-  const [docOpen, setDocOpen] = useState(false)
+  const { busy, downloading, build, stop, download, planBuildError } = usePlanBuild()
+  const [docOpen, setDocOpen] = useState(defaultDocOpen)
   const [todosOpen, setTodosOpen] = useState(planPhase !== 'complete')
 
   useEffect(() => {
@@ -131,10 +131,15 @@ export function PlanCard() {
             disabled={action.disabled}
             onClick={build}
           >
-            {busy ? 'Building…' : action.label}
+            {busy ? 'Building…' : (planBuildError && action.kind === 'build' ? 'Try again' : action.label)}
           </button>
         ) : null}
       </div>
+      {planBuildError ? (
+        <div className="mx-3 mb-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
+          {planBuildError}
+        </div>
+      ) : null}
 
       <div className="px-3 py-3">
         <h3 className="text-[14px] font-semibold text-ink leading-snug">{planTitle || 'Plan'}</h3>

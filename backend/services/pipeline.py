@@ -1117,6 +1117,31 @@ def pick_no_edits_notice(
     return "no_edits_silent", None
 
 
+# Tags whose body becomes a tool call. Every stream site and the recovery
+# path must use this so the lists cannot drift apart again.
+CONTEXT_TAG_KINDS = (
+    "search", "filereq", "github", "history", "aws", "git",
+    "websearch", "mcp", "local", "repo", "preview",
+)
+# Claude natural stream does not register websearch tags.
+CLAUDE_CONTEXT_TAG_KINDS = tuple(k for k in CONTEXT_TAG_KINDS if k != "websearch")
+
+
+def recover_stopped_context_tag(state, full_response, tag_buf, tag_defs, capture):
+    """(kind, data) for a tag the stop sequence halted before it closed, else None."""
+    if not state.startswith("in_"):
+        return None
+    kind = state[3:]
+    if kind not in CONTEXT_TAG_KINDS or kind not in tag_defs:
+        return None
+    m = re.search(re.escape(tag_defs[kind]["open"]) + r"(.*)", full_response, re.DOTALL)
+    body = m.group(1) if m else tag_buf
+    result = capture(kind, body)
+    if result is None:
+        return None
+    return result
+
+
 def resolve_file_request_batch(
     fnames_req,
     requested_files,
@@ -20140,7 +20165,7 @@ async def run_natural_pipeline_stream(
                                                 # starts with JSON ('[' or '{'). An AWS command
                                                 # starts with "aws" or "intent". context_tag_looks_real
                                                 # is that check. Anything else is prose.
-                                                if (_tag_name in ("search", "filereq", "github", "history", "aws", "git", "mcp", "local")
+                                                if (_tag_name in CLAUDE_CONTEXT_TAG_KINDS
                                                         and not _ctx_shape_checked):
                                                     _ctx_stripped = tag_buf.lstrip()
                                                     if _ctx_stripped:
@@ -20176,7 +20201,7 @@ async def run_natural_pipeline_stream(
                                                 if _pd is not None:
                                                     edit_plan_data = _pd
                                                 _break_stream = True
-                                            elif _tag_name in ("search", "filereq", "github", "history", "aws", "git", "mcp", "local"):
+                                            elif _tag_name in CLAUDE_CONTEXT_TAG_KINDS:
                                                 pending_tool = _capture_request(_tag_name, _content)
                                                 _break_stream = True
 
@@ -20544,7 +20569,7 @@ async def run_natural_pipeline_stream(
                                             # Claude branch above — same proven bug, session
                                             # 71737af0: a model quoting its own tag syntax in
                                             # prose must not trap the rest of its real text). ──
-                                            if (_tag_name in ("search", "filereq", "github", "history", "aws", "git", "websearch", "mcp", "local")
+                                            if (_tag_name in CONTEXT_TAG_KINDS
                                                     and not _ctx_shape_checked):
                                                 _ctx_stripped = tag_buf.lstrip()
                                                 if _ctx_stripped:
@@ -20579,7 +20604,7 @@ async def run_natural_pipeline_stream(
                                             if _pd is not None:
                                                 edit_plan_data = _pd
                                             _break_stream = True
-                                        elif _tag_name in ("search", "filereq", "github", "history", "aws", "git", "websearch", "mcp", "local"):
+                                        elif _tag_name in CONTEXT_TAG_KINDS:
                                             pending_tool = _capture_request(_tag_name, _content)
                                             _break_stream = True
                                         state = "normal"
@@ -20687,18 +20712,7 @@ async def run_natural_pipeline_stream(
             # ── Recover a context-request tag the stop_sequence halted before closing ──
             if pending_tool is None and state.startswith("in_"):
                 _uc = state[3:]
-                if _uc in ("search", "filereq", "github", "history", "aws", "git", "websearch", "mcp", "local"):
-                    _ucm = re.search(
-                        re.escape(TAG_DEFS[_uc]["open"]) + r"(.*)",
-                        full_response, re.DOTALL)
-                    _ucb = _ucm.group(1) if _ucm else tag_buf
-                    pending_tool = _capture_request(_uc, _ucb)
-                    if pending_tool is not None:
-                        state = "normal"
-                        tag_buf = ""
-                        _dlog("agent_request_tag_recovered",
-                              session_id=session_id, user_id=user_id, turn=_turn, kind=_uc)
-                elif _uc == "plan" and edit_plan_data is None:
+                if _uc == "plan" and edit_plan_data is None:
                     # Same stop_sequence truncation as above, but for <edit_plan>.
                     # Proven root cause (session d8f0ed39): a fully-formed plan
                     # was silently discarded here because "plan" was missing
@@ -20717,6 +20731,15 @@ async def run_natural_pipeline_stream(
                         _dlog("agent_plan_tag_recovered",
                               session_id=session_id, user_id=user_id, turn=_turn,
                               plan_items=len(_pd))
+                else:
+                    _recovered = recover_stopped_context_tag(
+                        state, full_response, tag_buf, TAG_DEFS, _capture_request)
+                    if _recovered is not None:
+                        pending_tool = _recovered
+                        state = "normal"
+                        tag_buf = ""
+                        _dlog("agent_request_tag_recovered",
+                              session_id=session_id, user_id=user_id, turn=_turn, kind=_uc)
 
             # ── Grok native tool-calls → existing producer variables ──────
             if _is_grok_model(arch_model) and _grok_tc_acc is not None and _grok_tc_acc.has_calls():
@@ -22549,7 +22572,7 @@ async def run_natural_pipeline_stream(
                           session_id=session_id, user_id=user_id,
                           plan_items=len(edit_plan_data) if edit_plan_data else 0)
 
-            elif state.startswith("in_") and state[3:] in ("search", "filereq", "github", "history", "aws", "git", "websearch", "mcp"):
+            elif state.startswith("in_") and state[3:] in CONTEXT_TAG_KINDS:
                 # ── Safety net for a stuck context-request tag ──────────────
                 # PROVEN BUG (session 71737af0): unlike in_edit/in_file/in_plan
                 # above, this branch had NO recovery/surface path at all before
