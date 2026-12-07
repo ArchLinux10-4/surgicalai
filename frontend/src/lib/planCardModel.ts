@@ -12,10 +12,26 @@ function normalizeText(text: string): string {
   return (text || '').replace(/\s+/g, ' ').trim()
 }
 
+function proseLinesOutsideFences(text: string): string[] {
+  const lines = text.split('\n')
+  const out: string[] = []
+  let inFence = false
+  for (const line of lines) {
+    const t = line.trim()
+    if (/^```/.test(t)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    out.push(line)
+  }
+  return out
+}
+
 export function planOverview(markdown: string, max = 280): string {
   const body = planBody(markdown)
   if (!body) return ''
-  const blocks = body.split(/\n\s*\n/)
+  const blocks = proseLinesOutsideFences(body).join('\n').split(/\n\s*\n/)
   for (const block of blocks) {
     const line = block.split('\n').find((l) => {
       const s = l.trim()
@@ -24,7 +40,6 @@ export function planOverview(markdown: string, max = 280): string {
       if (/^[-*+]\s/.test(s)) return false
       if (/^>\s/.test(s)) return false
       if (/^\|/.test(s)) return false
-      if (/^```/.test(s)) return false
       if (/^\d+\.\s/.test(s)) return false
       return true
     })

@@ -273,12 +273,14 @@ async def run_grok_ask_plan_native_stream(
     dlog = dlog or _noop_dlog
     t0 = time.time()
 
+    _eff_mode = (mode or "ask").strip().lower()
     tools = build_grok_agent_tools(
         mode=mode, github_enabled=gh_nat_enabled, history_enabled=history_enabled,
         aws_enabled=aws_enabled, websearch_enabled=websearch_enabled,
         mcp_enabled=mcp_enabled, repo_enabled=repo_enabled,
         git_enabled=git_enabled,
         local_enabled=local_enabled,
+        diagram_enabled=(_eff_mode == "ask"),
         dlog=dlog, session_id=session_id, user_id=user_id,
     )
 
@@ -551,6 +553,8 @@ async def run_grok_ask_plan_native_stream(
                 dlog("grok_agent_tool_progress", session_id=session_id,
                      user_id=user_id, tool_round=tool_round, summary=sum_prog[:200],
                      mode=mode)
+            for _df in translated.diagram_fences or []:
+                yield _sse({"type": "token", "content": _emit_prose("\n\n" + _df + "\n\n")})
 
             if translated.blocked_reason:
                 dlog("grok_ask_plan_native_blocked", session_id=session_id,

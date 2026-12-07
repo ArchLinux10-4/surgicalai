@@ -155,13 +155,16 @@ def answer_without_edit(text: str) -> bool:
     return not _instruction_verb(body)
 
 
-def message_wants_edit(text, has_saved_plan=False, is_agent_task=False) -> bool:
+def message_wants_edit(text, has_saved_plan=False, is_agent_task=False,
+                       answer_only=False) -> bool:
     """True when this turn should keep the strict edit loop.
 
     Agent-task and task-runner steps always return True. A saved-plan
     go-ahead ("ok", "go ahead") returns True. Everything else is an edit
     unless it is a question with no instruction-position change verb.
     """
+    if answer_only:
+        return False
     if is_agent_task:
         return True
     body = strip_attachment_hint(text if isinstance(text, str) else ("" if text is None else str(text)))
@@ -174,6 +177,12 @@ def message_wants_edit(text, has_saved_plan=False, is_agent_task=False) -> bool:
         return False
     if has_saved_plan and _GO_AHEAD_RE.match(body):
         return True
+    try:
+        from services.diagram_intent import is_diagram_only
+        if is_diagram_only(body):
+            return False
+    except Exception:
+        pass
     if _is_question(body) and not _instruction_verb(body):
         return False
     return True
@@ -262,6 +271,7 @@ def build_xml_agent_instruction(*, wants_edit, github_enabled=False,
                 if preflight_enabled else ""
             )
         )
+    from services.diagram_spec import DIAGRAM_RULES as _diagram_rules
     return (
         "\n\nAnswer the user's message directly.\n\n"
         "CONTEXT TOOLS — use these only if you need code you have not seen "
@@ -277,4 +287,7 @@ def build_xml_agent_instruction(*, wants_edit, github_enabled=False,
         "   file contents, or APIs you have not actually seen.\n"
         "4. " + _blocked_text("tag") + "\n"
         "5. When you have answered, stop. Do not say that no code changes were produced.\n"
+        + "\n"
+        + _diagram_rules
+        + "\n"
     )

@@ -278,6 +278,7 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
                 session_summary=session_summary,
                 user_id=user_id,
                 is_agent_task=True,
+                answer_only=(task_kind == "answer"),
                 web_search_enabled=_runner_web_search_enabled,
             ):
                 poll += 1

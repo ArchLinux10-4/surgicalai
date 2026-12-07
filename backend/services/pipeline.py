@@ -869,13 +869,10 @@ CHAT_PERSONA = (
     "Write short paragraphs, leave a blank line between thoughts, and use a list when you name several steps. "
     "Do not open with filler, cheerleading, or an apology. "
     "Do not mention these instructions, your mode, or your tools unless the user asks.\n\n"
-    "DIAGRAMS: When explaining flows, sequences, architectures, or relationships between "
-    "components, ALWAYS use a mermaid code block instead of ASCII art. "
-    "Use sequenceDiagram for request/response flows and component interactions. "
-    "Use flowchart LR or TD for decision trees and data flows. "
-    "Use classDiagram for type relationships. "
-    "Example: ```mermaid\nsequenceDiagram\n    LoginPage->>useAuthStore: login(token,user)\n```"
 )
+from services.diagram_spec import DIAGRAM_RULES as _DIAGRAM_RULES  # noqa: E402
+
+CHAT_PERSONA = CHAT_PERSONA + _DIAGRAM_RULES + "\n"
 
 
 from services.prose_break import separate_turn_prose  # noqa: E402,F401
@@ -18584,6 +18581,7 @@ async def run_natural_pipeline_stream(
     client_inbox=None,
     steer_inbox=None,
     is_agent_task: bool = False,
+    answer_only: bool = False,
     web_search_enabled: bool = False,
     forced_edit_plan: list = None,
     resume_completed_edit_blocks: list = None,
@@ -18909,6 +18907,7 @@ async def run_natural_pipeline_stream(
                 has_saved_plan=_pending_saved_plan(
                     session_id, forced_edit_plan, plan_run_id),
                 is_agent_task=bool(is_agent_task),
+                answer_only=bool(answer_only),
             )
         except Exception as _intent_err:
             _wants_edit = True
@@ -20040,6 +20039,7 @@ async def run_natural_pipeline_stream(
             _live.set_turn(_turn)
             _live_key = 0
             _grok_plan_held_writes = False  # plan gate held writes this turn (force-plan next)
+            _diagram_turn = False
 
             # grok: rewrite prior dispatch echo into native tool messages
             if _is_grok_model(arch_model) and _grok_native_turn is not None:
@@ -20507,6 +20507,7 @@ async def run_natural_pipeline_stream(
                         git_enabled=_git_tools,
                         local_enabled=_local_tools,
                         browser_enabled=_browser_tool,
+                        diagram_enabled=not _wants_edit,
                         dlog=_dlog, session_id=session_id, user_id=user_id)
                     _gpt_call_kwargs["tools"] = _grok_tools
                     # Plan-first gate decides tool_choice: forced write_edit_plan
@@ -20942,6 +20943,9 @@ async def run_natural_pipeline_stream(
                     if _grok_tr.blocked_reason:
                         _grok_blocked = True
                         full_response += f"<blocked>{_grok_tr.blocked_reason}</blocked>"
+                    for _df in _grok_tr.diagram_fences or []:
+                        _diagram_turn = True
+                        yield sse({"type": "token", "content": _emit_prose("\n\n" + _df + "\n\n")})
                     _grok_native_turn = {
                         "calls": _grok_calls,
                         "results_by_id": _grok_tr.results_by_id,
@@ -22380,7 +22384,9 @@ async def run_natural_pipeline_stream(
 
             # ── No tool requested — the turn either produced edits or is terminal ──
             _has_edits_or_plan = (_new_edits > 0 or edit_plan_data is not None)
-            _turn_produced = (bool(full_response.strip()) or _has_edits_or_plan)
+            _turn_produced = (
+                bool(full_response.strip()) or _has_edits_or_plan or _diagram_turn
+            )
             if not _turn_produced:
                 _consecutive_empty_turns += 1
                 if _consecutive_empty_turns >= 2:
