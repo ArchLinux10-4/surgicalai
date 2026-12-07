@@ -1467,6 +1467,16 @@ deployWatch: {
   },
 }
 // ─── Image Studio (GPT image generation & editing) ─────────────────────────
+export interface ImageApplied {
+  model?: string | null
+  size?: string | null
+  quality?: string | null
+  background?: string | null
+  output_format?: string | null
+  action?: string | null
+  revised_prompt?: string | null
+}
+
 export interface ImageStudioResult {
   ok: boolean
   image_base64?: string
@@ -1475,6 +1485,8 @@ export interface ImageStudioResult {
   error_code?: string
   detail?: string
   response_id?: string // OpenAI response id — chain follow-up edits onto it
+  applied?: ImageApplied
+  notes?: string[]
 }
 
 /** Calls the Image Studio backend. Errors come back as { ok:false, detail }
@@ -1485,10 +1497,16 @@ export function generateImage(body: {
   images?: { base64: string; mime: string }[] // up to 5 reference images
   image_base64?: string // legacy single-image compat
   image_mime?: string
-  quality?: string // low | medium | high — omitted means auto
+  quality?: string // low | medium | high | xhigh | max — omitted means auto
   size?: string // auto | 1024x1024 | 1536x1024 | 1024x1536 | 2048x2048 | WIDTHxHEIGHT (multiples of 16)
   output_format?: string // png | jpeg | webp
   previous_response_id?: string // multi-turn editing: edit the previous result
+  image_model?: string
+  background?: string
+  output_compression?: number
+  action?: string
+  complexity?: string
+  moderation?: string
 }): Promise<ImageStudioResult> {
   return request<ImageStudioResult>('/images/generate', {
     method: 'POST',

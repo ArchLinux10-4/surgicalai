@@ -24,9 +24,12 @@ Design rules:
 - Never raises to the client unhandled: all errors return structured JSON.
 """
 import base64
+import hashlib
+import json
 import logging
 import re
 import time
+from dataclasses import dataclass
 
 import httpx
 from fastapi import APIRouter, Request
@@ -40,6 +43,7 @@ logger = logging.getLogger("image_studio")
 router = APIRouter()
 
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
+OPENAI_FILES_URL = "https://api.openai.com/v1/files"
 IMAGE_MODEL = "gpt-5.5"          # default — battle-tested, never changed
 IMAGE_TOOL_MODEL = "gpt-image-2"  # pinned: accepts custom WIDTHxHEIGHT sizes on the tool
 ALLOWED_IMAGE_MODELS = {
@@ -59,6 +63,37 @@ MAX_INPUT_IMAGES = 5  # API supports multiple input_image items; cap for sanity
 ALLOWED_QUALITIES = {"low", "medium", "high", "auto"}
 ALLOWED_SIZES = {"auto", "1024x1024", "1536x1024", "1024x1536", "2048x2048"}
 ALLOWED_OUTPUT_FORMATS = {"png", "jpeg", "webp"}
+ALLOWED_BACKGROUNDS = {"transparent", "opaque"}
+ALLOWED_ACTIONS = {"generate", "edit"}
+ALLOWED_COMPLEXITY = {"low", "medium", "high"}
+OPTIONAL_TOOL_PARAMS = (
+    "background",
+    "output_compression",
+    "complexity",
+    "moderation",
+    "action",
+    "safety_identifier",
+    "quality",
+    "size",
+    "output_format",
+)
+
+
+@dataclass(frozen=True)
+class ImageToolModel:
+    qualities: frozenset
+    complexity: bool
+
+
+_BASE_Q = frozenset(ALLOWED_QUALITIES)
+_TOP_Q = _BASE_Q | {"xhigh", "max"}
+IMAGE_TOOL_MODELS = {
+    "gpt-image-2": ImageToolModel(_BASE_Q, False),
+    "gpt-image-2.5-flare": ImageToolModel(_TOP_Q, False),
+    "gpt-image-2.5-sunburst": ImageToolModel(_TOP_Q, False),
+    "gpt-image-2.6-flare": ImageToolModel(_TOP_Q, True),
+    "gpt-image-2.6-sunburst": ImageToolModel(_TOP_Q, True),
+}
 
 _SIZE_RE = re.compile(r"^(\d{2,4})x(\d{2,4})$")
 
@@ -96,6 +131,16 @@ class ImageRequest(BaseModel):
     size: str | None = None  # auto | presets | WIDTHxHEIGHT (16px grid, gpt-image-2 rules)
     output_format: str | None = None  # docs: png | jpeg | webp
     previous_response_id: str | None = None  # multi-turn editing (docs: resp_…)
+    image_model: str | None = None
+    background: str | None = None
+    output_compression: int | None = None
+    action: str | None = None
+    complexity: str | None = None
+    moderation: str | None = None
+
+
+def _flag(name: str) -> bool:
+    return (get_setting(name, "") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _dlog(msg: str) -> None:
@@ -170,79 +215,201 @@ def _validate(body: ImageRequest) -> dict | None:
                 "Start a new session (↺ New session) and try again.",
             )
         _dlog(f"previous_response_id ok={rid}")
+    if body.action == "edit" and not images and not body.previous_response_id:
+        return _error(
+            "action_needs_image",
+            "Edit needs an uploaded image or an existing version.",
+        )
     return None
 
 
-def _build_payload(body: ImageRequest) -> dict:
-    """Builds the official Responses API payload.
+def _build_tool(body: ImageRequest) -> tuple[dict, list[str]]:
+    notes: list[str] = []
+    model = body.image_model if body.image_model in IMAGE_TOOL_MODELS else IMAGE_TOOL_MODEL
+    if body.image_model and model != body.image_model:
+        _dlog(f"image_model ignored value={body.image_model!r}")
+    caps = IMAGE_TOOL_MODELS[model]
+    tool: dict = {"type": "image_generation", "model": model}
 
-    Docs contract:
-      - tools: [{"type": "image_generation"}]
-      - input image: {"type": "input_image", "image_url": "data:<mime>;base64,<b64>"}
-      - action left at default "auto": docs state "edit" errors when no image
-        is in context, so "auto" is the safe, documented default for both modes.
-    """
-    # Resolve model: user pick if whitelisted, else safe default
+    q = body.quality
+    if q and q != "auto":
+        if q in caps.qualities:
+            tool["quality"] = q
+            _dlog(f"quality applied={q}")
+        elif q in ("xhigh", "max"):
+            tool["quality"] = "high"
+            notes.append(f"{q} quality needs GPT Image 2.5 or newer; used high.")
+        else:
+            _dlog(f"quality ignored value={q!r}")
+
+    if body.size and body.size != "auto" and _size_allowed(body.size):
+        tool["size"] = body.size
+        _dlog(f"size applied={body.size}")
+    elif body.size and body.size != "auto":
+        _dlog(f"size ignored value={body.size!r}")
+
+    fmt = body.output_format if body.output_format in ALLOWED_OUTPUT_FORMATS else None
+    if body.output_format and fmt is None:
+        _dlog(f"output_format ignored value={body.output_format!r}")
+    if body.background == "transparent":
+        tool["background"] = "transparent"
+        if fmt == "jpeg":
+            fmt = "png"
+            notes.append("Transparent background needs PNG or WebP; used PNG.")
+    elif body.background == "opaque":
+        tool["background"] = "opaque"
+    if fmt:
+        tool["output_format"] = fmt
+        _dlog(f"output_format applied={fmt}")
+
+    c = body.output_compression
+    if isinstance(c, int) and not isinstance(c, bool):
+        c = max(0, min(100, c))
+        if tool.get("output_format") in ("jpeg", "webp") and c != 100:
+            tool["output_compression"] = c
+            _dlog(f"output_compression applied={c}")
+        elif c != 100:
+            _dlog(f"output_compression ignored format={tool.get('output_format', 'png')}")
+
+    if body.action in ALLOWED_ACTIONS:
+        tool["action"] = body.action
+        _dlog(f"action applied={body.action}")
+    if body.complexity in ALLOWED_COMPLEXITY:
+        if caps.complexity:
+            tool["complexity"] = body.complexity
+            _dlog(f"complexity applied={body.complexity}")
+        else:
+            notes.append("Complexity needs GPT Image 2.6; ignored.")
+    if body.moderation == "low":
+        tool["moderation"] = "low"
+        _dlog("moderation applied=low")
+    return tool, notes
+
+
+def _build_request(
+    body: ImageRequest,
+    file_ids: list[str] | None = None,
+    safety_identifier: str | None = None,
+) -> tuple[dict, list[str]]:
     resolved_model = body.model if body.model in ALLOWED_IMAGE_MODELS else IMAGE_MODEL
-    _dlog(f"model_resolution requested={body.model!r} resolved={resolved_model} rejected={body.model not in ALLOWED_IMAGE_MODELS and body.model is not None}")
+    _dlog(
+        f"model_resolution requested={body.model!r} resolved={resolved_model} "
+        f"rejected={body.model not in ALLOWED_IMAGE_MODELS and body.model is not None}"
+    )
 
     content: list[dict] = [{"type": "input_text", "text": body.prompt.strip()}]
     images = _normalize_images(body)
-    for idx, img in enumerate(images):
-        data_url = f"data:{img.mime};base64,{img.base64}"
-        content.append({"type": "input_image", "image_url": data_url})
-    _dlog(f"content_items text=1 images={len(images)}")
+    if file_ids and len(file_ids) == len(images):
+        for fid in file_ids:
+            content.append({"type": "input_image", "file_id": fid})
+    else:
+        for img in images:
+            data_url = f"data:{img.mime};base64,{img.base64}"
+            content.append({"type": "input_image", "image_url": data_url})
+    _dlog(f"content_items text=1 images={len(images)} file_ids={bool(file_ids)}")
 
-    # Quality, size, output_format are official tool options (docs: size/quality/
-    # format on the tool object). Whitelist-validated; anything unexpected is
-    # ignored so a bad value can never break generation.
-    tool: dict = {"type": "image_generation", "model": IMAGE_TOOL_MODEL}
-    if body.quality:
-        if body.quality in ALLOWED_QUALITIES and body.quality != "auto":
-            tool["quality"] = body.quality
-            _dlog(f"quality applied={body.quality}")
-        else:
-            _dlog(f"quality ignored value={body.quality!r}")
-    if body.size:
-        if body.size != "auto" and _size_allowed(body.size):
-            tool["size"] = body.size
-            _dlog(f"size applied={body.size}")
-        else:
-            _dlog(f"size ignored value={body.size!r}")
-    if body.output_format:
-        if body.output_format in ALLOWED_OUTPUT_FORMATS:
-            tool["output_format"] = body.output_format
-            _dlog(f"output_format applied={body.output_format}")
-        else:
-            _dlog(f"output_format ignored value={body.output_format!r}")
-
+    tool, notes = _build_tool(body)
     payload = {
         "model": resolved_model,
         "input": [{"role": "user", "content": content}],
         "tools": [tool],
-        # Docs: "To force the image generation tool call, you can set the
-        # parameter tool_choice to {"type": "image_generation"}". Without this
-        # the model may legally answer in text (design chat) instead of
-        # generating — observed in production. Text now only appears on refusal.
         "tool_choice": {"type": "image_generation"},
     }
-
-    # Multi-turn editing (docs: "Multi-turn editing" / previous_response_id):
-    # chain this turn onto the prior response so the model edits its own
-    # last output with full conversation context. Validated in _validate().
     if body.previous_response_id:
         payload["previous_response_id"] = body.previous_response_id.strip()
+    if safety_identifier:
+        payload["safety_identifier"] = safety_identifier
 
     _dlog(
-        f"payload model={resolved_model} input_images={len(images)} "
-        f"prompt_len={len(body.prompt)} quality={tool.get('quality', 'auto')} "
-        f"size={tool.get('size', 'auto')} format={tool.get('output_format', 'png')} "
-        f"chained={bool(body.previous_response_id)} tool_choice=image_generation"
+        f"payload model={resolved_model} tool_model={tool.get('model')} "
+        f"input_images={len(images)} prompt_len={len(body.prompt)} "
+        f"quality={tool.get('quality', 'auto')} size={tool.get('size', 'auto')} "
+        f"format={tool.get('output_format', 'png')} background={tool.get('background', 'auto')} "
+        f"complexity={tool.get('complexity', 'auto')} chained={bool(body.previous_response_id)} "
+        f"tool_choice=image_generation"
     )
-    return payload
+    return payload, notes
 
 
-def _extract_result(data: dict) -> dict:
+def _build_payload(
+    body: ImageRequest,
+    file_ids: list[str] | None = None,
+    safety_identifier: str | None = None,
+) -> dict:
+    return _build_request(body, file_ids, safety_identifier)[0]
+
+
+def _parse_openai_error(body_text: str) -> dict:
+    try:
+        d = json.loads(body_text)
+        e = d.get("error") if isinstance(d, dict) else None
+        return e if isinstance(e, dict) else {}
+    except Exception:
+        return {}
+
+
+def _delete_files(file_ids: list[str], api_key: str) -> None:
+    for fid in file_ids:
+        try:
+            httpx.delete(
+                f"{OPENAI_FILES_URL}/{fid}",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=30,
+            )
+        except Exception as e:
+            _dlog(f"file_delete_failed id={fid} err={e}")
+
+
+def _upload_input_files(images: list[InputImage], api_key: str) -> list[str] | None:
+    uploaded: list[str] = []
+    for idx, img in enumerate(images):
+        try:
+            raw = base64.b64decode(img.base64, validate=True)
+        except Exception:
+            _delete_files(uploaded, api_key)
+            return None
+        ext = (img.mime or "image/png").split("/")[-1].replace("jpeg", "jpg")
+        try:
+            resp = httpx.post(
+                OPENAI_FILES_URL,
+                headers={"Authorization": f"Bearer {api_key}"},
+                data={"purpose": "vision"},
+                files={"file": (f"input{idx}.{ext}", raw, img.mime)},
+                timeout=60,
+            )
+        except Exception as e:
+            _dlog(f"file_upload_network_failed idx={idx} err={e}")
+            _delete_files(uploaded, api_key)
+            return None
+        if resp.status_code != 200:
+            _dlog(f"file_upload_failed idx={idx} status={resp.status_code} body={resp.text[:200]}")
+            _delete_files(uploaded, api_key)
+            return None
+        try:
+            fid = resp.json().get("id")
+        except Exception:
+            fid = None
+        if not fid:
+            _delete_files(uploaded, api_key)
+            return None
+        uploaded.append(fid)
+    return uploaded
+
+
+def _post_responses(payload: dict, api_key: str):
+    return httpx.post(
+        OPENAI_RESPONSES_URL,
+        json=payload,
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=REQUEST_TIMEOUT_S,
+    )
+
+
+def _extract_result(
+    data: dict,
+    tool: dict | None = None,
+    notes: list[str] | None = None,
+) -> dict:
     """Extracts image and/or text from a Responses API result.
 
     Docs contract: response.output is a list; image results are items with
@@ -255,8 +422,10 @@ def _extract_result(data: dict) -> dict:
 
     image_b64 = None
     output_format = "png"
+    call_item = None
     for item in output:
         if item.get("type") == "image_generation_call":
+            call_item = item
             status = item.get("status")
             _dlog(f"image_generation_call status={status}")
             if item.get("result"):
@@ -280,6 +449,18 @@ def _extract_result(data: dict) -> dict:
         f"response_id={response_id or 'MISSING'}"
     )
 
+    t = tool or {}
+    call = call_item or {}
+    applied = {
+        "model": t.get("model"),
+        "size": call.get("size") or t.get("size"),
+        "quality": call.get("quality") or t.get("quality"),
+        "background": call.get("background") or t.get("background"),
+        "output_format": call.get("output_format") or t.get("output_format") or "png",
+        "action": call.get("action") or t.get("action"),
+        "revised_prompt": call.get("revised_prompt"),
+    }
+
     if image_b64:
         return {
             "ok": True,
@@ -287,7 +468,13 @@ def _extract_result(data: dict) -> dict:
             "image_mime": f"image/{output_format}",
             "text": text,
             "response_id": response_id,
+            "applied": applied,
+            "notes": notes or [],
         }
+    err = call.get("error")
+    if isinstance(err, dict) and err and not image_b64:
+        tool_model = t.get("model")
+        return _map_api_error(200, json.dumps({"error": err}), tool_model)
     if text:
         # tool_choice forces the image tool, so reaching here means the model
         # refused (e.g. content policy). Surface its explanation — the
@@ -299,9 +486,11 @@ def _extract_result(data: dict) -> dict:
     )
 
 
-def _map_api_error(status_code: int, body_text: str) -> dict:
+def _map_api_error(status_code: int, body_text: str, tool_model: str | None = None) -> dict:
     """Maps documented OpenAI error responses to actionable messages."""
     lower = body_text.lower()
+    err = _parse_openai_error(body_text)
+
     if status_code == 403 and "verified" in lower:
         return _error(
             "org_not_verified",
@@ -310,6 +499,43 @@ def _map_api_error(status_code: int, body_text: str) -> dict:
             "click Verify Organization. Note: access can take ~15 minutes to "
             "propagate after verifying; generating a fresh API key can help.",
         )
+
+    if err.get("code") == "moderation_blocked":
+        detail = (
+            "The request was blocked by OpenAI's content policy. "
+            "Adjust the prompt or image and try again."
+        )
+        md = err.get("moderation_details")
+        if isinstance(md, dict):
+            stage = md.get("moderation_stage") or "unknown"
+            cats = md.get("categories") or []
+            if cats:
+                detail += f" (blocked at the {stage} stage: {', '.join(cats)})"
+        return _error("moderation_blocked", detail)
+
+    if status_code == 400:
+        param = str(err.get("param") or "").lower()
+        msg = str(err.get("message") or "").lower()
+        for p in OPTIONAL_TOOL_PARAMS:
+            if p in param or (
+                ("unknown parameter" in msg or "unsupported parameter" in msg) and p in msg
+            ):
+                return _error(
+                    "param_unsupported",
+                    f"OpenAI rejected the '{p}' option for this request. "
+                    "Reset it and try again.",
+                )
+
+    if (
+        tool_model
+        and tool_model.lower() in lower
+        and status_code in (400, 403, 404)
+    ):
+        return _error(
+            "image_model_unavailable",
+            f"Your OpenAI key cannot use {tool_model}. Choose GPT Image 2 and try again.",
+        )
+
     if "moderation" in lower or "content_policy" in lower or "safety" in lower:
         return _error(
             "moderation_blocked",
@@ -358,15 +584,32 @@ def generate_image(body: ImageRequest, request: Request):
             "No OpenAI API key configured. Add one in Settings to use Image Studio.",
         )
 
-    payload = _build_payload(body)
+    audit_images = _normalize_images(body)
+    file_ids = None
+    if audit_images and _flag("image_studio_use_file_ids"):
+        file_ids = _upload_input_files(audit_images, api_key)
+
+    safety_id = (
+        hashlib.sha256(f"surgicalai:{user_id}".encode()).hexdigest()
+        if user_id
+        else None
+    )
+    payload, notes = _build_request(body, file_ids=file_ids, safety_identifier=safety_id)
+    tool = payload["tools"][0]
+    tool_model = tool.get("model")
+
     started = time.time()
+    resp = None
     try:
-        resp = httpx.post(
-            OPENAI_RESPONSES_URL,
-            json=payload,
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=REQUEST_TIMEOUT_S,
-        )
+        resp = _post_responses(payload, api_key)
+        if (
+            resp.status_code == 400
+            and "safety_identifier" in payload
+            and "safety_identifier" in resp.text.lower()
+        ):
+            _dlog("retry_without_safety_identifier")
+            payload.pop("safety_identifier", None)
+            resp = _post_responses(payload, api_key)
     except httpx.TimeoutException:
         return _error(
             "timeout",
@@ -375,37 +618,43 @@ def generate_image(body: ImageRequest, request: Request):
         )
     except Exception as e:
         return _error("network_error", f"Could not reach OpenAI: {e}")
+    finally:
+        if file_ids and _flag("image_studio_delete_uploads"):
+            _delete_files(file_ids, api_key)
+
+    if resp is None:
+        return _error("network_error", "Could not reach OpenAI.")
 
     elapsed = time.time() - started
     _dlog(f"openai_response status={resp.status_code} elapsed={elapsed:.1f}s")
 
     if resp.status_code != 200:
-        return _map_api_error(resp.status_code, resp.text)
+        return _map_api_error(resp.status_code, resp.text, tool_model)
 
     try:
         data = resp.json()
     except Exception:
         return _error("bad_json", "OpenAI returned an unreadable response.")
 
-    # Responses API can also report failure inside a 200 body.
     if data.get("status") == "failed":
         err = (data.get("error") or {}).get("message", "unknown error")
         _dlog(f"response_status=failed error={err[:200]}")
-        return _map_api_error(200, err)
+        return _map_api_error(200, err, tool_model)
 
-    result = _extract_result(data)
+    result = _extract_result(data, tool, notes)
 
-    # Audit trail: one greppable line per completed call — who spent what.
-    # Wrapped so a logging hiccup can never break a successful generation.
-    audit_images = _normalize_images(body)
     try:
         _dlog(
-            f"audit user_id={user_id} model={payload['model']} ok={result.get('ok')} "
+            f"audit user_id={user_id} model={payload['model']} "
+            f"image_model={tool_model} ok={result.get('ok')} "
             f"mode={'edit' if audit_images else 'generate'} "
             f"input_images={len(audit_images)} "
             f"chained={bool(body.previous_response_id)} "
             f"quality={body.quality or 'auto'} size={body.size or 'auto'} "
-            f"format={body.output_format or 'png'} elapsed={elapsed:.1f}s "
+            f"format={body.output_format or 'png'} "
+            f"background={body.background or 'auto'} "
+            f"complexity={body.complexity or 'auto'} action={body.action or 'auto'} "
+            f"notes={len(notes)} elapsed={elapsed:.1f}s "
             f"image_b64_len={len(result.get('image_base64') or '')} "
             f"prompt={body.prompt.strip()[:120]!r}"
         )

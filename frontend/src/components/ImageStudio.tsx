@@ -1,5 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { generateImage, type ImageStudioResult } from '../api/client'
+import { generateImage, type ImageApplied, type ImageStudioResult } from '../api/client'
+import { ImageOptionsPanel } from './ImageOptionsPanel'
+import {
+  DEFAULT_IMAGE_OPTIONS,
+  patchOptions,
+  buildGenerateBody,
+  type ImageOptions,
+} from '../lib/imageOptions'
 import { computeMatchSize } from '../lib/imageSize'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -26,21 +33,6 @@ const MAX_UPLOAD_BYTES = 20 * 1024 * 1024 // must match backend cap
 const MAX_INPUT_IMAGES = 5 // up to 5 reference images per generation
 const ALLOWED_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 
-const SIZE_OPTIONS = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'match', label: 'Match upload (keep aspect ratio)' },
-  { value: '1024x1024', label: 'Square (1024×1024)' },
-  { value: '1536x1024', label: 'Landscape (1536×1024)' },
-  { value: '1024x1536', label: 'Portrait (1024×1536)' },
-  { value: '2048x2048', label: 'Large Square (2048×2048)' },
-] as const
-
-const FORMAT_OPTIONS = [
-  { value: 'png', label: 'PNG (lossless)' },
-  { value: 'jpeg', label: 'JPEG (faster)' },
-  { value: 'webp', label: 'WebP (smaller)' },
-] as const
-
 /** One completed generation/edit turn in the session. */
 interface Turn {
   prompt: string      // what the user asked for on this turn
@@ -48,6 +40,7 @@ interface Turn {
   mime: string        // resulting image mime
   text: string        // any accompanying model text
   responseId: string  // OpenAI response id — chain target for follow-ups
+  meta?: ImageApplied
 }
 
 function readImageDimensions(dataUrl: string): Promise<{ width: number; height: number }> {
@@ -76,9 +69,10 @@ export function ImageStudio() {
   const [isRefusal, setIsRefusal] = useState(false) // true => render "no image" warning style
   const [busy, setBusy] = useState(false)
   const [elapsed, setElapsed] = useState(0)
-  const [quality, setQuality] = useState('auto') // auto | low | medium | high
-  const [size, setSize] = useState('auto') // auto | match | 1024x1024 | 1536x1024 | 1024x1536 | 2048x2048
-  const [outputFormat, setOutputFormat] = useState('png') // png | jpeg | webp
+  const [opts, setOpts] = useState<ImageOptions>(DEFAULT_IMAGE_OPTIONS)
+  const onOptsChange = (patch: Partial<ImageOptions>) =>
+    setOpts(prev => patchOptions(prev, patch))
+  const [notice, setNotice] = useState('')
   const [model, setModel] = useState('gpt-5.5') // gpt-5.5 | gpt-5.6-sol | gpt-5.6-terra | gpt-5.6-luna
   const isAdmin = useAuthStore(s => s.user?.is_admin ?? false)
   const [dragging, setDragging] = useState(false) // drag-over visual feedback
@@ -88,7 +82,7 @@ export function ImageStudio() {
 
   const active: Turn | null = turns[activeIdx] ?? null
   const hasSession = turns.length > 0
-  const matchPreview = size === 'match'
+  const matchPreview = opts.size === 'match'
     ? computeMatchSize(inputImages[0]?.width, inputImages[0]?.height)
     : null
 
@@ -188,27 +182,18 @@ export function ImageStudio() {
     }
     setBusy(true)
     setError('')
+    setNotice('')
     setIsRefusal(false)
     try {
-      const resolvedSize = size === 'match'
-        ? computeMatchSize(inputImages[0]?.width, inputImages[0]?.height) ?? undefined
-        : size !== 'auto'
-          ? size
-          : undefined
-      const res: ImageStudioResult = await generateImage({
-        prompt: prompt.trim(),
-        model,
-        // First turn only: optional uploaded source images. Follow-up turns
-        // inherit image context through previous_response_id chaining.
-        images: !hasSession && inputImages.length > 0
-          ? inputImages.map(img => ({ base64: img.base64, mime: img.mime }))
-          : undefined,
-        // Omit defaults so the request stays byte-identical to before when unchanged.
-        quality: quality !== 'auto' ? quality : undefined,
-        size: resolvedSize,
-        output_format: outputFormat !== 'png' ? outputFormat : undefined,
-        previous_response_id: hasSession ? active!.responseId : undefined,
-      })
+      const res: ImageStudioResult = await generateImage(
+        buildGenerateBody(opts, {
+          prompt,
+          model,
+          images: inputImages,
+          hasSession,
+          previousResponseId: hasSession ? active!.responseId : undefined,
+        }),
+      )
       if (res.ok && res.image_base64) {
         const turn: Turn = {
           prompt: prompt.trim(),
@@ -216,7 +201,9 @@ export function ImageStudio() {
           mime: res.image_mime || 'image/png',
           text: res.text || '',
           responseId: res.response_id || '',
+          meta: res.applied,
         }
+        setNotice((res.notes ?? []).join(' '))
         // Branching: editing from an older version discards nothing — the new
         // turn is simply appended and becomes the active version. Both states
         // derive from the same snapshot so they can never disagree ("busy"
@@ -251,9 +238,8 @@ export function ImageStudio() {
     setActiveIdx(0)
     setError('')
     setIsRefusal(false)
-    setQuality('auto')
-    setSize('auto')
-    setOutputFormat('png')
+    setOpts(DEFAULT_IMAGE_OPTIONS)
+    setNotice('')
     setModel('gpt-5.5')
     // File inputs keep their last value even after state clears — wipe it so
     // re-uploading the same file still fires onChange.
@@ -364,21 +350,6 @@ export function ImageStudio() {
                     )}
 
                     <div className="flex flex-col gap-1.5">
-                      <label className="text-xs font-medium text-muted uppercase tracking-wide">Quality</label>
-                      <select
-                        value={quality}
-                        onChange={e => setQuality(e.target.value)}
-                        disabled={busy}
-                        className="w-full rounded-lg border border-border bg-base px-3 py-2 text-sm disabled:opacity-50 focus:outline-none focus:border-accent/60"
-                      >
-                        <option value="auto">Auto (model decides)</option>
-                        <option value="low">Low — fastest, cheapest</option>
-                        <option value="medium">Medium</option>
-                        <option value="high">High — best, priciest</option>
-                      </select>
-                    </div>
-
-                    <div className="flex flex-col gap-1.5">
                       <label className="text-xs font-medium text-muted uppercase tracking-wide">
                         Reference images <span className="font-normal">(optional, up to {MAX_INPUT_IMAGES})</span>
                       </label>
@@ -419,39 +390,15 @@ export function ImageStudio() {
                       )}
                     </div>
 
-                    <div className="flex gap-2">
-                      <div className="flex flex-col gap-1.5 flex-1">
-                        <label className="text-xs font-medium text-muted uppercase tracking-wide">Size</label>
-                        <select
-                          value={size}
-                          onChange={e => setSize(e.target.value)}
-                          disabled={busy}
-                          className="w-full rounded-lg border border-border bg-base px-3 py-2 text-sm disabled:opacity-50 focus:outline-none focus:border-accent/60"
-                        >
-                          {SIZE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </select>
-                        {size === 'match' && (
-                          <p className="text-[11px] text-muted">
-                            {inputImages.length === 0
-                              ? 'Upload an image to use Match.'
-                              : matchPreview
-                                ? `Output: ${matchPreview}${inputImages.length > 1 ? ' (from first upload)' : ''}.`
-                                : 'Dimensions unknown — output size falls back to Auto.'}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex flex-col gap-1.5 flex-1">
-                        <label className="text-xs font-medium text-muted uppercase tracking-wide">Format</label>
-                        <select
-                          value={outputFormat}
-                          onChange={e => setOutputFormat(e.target.value)}
-                          disabled={busy}
-                          className="w-full rounded-lg border border-border bg-base px-3 py-2 text-sm disabled:opacity-50 focus:outline-none focus:border-accent/60"
-                        >
-                          {FORMAT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </select>
-                      </div>
-                    </div>
+                    <ImageOptionsPanel
+                      variant="sidebar"
+                      opts={opts}
+                      onChange={onOptsChange}
+                      busy={busy}
+                      hasSession={false}
+                      hasImages={inputImages.length > 0}
+                      matchPreview={matchPreview}
+                    />
 
                     <button
                       onClick={run}
@@ -533,59 +480,37 @@ export function ImageStudio() {
                         rows={3}
                         className="w-full rounded-lg border border-border bg-base p-3 text-sm resize-none focus:outline-none focus:border-accent/60 focus:ring-1 focus:ring-accent/30"
                       />
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {isAdmin && (
-                        <select
-                          value={model}
-                          onChange={e => setModel(e.target.value)}
-                          disabled={busy}
-                          title="Model for the next edit"
-                          className="rounded-lg border border-border bg-base px-2 py-2 text-xs disabled:opacity-50 focus:outline-none focus:border-accent/60"
-                        >
-                          <option value="gpt-5.5">GPT-5.5</option>
-                          <option value="gpt-5.6-sol">5.6 Sol</option>
-                          <option value="gpt-5.6-terra">5.6 Terra</option>
-                          <option value="gpt-5.6-luna">5.6 Luna</option>
-                        </select>
+                      <ImageOptionsPanel
+                        variant="compact"
+                        opts={opts}
+                        onChange={onOptsChange}
+                        busy={busy}
+                        hasSession
+                        hasImages={false}
+                        leading={isAdmin ? (
+                          <select
+                            value={model}
+                            onChange={e => setModel(e.target.value)}
+                            disabled={busy}
+                            title="Model for the next edit"
+                            className="rounded-lg border border-border bg-base px-2 py-2 text-xs disabled:opacity-50 focus:outline-none focus:border-accent/60"
+                          >
+                            <option value="gpt-5.5">GPT-5.5</option>
+                            <option value="gpt-5.6-sol">5.6 Sol</option>
+                            <option value="gpt-5.6-terra">5.6 Terra</option>
+                            <option value="gpt-5.6-luna">5.6 Luna</option>
+                          </select>
+                        ) : null}
+                        trailing={(
+                          <button
+                            onClick={run}
+                            disabled={busy || !prompt.trim()}
+                            className="flex-1 px-4 py-2 rounded-lg bg-accent text-white text-sm font-medium disabled:opacity-50 hover:opacity-90 transition-opacity"
+                          >
+                            {busy ? `Applying… ${elapsed}s` : 'Apply edit'}
+                          </button>
                         )}
-                        <select
-                          value={quality}
-                          onChange={e => setQuality(e.target.value)}
-                          disabled={busy}
-                          title="Quality"
-                          className="rounded-lg border border-border bg-base px-2 py-2 text-xs disabled:opacity-50 focus:outline-none focus:border-accent/60"
-                        >
-                          <option value="auto">Auto</option>
-                          <option value="low">Low</option>
-                          <option value="medium">Medium</option>
-                          <option value="high">High</option>
-                        </select>
-                        <select
-                          value={size}
-                          onChange={e => setSize(e.target.value)}
-                          disabled={busy}
-                          title="Size"
-                          className="rounded-lg border border-border bg-base px-2 py-2 text-xs disabled:opacity-50 focus:outline-none focus:border-accent/60"
-                        >
-                          {SIZE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </select>
-                        <select
-                          value={outputFormat}
-                          onChange={e => setOutputFormat(e.target.value)}
-                          disabled={busy}
-                          title="Output format"
-                          className="rounded-lg border border-border bg-base px-2 py-2 text-xs disabled:opacity-50 focus:outline-none focus:border-accent/60"
-                        >
-                          {FORMAT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </select>
-                        <button
-                          onClick={run}
-                          disabled={busy || !prompt.trim()}
-                          className="flex-1 px-4 py-2 rounded-lg bg-accent text-white text-sm font-medium disabled:opacity-50 hover:opacity-90 transition-opacity"
-                        >
-                          {busy ? `Applying… ${elapsed}s` : 'Apply edit'}
-                        </button>
-                      </div>
+                      />
                       <span className="text-[11px] text-muted">Ctrl+Enter to apply · every edit is kept as a version</span>
                     </div>
                   </>
@@ -601,8 +526,37 @@ export function ImageStudio() {
                         src={`data:${active.mime};base64,${active.base64}`}
                         alt={`result v${activeIdx + 1}`}
                         className="max-w-full max-h-full object-contain rounded-lg border border-border shadow-lg"
+                        style={
+                          active.meta?.background === 'transparent'
+                            ? {
+                                backgroundImage:
+                                  'repeating-conic-gradient(#8884 0% 25%, transparent 0% 50%)',
+                                backgroundSize: '16px 16px',
+                              }
+                            : undefined
+                        }
                       />
                     </div>
+                    {[active.meta?.model, active.meta?.size, active.meta?.quality].filter(Boolean).length > 0 && (
+                      <p className="text-[11px] text-muted shrink-0">
+                        {[active.meta?.model, active.meta?.size, active.meta?.quality]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
+                    {notice && (
+                      <p className="text-[11px] text-muted shrink-0">{notice}</p>
+                    )}
+                    {active.meta?.revised_prompt && (
+                      <details className="shrink-0 text-sm">
+                        <summary className="text-muted cursor-pointer select-none">
+                          Model&apos;s rewritten prompt
+                        </summary>
+                        <p className="text-sm text-muted whitespace-pre-wrap break-words mt-1">
+                          {active.meta.revised_prompt}
+                        </p>
+                      </details>
+                    )}
                     {active.text && (
                       <p className="text-sm text-muted whitespace-pre-wrap break-words leading-relaxed shrink-0 max-h-[20%] overflow-y-auto">
                         {active.text}
