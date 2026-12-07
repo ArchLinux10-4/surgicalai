@@ -25,6 +25,7 @@ Design rules:
 """
 import base64
 import logging
+import re
 import time
 
 import httpx
@@ -40,6 +41,7 @@ router = APIRouter()
 
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
 IMAGE_MODEL = "gpt-5.5"          # default — battle-tested, never changed
+IMAGE_TOOL_MODEL = "gpt-image-2"  # pinned: accepts custom WIDTHxHEIGHT sizes on the tool
 ALLOWED_IMAGE_MODELS = {
     "gpt-5.5",
     "gpt-5.6-sol",
@@ -58,6 +60,24 @@ ALLOWED_QUALITIES = {"low", "medium", "high", "auto"}
 ALLOWED_SIZES = {"auto", "1024x1024", "1536x1024", "1024x1536", "2048x2048"}
 ALLOWED_OUTPUT_FORMATS = {"png", "jpeg", "webp"}
 
+_SIZE_RE = re.compile(r"^(\d{2,4})x(\d{2,4})$")
+
+
+def _size_allowed(size: str) -> bool:
+    if size in ALLOWED_SIZES:
+        return True
+    m = _SIZE_RE.match(size)
+    if not m:
+        return False
+    w, h = int(m.group(1)), int(m.group(2))
+    return (
+        w % 16 == 0
+        and h % 16 == 0
+        and max(w, h) <= 3840
+        and 655_360 <= w * h <= 8_294_400
+        and max(w, h) <= 3 * min(w, h)
+    )
+
 
 class InputImage(BaseModel):
     base64: str
@@ -73,7 +93,7 @@ class ImageRequest(BaseModel):
     image_base64: str | None = None   # bare base64, no data: prefix
     image_mime: str | None = None     # e.g. "image/jpeg"
     quality: str | None = None        # docs: low | medium | high | auto
-    size: str | None = None           # docs: auto | 1024x1024 | 1536x1024 | 1024x1536
+    size: str | None = None  # auto | presets | WIDTHxHEIGHT (16px grid, gpt-image-2 rules)
     output_format: str | None = None  # docs: png | jpeg | webp
     previous_response_id: str | None = None  # multi-turn editing (docs: resp_…)
 
@@ -176,7 +196,7 @@ def _build_payload(body: ImageRequest) -> dict:
     # Quality, size, output_format are official tool options (docs: size/quality/
     # format on the tool object). Whitelist-validated; anything unexpected is
     # ignored so a bad value can never break generation.
-    tool: dict = {"type": "image_generation"}
+    tool: dict = {"type": "image_generation", "model": IMAGE_TOOL_MODEL}
     if body.quality:
         if body.quality in ALLOWED_QUALITIES and body.quality != "auto":
             tool["quality"] = body.quality
@@ -184,7 +204,7 @@ def _build_payload(body: ImageRequest) -> dict:
         else:
             _dlog(f"quality ignored value={body.quality!r}")
     if body.size:
-        if body.size in ALLOWED_SIZES and body.size != "auto":
+        if body.size != "auto" and _size_allowed(body.size):
             tool["size"] = body.size
             _dlog(f"size applied={body.size}")
         else:

@@ -1486,7 +1486,7 @@ export function generateImage(body: {
   image_base64?: string // legacy single-image compat
   image_mime?: string
   quality?: string // low | medium | high — omitted means auto
-  size?: string // auto | 1024x1024 | 1536x1024 | 1024x1536
+  size?: string // auto | 1024x1024 | 1536x1024 | 1024x1536 | 2048x2048 | WIDTHxHEIGHT (multiples of 16)
   output_format?: string // png | jpeg | webp
   previous_response_id?: string // multi-turn editing: edit the previous result
 }): Promise<ImageStudioResult> {
