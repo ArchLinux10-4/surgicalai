@@ -62,6 +62,7 @@ import re
 import time
 from typing import Callable, Optional
 
+from services.best_practices import PLAN_FENCE_SYMBOL_RULES_SHORT
 from services.grok_agent_tools import (
     build_grok_agent_tools,
     build_grok_system_suffix,
@@ -132,7 +133,8 @@ def build_grok_ask_plan_reinforcement(mode: str) -> str:
             "PLAN QUESTIONS section, you MUST end with a fenced "
             "```implementation_plan JSON block "
             "listing every step as {\"filename\",\"symbol\",\"description\"}. "
-            "No edits — the fence is the machine-readable plan only."
+            + PLAN_FENCE_SYMBOL_RULES_SHORT
+            + " No edits — the fence is the machine-readable plan only."
         )
     return _GROK_ASK_PLAN_REINFORCEMENT_TMPL.format(
         label=label, plan_json=plan_json, plan_extra=plan_extra,

@@ -19,6 +19,27 @@ PLAN_BEST_PRACTICES = (
     "instead of guessing."
 )
 
+PLAN_FENCE_SYMBOL_RULES = (
+    "Symbol rules for the implementation_plan fence (each step is looked up by "
+    "filename + symbol; a step that cannot be found is flagged red):\n"
+    "- symbol must already exist in that file as a top-level function, class, "
+    "component or constant, or as Class.method. Copy it exactly from the provided code.\n"
+    "- Code inside a component (handlers, state, hooks, JSX) is not a top-level "
+    "symbol. Use the enclosing component as symbol and name the inner part in the description.\n"
+    "- Never use a concept or UI region as symbol (e.g. 'aspect ratio helpers'). "
+    "Something you are about to add does not exist yet; use the nearest existing "
+    "symbol that will contain it.\n"
+    "- In description, put one identifier or line that already exists next to the "
+    "change in backticks (not a new name). Pick something specific, not a common word.\n"
+    "- One step per filename + symbol; a repeat of the same pair is dropped. Merge all "
+    "changes inside one symbol into that step as a short list.\n"
+)
+PLAN_FENCE_SYMBOL_RULES_SHORT = (
+    "Each step's symbol must already exist in its file (use the enclosing component "
+    "for code inside one), its description must quote one existing identifier in "
+    "backticks, and there is one step per filename + symbol."
+)
+
 BUILD_BEST_PRACTICES = (
     "━━━ ENGINEERING RULES (ALL MODELS) ━━━\n"
     "- Do exactly what the request or plan step says. Every changed line must trace to it: "

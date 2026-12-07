@@ -277,6 +277,38 @@ def test_staged_file_flags_unknown_symbol_before_build(plan_db):
     assert ev["tasks"][0]["verdict"] == "unresolved"
 
 
+def test_tsx_component_and_concept_symbols_flagged_correctly(plan_db):
+    sid = plan_db["sid"]
+    tsx = (
+        "export function ImageStudio() {\n"
+        "  const onFiles = (files: FileList | null) => {}\n"
+        "  return <div />\n"
+        "}\n"
+    )
+    with plan_db["db"].get_db_ctx() as conn:
+        conn.execute(
+            "INSERT INTO session_files (id, session_id, filename, content, language) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (str(uuid.uuid4()), sid, "ImageStudio.tsx", tsx, "tsx"),
+        )
+        conn.commit()
+    text = (
+        "```implementation_plan\n"
+        "{\"steps\": ["
+        "{\"filename\": \"ImageStudio.tsx\", \"symbol\": \"ImageStudio\", "
+        "\"description\": \"Extend `onFiles` to read dimensions\"},"
+        "{\"filename\": \"ImageStudio.tsx\", \"symbol\": \"aspect ratio helpers\", "
+        "\"description\": \"Add helpers\"}"
+        "]}\n```"
+    )
+    ev = persist_plan_from_assistant_text(sid, text)
+    by_symbol = {t["symbol"]: t for t in ev["tasks"]}
+    assert by_symbol["ImageStudio"].get("verdict") != "unresolved"
+    assert by_symbol["ImageStudio"].get("result_summary") == ""
+    assert by_symbol["aspect ratio helpers"]["verdict"] == "unresolved"
+    assert "aspect ratio helpers" in (by_symbol["aspect ratio helpers"].get("result_summary") or "")
+
+
 def test_create_tasks_without_new_fields_still_inserts(plan_db):
     sid = plan_db["sid"]
     rows = create_tasks(sid, "run-agent", [{"title": "t1", "detail": "d", "kind": "code"}])
