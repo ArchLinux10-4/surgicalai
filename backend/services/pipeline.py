@@ -2611,7 +2611,47 @@ def _ollama_chat(messages: list, model: str, stream: bool = False):
     if stream:
         return resp
     data = resp.json()
+    try:
+        from services.usage_meter import record_manual
+        from services.usage_context import snapshot_usage_context
+        record_manual(
+            "ollama",
+            model,
+            input_tokens=int(data.get("prompt_eval_count") or 0),
+            output_tokens=int(data.get("eval_count") or 0),
+            ctx=snapshot_usage_context(),
+        )
+    except Exception:
+        pass
     return data["message"]["content"]
+
+
+def _record_gemini_stream_usage(chunk, model: str) -> None:
+    if chunk is None:
+        return
+    try:
+        from services.usage_meter import record_gemini_chunk
+        from services.usage_context import snapshot_usage_context
+        record_gemini_chunk(chunk, model, ctx=snapshot_usage_context())
+    except Exception:
+        pass
+
+
+def _record_ollama_stream_usage(data, model: str) -> None:
+    if not data:
+        return
+    try:
+        from services.usage_meter import record_manual
+        from services.usage_context import snapshot_usage_context
+        record_manual(
+            "ollama",
+            model,
+            input_tokens=int(data.get("prompt_eval_count") or 0),
+            output_tokens=int(data.get("eval_count") or 0),
+            ctx=snapshot_usage_context(),
+        )
+    except Exception:
+        pass
 
 
 # DEPRECATED: This prompt is superseded by SMART_ARCHITECT_SYSTEM and run_smart_pipeline_stream().
@@ -5619,9 +5659,11 @@ async def run_chat_stream(
                 thinking_config=thinking_cfg,
             )
             in_thinking = False
+            _last_gchunk = None
             async for gchunk in await gclient.aio.models.generate_content_stream(
                 model=chat_model, contents=gemini_contents, config=gcfg
             ):
+                _last_gchunk = gchunk
                 for gpart in (gchunk.candidates or [{}])[0].content.parts if (gchunk.candidates and gchunk.candidates[0].content) else []:
                     is_thought = getattr(gpart, "thought", False)
                     if is_thought:
@@ -5638,6 +5680,7 @@ async def run_chat_stream(
                             yield f"data: {json.dumps({'type': 'token', 'content': gpart.text})}\n\n"
             if in_thinking:
                 yield sse({"type": "thinking_end", "content": ""})
+            _record_gemini_stream_usage(_last_gchunk, chat_model)
         elif _is_gemini_model(chat_model):
             # Fallback: Gemini via OpenAI-compat (no native thinking)
             gclient_oai = _get_client_for_model(chat_model, user_id, session_id=session_id)
@@ -5653,11 +5696,13 @@ async def run_chat_stream(
             base_url = ollama_connect_url(get_setting("ollama_base_url", "http://localhost:11434"))
             ollama_model = chat_model.replace("ollama:", "") if chat_model.startswith("ollama:") else get_setting("ollama_model", "qwen2.5-coder:7b")
             in_thinking = False
+            _last_ollama = None
             with httpx.stream("POST", f"{base_url}/api/chat", json={"model": ollama_model, "messages": all_messages, "stream": True}, timeout=120) as resp:
                 for line in resp.iter_lines():
                     if line:
                         try:
                             data = json.loads(line)
+                            _last_ollama = data
                             token = data.get("message", {}).get("content", "")
                             while token:
                                 if not in_thinking:
@@ -5688,6 +5733,7 @@ async def run_chat_stream(
                             pass
             if in_thinking:
                 yield sse({"type": "thinking_end", "content": ""})
+            _record_ollama_stream_usage(_last_ollama, chat_model)
         elif _is_claude_model(chat_model):
             # ── Claude/Anthropic native streaming with thinking blocks ──
             anthropic_key = _get_anthropic_key(user_id)
@@ -12970,9 +13016,11 @@ Be warm, friendly, and encouraging. You're helping a person build something real
                     thinking_config=thinking_cfg,
                 )
                 in_thinking = False
+                _last_gchunk = None
                 async for gchunk in await gclient.aio.models.generate_content_stream(
                     model=chat_model, contents=gemini_msgs, config=gcfg
                 ):
+                    _last_gchunk = gchunk
                     for gpart in (gchunk.candidates or [{}])[0].content.parts if (gchunk.candidates and gchunk.candidates[0].content) else []:
                         is_thought = getattr(gpart, "thought", False)
                         if is_thought:
@@ -12989,6 +13037,7 @@ Be warm, friendly, and encouraging. You're helping a person build something real
                                 yield sse({"type": "token", "content": gpart.text})
                 if in_thinking:
                     yield sse({"type": "thinking_end", "content": ""})
+                _record_gemini_stream_usage(_last_gchunk, chat_model)
                 yield sse({"type": "done", "content": "", "model": _model_used})
                 return
             elif _should_use_ollama(chat_model):
@@ -12997,6 +13046,7 @@ Be warm, friendly, and encouraging. You're helping a person build something real
                 base_url = ollama_connect_url(get_setting("ollama_base_url", "http://localhost:11434"))
                 ollama_model = chat_model.replace("ollama:", "") if chat_model.startswith("ollama:") else get_setting("ollama_model", "qwen2.5-coder:7b")
                 in_thinking = False
+                _last_ollama = None
                 with httpx.stream("POST", f"{base_url}/api/chat",
                                   json={"model": ollama_model, "messages": msgs[-HISTORY_WINDOW:], "stream": True},
                                   timeout=120) as resp:
@@ -13004,6 +13054,7 @@ Be warm, friendly, and encouraging. You're helping a person build something real
                         if line:
                             try:
                                 data = json.loads(line)
+                                _last_ollama = data
                                 token = data.get("message", {}).get("content", "")
                                 while token:
                                     if not in_thinking:
@@ -13034,6 +13085,7 @@ Be warm, friendly, and encouraging. You're helping a person build something real
                                 pass
                 if in_thinking:
                     yield sse({"type": "thinking_end", "content": ""})
+                _record_ollama_stream_usage(_last_ollama, chat_model)
                 yield sse({"type": "done", "content": "", "model": _model_used})
                 return
 
@@ -14377,9 +14429,11 @@ USER REQUEST:
                 thinking_chunks = []
                 response_text_chunks = []
                 in_thinking = False
+                _last_gchunk = None
                 async for gchunk in await gclient.aio.models.generate_content_stream(
                     model=arch_model, contents=gemini_arch_msgs, config=gcfg
                 ):
+                    _last_gchunk = gchunk
                     for gpart in (gchunk.candidates or [{}])[0].content.parts if (gchunk.candidates and gchunk.candidates[0].content) else []:
                         is_thought = getattr(gpart, "thought", False)
                         if is_thought:
@@ -14397,6 +14451,7 @@ USER REQUEST:
                                 response_text_chunks.append(gpart.text)
                 if in_thinking:
                     yield sse({"type": "thinking_end", "content": ""})
+                _record_gemini_stream_usage(_last_gchunk, arch_model)
                 raw_gemini = "".join(response_text_chunks).strip()
                 # Strip markdown code fences if Gemini wrapped response
                 if raw_gemini.startswith("```"):

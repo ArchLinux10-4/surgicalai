@@ -76,6 +76,10 @@ if docker image inspect surgicalai:latest >/dev/null 2>&1; then
 fi
 
 docker image inspect surgicalai:latest >/dev/null 2>&1 && docker tag surgicalai:latest surgicalai:previous || true
+if [ -f backend/scripts/check_model_prices.py ]; then
+  (cd backend && PYTHONPATH=. python3 scripts/check_model_prices.py) || \
+    echo "WARNING: model price coverage check failed — see backend/data/PRICING.md"
+fi
 docker compose up -d --build
 
 wait_healthy() {

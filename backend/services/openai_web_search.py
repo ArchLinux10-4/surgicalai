@@ -323,23 +323,24 @@ def run_search(client: Any, query: str, *, model: str, context_size: str = "medi
         from services.api_retry import api_call_with_retry
 
         def _call():
-            return responses.create(
-                model=model,
-                input=[
-                    {"role": "system", "content": _SYSTEM},
-                    {"role": "user", "content": q},
-                ],
-                tools=[{
-                    "type": "web_search",
-                    "search_context_size": context_size or "medium",
-                    # Omitting this makes OpenAI assume the United States.
-                    "user_location": {"type": "approximate"},
-                }],
-                include=["web_search_call.action.sources"],
-                store=False,
-                max_output_tokens=1500,
-                timeout=TIMEOUT_S,
-            )
+            from services.usage_context import usage_purpose
+            with usage_purpose("web_search"):
+                return responses.create(
+                    model=model,
+                    input=[
+                        {"role": "system", "content": _SYSTEM},
+                        {"role": "user", "content": q},
+                    ],
+                    tools=[{
+                        "type": "web_search",
+                        "search_context_size": context_size or "medium",
+                        "user_location": {"type": "approximate"},
+                    }],
+                    include=["web_search_call.action.sources"],
+                    store=False,
+                    max_output_tokens=1500,
+                    timeout=TIMEOUT_S,
+                )
 
         # One retry. The call already has a 45s timeout, so the default
         # two retries would stall the turn for minutes.

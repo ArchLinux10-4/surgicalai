@@ -527,6 +527,11 @@ def _finalize_terminal(
     tool_model: str,
     cancellable: bool | None = None,
 ) -> dict:
+    try:
+        from services.usage_meter import record_openai_response_usage
+        record_openai_response_usage(data, tool_model, purpose="image")
+    except Exception:
+        pass
     st = data.get("status")
     if st == "failed":
         err_obj = data.get("error")

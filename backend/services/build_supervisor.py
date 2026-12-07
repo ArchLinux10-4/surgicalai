@@ -230,6 +230,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
     session_id = run.session_id
     run_id = run.run_id
     user_id = run.user_id
+    from services.usage_context import set_usage_context
+    set_usage_context(session_id, user_id, purpose="plan")
     steps = list(initial_steps)
     zero_progress_streak = 0
     segment_keys_all: set[tuple[str, str]] = set()

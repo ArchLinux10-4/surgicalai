@@ -192,6 +192,9 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
           task_id=task_id, task_seq=seq + 1, task_total=total,
           title=(task.get("title") or "")[:80], user_id=user_id)
 
+    from services.usage_context import set_usage_context
+    set_usage_context(session_id, user_id, purpose="task")
+
     try:
         # Fresh per-task session state — each task sees edits and the
         # compacted summary persisted by prior tasks (same as /execute-task).
@@ -477,6 +480,8 @@ async def _run_integration_qa(session_id: str, run_id: str, user_id: str):
     Any failure degrades to a silent skip (fully logged)."""
     from services.pipeline import _dlog
     from services.task_planner import list_tasks
+    from services.usage_context import set_usage_context
+    set_usage_context(session_id, user_id, purpose="qa")
     t0 = time.time()
     try:
         tasks = [t for t in list_tasks(session_id, run_id) if t.get("status") == "done"]

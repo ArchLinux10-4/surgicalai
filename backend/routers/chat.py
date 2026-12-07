@@ -533,6 +533,8 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
             # Anthropic key configured (per-user keys only, never shared).
             new_chunk_summary = ""
             used_model = ""
+            from services.usage_context import set_usage_context
+            set_usage_context(session_id, user_id, purpose="compaction")
             if anthropic_key:
                 from anthropic import AsyncAnthropic as _AsyncAnthropic
                 from services.pipeline import _extract_claude_text
@@ -721,6 +723,91 @@ def list_sessions(request: Request):
             """
             ).fetchall()
     return [dict(r) for r in rows]
+
+
+@router.get("/sessions/{session_id}/cost")
+def get_session_cost(session_id: str, request: Request):
+    require_session_access_from_request(session_id, request)
+    from services.usage_meter import flush
+    from services.pricing import nano_to_usd_str
+
+    flush(2.0)
+    with get_db_ctx() as conn:
+        by_model = conn.execute(
+            """
+            SELECT provider, model,
+                   COUNT(*) AS calls,
+                   SUM(input_tokens) AS input_tokens,
+                   SUM(cache_read_tokens) AS cache_read_tokens,
+                   SUM(cache_write_tokens) AS cache_write_tokens,
+                   SUM(output_tokens) AS output_tokens,
+                   SUM(COALESCE(cost_nano_usd, 0)) AS cost_nano,
+                   MAX(estimated) AS any_estimated,
+                   SUM(unpriced) AS unpriced_calls
+            FROM llm_usage_events
+            WHERE session_id = ?
+            GROUP BY provider, model
+            ORDER BY cost_nano DESC
+            """,
+            (session_id,),
+        ).fetchall()
+        by_purpose = conn.execute(
+            """
+            SELECT purpose, SUM(COALESCE(cost_nano_usd, 0)) AS cost_nano
+            FROM llm_usage_events WHERE session_id = ?
+            GROUP BY purpose ORDER BY cost_nano DESC
+            """,
+            (session_id,),
+        ).fetchall()
+        totals = conn.execute(
+            """
+            SELECT COUNT(*) AS calls,
+                   SUM(COALESCE(cost_nano_usd, 0)) AS cost_nano,
+                   MAX(estimated) AS any_estimated,
+                   SUM(CASE WHEN unpriced = 1 THEN 1 ELSE 0 END) AS unpriced_calls
+            FROM llm_usage_events WHERE session_id = ?
+            """,
+            (session_id,),
+        ).fetchone()
+        ollama_only = conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM llm_usage_events
+            WHERE session_id = ? AND provider != 'ollama'
+            """,
+            (session_id,),
+        ).fetchone()
+    total_nano = int((totals["cost_nano"] if totals else 0) or 0)
+    only_free = int(totals["calls"] or 0) > 0 and int(ollama_only["c"] or 0) == 0
+    return {
+        "total_usd": nano_to_usd_str(total_nano),
+        "estimated": bool(totals and totals["any_estimated"]),
+        "unpriced_calls": int(totals["unpriced_calls"] if totals else 0),
+        "calls": int(totals["calls"] if totals else 0),
+        "only_free": only_free,
+        "tracking_started_at": get_setting("usage_tracking_started_at", ""),
+        "by_model": [
+            {
+                "model": r["model"],
+                "provider": r["provider"],
+                "calls": int(r["calls"]),
+                "input_tokens": int(r["input_tokens"] or 0),
+                "cache_read_tokens": int(r["cache_read_tokens"] or 0),
+                "cache_write_tokens": int(r["cache_write_tokens"] or 0),
+                "output_tokens": int(r["output_tokens"] or 0),
+                "cost_usd": nano_to_usd_str(int(r["cost_nano"] or 0)),
+                "estimated": bool(r["any_estimated"]),
+                "unpriced_calls": int(r["unpriced_calls"] or 0),
+            }
+            for r in by_model
+        ],
+        "by_purpose": [
+            {
+                "purpose": r["purpose"],
+                "cost_usd": nano_to_usd_str(int(r["cost_nano"] or 0)),
+            }
+            for r in by_purpose
+        ],
+    }
 
 
 @router.get("/sessions/{session_id}/messages")
@@ -934,6 +1021,8 @@ async def stream_message(req: ChatRequest, request: Request):
     session_id = req.session_id
 
     async def stream_and_collect():
+        from services.usage_context import set_usage_context
+        set_usage_context(session_id or "", user_id, purpose="chat", turn_id=str(uuid.uuid4()))
         collected = []
         _stream_model = req.model or ""
         async for chunk in run_chat_stream(
@@ -1230,6 +1319,8 @@ async def implement_plan(body: dict, request: Request):
     if latest["phase"] == "implementing":
         if build_continuation_enabled() and is_active(run_id):
             async def stream_build_reattach():
+                from services.usage_context import set_usage_context
+                set_usage_context(session_id or "", current_user_id, purpose="plan", turn_id=str(uuid.uuid4()))
                 async for chunk in tail(run_id, _after):
                     yield chunk
             return StreamingResponse(
@@ -1389,6 +1480,8 @@ async def implement_plan(body: dict, request: Request):
             raise HTTPException(status_code=400, detail=started.get("mode") or "Cannot start build")
 
         async def stream_supervisor_build():
+            from services.usage_context import set_usage_context
+            set_usage_context(session_id or "", current_user_id, purpose="plan", turn_id=str(uuid.uuid4()))
             async for chunk in tail(run_id, _after):
                 yield chunk
 
@@ -1405,6 +1498,8 @@ async def implement_plan(body: dict, request: Request):
     _activated = activate_first_plan_step(session_id, run_id)
 
     async def stream_implement():
+        from services.usage_context import set_usage_context
+        set_usage_context(session_id or "", current_user_id, purpose="plan", turn_id=str(uuid.uuid4()))
         import json as _json
         collected_tokens = []
         result_content = None
@@ -1773,7 +1868,12 @@ async def smart_stream(req: dict, request: Request):
           duration_s=round(time.time() - _accept_t0, 3),
           history_msgs=len(conversation_history), files=len(session_files))
 
+    _turn_id = __import__("uuid").uuid4().hex
+    _usage_purpose = mode if mode in ("ask", "plan", "agent") else ("agent" if force_tasks else "chat")
+
     async def stream_and_save():
+        from services.usage_context import set_usage_context
+        set_usage_context(session_id or "", current_user_id, purpose=_usage_purpose, turn_id=_turn_id)
         import json as _json
 
         def _phase_done_line() -> str:
@@ -2993,6 +3093,8 @@ async def execute_task(req: dict, request: Request):
         project_memory_base = _load_effective_memory(conn, session_id)
 
     async def stream_one_task():
+        from services.usage_context import set_usage_context
+        set_usage_context(session_id or "", current_user_id, purpose="task", turn_id=str(uuid.uuid4()))
         _t0 = time.time()
 
         def _sse(obj):
@@ -3829,6 +3931,8 @@ async def resume_credit_pause(pause_id: str, request: Request):
           remaining=len(remaining), held=len(held), completed=len(completed))
 
     async def stream_resume():
+        from services.usage_context import set_usage_context
+        set_usage_context(session_id or "", current_user_id, purpose="agent", turn_id=str(uuid.uuid4()))
         import json as _json
         collected_tokens = []
         result_content = None

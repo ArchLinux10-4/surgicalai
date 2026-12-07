@@ -134,6 +134,8 @@ async def plan_tasks(message: str, session_files: list, user_id: str = "") -> di
           msg_len=len(message))
 
     try:
+        from services.usage_context import set_usage_context
+        set_usage_context("", user_id, purpose="planner")
         client = AsyncAnthropic(api_key=anthropic_key)
         resp = await client.messages.create(
             model=model,

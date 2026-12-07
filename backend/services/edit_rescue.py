@@ -124,6 +124,7 @@ def rescue_failed_changes(
     all_changes: list,
     failed_changes: list,
     user_id: str = "",
+    session_id: str = "",
     _client=None,  # test seam: pass a fake client with .messages.create
 ):
     """Attempt an AI rescue for each failed change.
@@ -137,6 +138,9 @@ def rescue_failed_changes(
 
     if not failed_changes:
         return file_content, rescued, still_failed
+
+    from services.usage_context import set_usage_context
+    set_usage_context(session_id or "", user_id, purpose="rescue")
 
     # Resolve a client once. If no key is configured, report that honestly.
     client = _client
