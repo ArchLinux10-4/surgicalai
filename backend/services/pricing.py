@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
@@ -75,9 +76,22 @@ def _parse_rate(val: Any) -> Decimal:
     return Decimal(str(val))
 
 
+_DATE_SUFFIX = re.compile(r"-(\d{4}-\d{2}-\d{2}|\d{8})$")
+
+
 def resolve(model: str) -> ModelPrice | None:
+    """exact -> alias -> free prefix -> dated snapshot (``-2025-04-14`` / ``-20260101``) -> prefix rules."""
     if not model:
         return None
+    found = _resolve_once(model)
+    if found is None:
+        base = _DATE_SUFFIX.sub("", model)
+        if base != model:
+            found = _resolve_once(base)
+    return found
+
+
+def _resolve_once(model: str) -> ModelPrice | None:
     data = load_prices()
     models = data.get("models") or {}
     free_prefixes = data.get("free_prefixes") or []
@@ -137,7 +151,7 @@ def _pick_tier_rates(price: ModelPrice, usage: UsageTokens) -> dict[str, Decimal
     prompt = usage.prompt_tokens_for_tier
     if prompt is None:
         prompt = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
-    chosen = tiers[0]
+    chosen = tiers[-1]  # above every threshold means the highest tier, never the cheapest
     for tier in tiers:
         threshold = int(tier.get("prompt_tokens_max") or 0)
         if prompt <= threshold:

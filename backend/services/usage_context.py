@@ -67,3 +67,17 @@ def usage_scope(
         yield
     finally:
         _var.set(old)
+
+PROBE_PURPOSE = "probe"
+
+
+@contextmanager
+def usage_probe() -> Iterator[None]:
+    """Mark calls inside as connectivity/credit probes. The meter drops them
+    (they are not user spend and have no chat to attribute to)."""
+    old = _var.get()
+    _var.set(UsageCtx(session_id="", user_id="", turn_id="", purpose=PROBE_PURPOSE))
+    try:
+        yield
+    finally:
+        _var.set(old)

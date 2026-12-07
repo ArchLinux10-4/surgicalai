@@ -397,11 +397,13 @@ def verify_anthropic_key(body: dict, request: Request):
     try:
         import anthropic
         client = anthropic.Anthropic(api_key=key)
-        client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=16,
-            messages=[{"role": "user", "content": "Hi"}],
-        )
+        from services.usage_context import usage_probe
+        with usage_probe():  # key check, not chat spend
+            client.messages.create(
+                model="claude-sonnet-4-6",
+                max_tokens=16,
+                messages=[{"role": "user", "content": "Hi"}],
+            )
         # Store encrypted per-user
         user_id = _get_user_id(request)
         if user_id:

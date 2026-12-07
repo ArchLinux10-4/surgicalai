@@ -781,8 +781,8 @@ def get_session_cost(session_id: str, request: Request):
     return {
         "total_usd": nano_to_usd_str(total_nano),
         "estimated": bool(totals and totals["any_estimated"]),
-        "unpriced_calls": int(totals["unpriced_calls"] if totals else 0),
-        "calls": int(totals["calls"] if totals else 0),
+        "unpriced_calls": int((totals["unpriced_calls"] if totals else 0) or 0),
+        "calls": int((totals["calls"] if totals else 0) or 0),
         "only_free": only_free,
         "tracking_started_at": get_setting("usage_tracking_started_at", ""),
         "by_model": [

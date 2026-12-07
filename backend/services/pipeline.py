@@ -2637,6 +2637,18 @@ def _record_gemini_stream_usage(chunk, model: str) -> None:
         pass
 
 
+async def _gemini_metered(stream, model: str):
+    """Pass chunks through; record the last-seen usage_metadata even when the
+    consumer stops early (cancel/disconnect), since Gemini bills what it generated."""
+    last = None
+    try:
+        async for gpiece in stream:
+            last = gpiece
+            yield gpiece
+    finally:
+        _record_gemini_stream_usage(last, model)
+
+
 def _record_ollama_stream_usage(data, model: str) -> None:
     if not data:
         return
@@ -5659,11 +5671,9 @@ async def run_chat_stream(
                 thinking_config=thinking_cfg,
             )
             in_thinking = False
-            _last_gchunk = None
-            async for gchunk in await gclient.aio.models.generate_content_stream(
+            async for gchunk in _gemini_metered(await gclient.aio.models.generate_content_stream(
                 model=chat_model, contents=gemini_contents, config=gcfg
-            ):
-                _last_gchunk = gchunk
+            ), chat_model):
                 for gpart in (gchunk.candidates or [{}])[0].content.parts if (gchunk.candidates and gchunk.candidates[0].content) else []:
                     is_thought = getattr(gpart, "thought", False)
                     if is_thought:
@@ -5680,7 +5690,6 @@ async def run_chat_stream(
                             yield f"data: {json.dumps({'type': 'token', 'content': gpart.text})}\n\n"
             if in_thinking:
                 yield sse({"type": "thinking_end", "content": ""})
-            _record_gemini_stream_usage(_last_gchunk, chat_model)
         elif _is_gemini_model(chat_model):
             # Fallback: Gemini via OpenAI-compat (no native thinking)
             gclient_oai = _get_client_for_model(chat_model, user_id, session_id=session_id)
@@ -13016,11 +13025,9 @@ Be warm, friendly, and encouraging. You're helping a person build something real
                     thinking_config=thinking_cfg,
                 )
                 in_thinking = False
-                _last_gchunk = None
-                async for gchunk in await gclient.aio.models.generate_content_stream(
+                async for gchunk in _gemini_metered(await gclient.aio.models.generate_content_stream(
                     model=chat_model, contents=gemini_msgs, config=gcfg
-                ):
-                    _last_gchunk = gchunk
+                ), chat_model):
                     for gpart in (gchunk.candidates or [{}])[0].content.parts if (gchunk.candidates and gchunk.candidates[0].content) else []:
                         is_thought = getattr(gpart, "thought", False)
                         if is_thought:
@@ -13037,7 +13044,6 @@ Be warm, friendly, and encouraging. You're helping a person build something real
                                 yield sse({"type": "token", "content": gpart.text})
                 if in_thinking:
                     yield sse({"type": "thinking_end", "content": ""})
-                _record_gemini_stream_usage(_last_gchunk, chat_model)
                 yield sse({"type": "done", "content": "", "model": _model_used})
                 return
             elif _should_use_ollama(chat_model):
@@ -14429,11 +14435,9 @@ USER REQUEST:
                 thinking_chunks = []
                 response_text_chunks = []
                 in_thinking = False
-                _last_gchunk = None
-                async for gchunk in await gclient.aio.models.generate_content_stream(
+                async for gchunk in _gemini_metered(await gclient.aio.models.generate_content_stream(
                     model=arch_model, contents=gemini_arch_msgs, config=gcfg
-                ):
-                    _last_gchunk = gchunk
+                ), arch_model):
                     for gpart in (gchunk.candidates or [{}])[0].content.parts if (gchunk.candidates and gchunk.candidates[0].content) else []:
                         is_thought = getattr(gpart, "thought", False)
                         if is_thought:
@@ -14451,7 +14455,6 @@ USER REQUEST:
                                 response_text_chunks.append(gpart.text)
                 if in_thinking:
                     yield sse({"type": "thinking_end", "content": ""})
-                _record_gemini_stream_usage(_last_gchunk, arch_model)
                 raw_gemini = "".join(response_text_chunks).strip()
                 # Strip markdown code fences if Gemini wrapped response
                 if raw_gemini.startswith("```"):
