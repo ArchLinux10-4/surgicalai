@@ -19,6 +19,14 @@ export const browserStrings = {
   applyToCode: 'Apply to code',
   resetStyles: 'Reset',
   noToken: 'Pick the element again to edit its live styles.',
+  preview: 'Preview',
+  previewHint: 'Native preview for localhost. Back/Forward use streamed mode. AI tools sync on demand.',
+  previewBackDisabled: 'Back is not available in Preview',
+  stream: 'Stream',
+  desktopElsewhereTitle: 'Browser is open in the desktop app',
+  desktopElsewhereBody: 'Use ./desktop.sh to show pages here, or quit the desktop app to use streamed mode in this window.',
+  desktopConnecting: 'Connecting to the desktop browser…',
+  nativeFallbackBanner: 'Native browser is not connected. Using streamed mode.',
 }
 
 export const QUICK_URLS = [

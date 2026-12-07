@@ -26,6 +26,18 @@ _CSS_PROP = re.compile(r"^[a-z-]{1,40}$")
 _MOUSE_TYPES = {"mouseMoved", "mousePressed", "mouseReleased", "mouseWheel"}
 _KEY_TYPES = {"keyDown", "keyUp", "char"}
 _MAX_TABS = 5
+_SHARPEN_IDLE_S = 0.7
+_SHARPEN_TICK_S = 0.1
+_ECHO_S = 0.4
+_ECHO_RETRIES = 2
+
+
+def _launch_dsf() -> float:
+    try:
+        scale = float(os.environ.get("SURGICALAI_BROWSER_DSF", "1.5"))
+    except (TypeError, ValueError):
+        scale = 1.5
+    return max(1.0, min(2.0, scale))
 
 
 @dataclass
@@ -37,9 +49,9 @@ class _Tab:
     title: str = ""
     favicon: str = ""
     loading: bool = False
-    history: list = field(default_factory=list)
-    history_idx: int = -1
-    history_nav: bool = False
+    history_entries: list = field(default_factory=list)
+    history_idx: int = 0
+    main_frame_id: str = ""
 
 
 class BrowserError(RuntimeError):
@@ -217,6 +229,37 @@ def load_pick_script() -> str:
     return Path(__file__).with_name("inapp_browser_script.js").read_text(encoding="utf-8")
 
 
+_JS_VISIBLE_TEXT = (
+    "() => document.body ? document.body.innerText : ''"
+)
+
+_JS_APPLY_STYLE = """([token, css]) => {
+  const el = document.querySelector('[data-surgical-pick="' + token + '"]')
+  if (!el) return false
+  if (el.dataset.surgicalStyleBackup == null) {
+    el.dataset.surgicalStyleBackup = el.getAttribute('style') || ''
+  }
+  for (const [key, value] of Object.entries(css || {})) {
+    el.style.setProperty(key, String(value))
+  }
+  return true
+}"""
+
+_JS_CLEAR_STYLE = """(token) => {
+  const el = document.querySelector('[data-surgical-pick="' + token + '"]')
+  if (!el || el.dataset.surgicalStyleBackup == null) return false
+  if (el.dataset.surgicalStyleBackup === '') el.removeAttribute('style')
+  else el.setAttribute('style', el.dataset.surgicalStyleBackup)
+  delete el.dataset.surgicalStyleBackup
+  return true
+}"""
+
+
+def js_call(fn_src: str, arg) -> str:
+    import json
+    return f"({fn_src})({json.dumps(arg)})"
+
+
 def _running_as_root() -> bool:
     try:
         return os.geteuid() == 0
@@ -225,9 +268,15 @@ def _running_as_root() -> bool:
 
 
 def _launch_args() -> list[str]:
-    args = ["--disable-dev-shm-usage", "--disable-gpu", "--font-render-hinting=none"]
+    args = [
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--font-render-hinting=none",
+        "--disable-blink-features=AutomationControlled",
+    ]
     if os.environ.get("SURGICALAI_IN_DOCKER") == "1" or _running_as_root():
         args.append("--no-sandbox")
+    args.append(f"--force-device-scale-factor={_launch_dsf()}")
     return args
 
 
@@ -283,9 +332,30 @@ class BrowserSession:
         self._clients = 0
         self._idle_task: asyncio.Task | None = None
         self._viewport = (1280, 800)
-        self._dpr = 1.0
+        self._dpr = _launch_dsf()
         self._last_error: str | None = None
         self._stopping = False
+        self._dialog_waiters: dict[int, asyncio.Future] = {}
+        self._dialog_seq = 0
+        self._last_input_at = 0.0
+        self._last_screencast_at = 0.0
+        self._frame_seq = 0
+        self._sharpened_seq = -1
+        self._live_shown = 0
+        self._last_live_hash: int | None = None
+        self._sharp_started_at = 0.0
+        self._sharp_done_at = 0.0
+        self._sharp_in_flight = False
+        self._echo_retries = _ECHO_RETRIES
+        self._snapshot_count = 0
+        self._sharp_count = 0
+        self._echo_dropped = 0
+        self._sharpen_enabled = os.environ.get("SURGICALAI_BROWSER_SHARPEN", "1") != "0"
+        self._sharpen_task: asyncio.Task | None = None
+        self._preview_url: str = ""
+        self._browser_channel: str = (os.environ.get("SURGICALAI_BROWSER_CHANNEL") or "").strip()
+        self._screencast_max_w = 0
+        self._screencast_max_h = 0
 
     def _active_tab(self) -> _Tab | None:
         if not self._tabs:
@@ -366,29 +436,63 @@ class BrowserSession:
     def _loading(self, value):
         self._set_tab_attr("loading", bool(value))
 
-    @property
-    def _history(self) -> list:
-        return self._tab_attr("history", list)
+    def _tab_history_state(self, tab: _Tab | None = None) -> tuple[int, int]:
+        tab = tab or self._active_tab()
+        if tab is None:
+            return -1, 0
+        idx = int(tab.history_idx or 0)
+        total = len(tab.history_entries or [])
+        return idx, total
 
-    @_history.setter
-    def _history(self, value):
-        self._set_tab_attr("history", list(value or []))
+    def _history_flags(self, tab: _Tab | None = None) -> tuple[bool, bool]:
+        idx, total = self._tab_history_state(tab)
+        if idx < 0 or total <= 0:
+            return False, False
+        return idx > 0, idx < total - 1
 
-    @property
-    def _history_idx(self) -> int:
-        return self._tab_attr("history_idx", -1)
+    def _screencast_dims(self) -> tuple[int, int]:
+        width, height = self._viewport
+        return int(width * self._dpr), int(height * self._dpr)
 
-    @_history_idx.setter
-    def _history_idx(self, value):
-        self._set_tab_attr("history_idx", int(value))
+    async def _refresh_history(self, tab: _Tab | None = None) -> None:
+        tab = tab or self._active_tab()
+        if tab is None or tab.cdp is None:
+            return
+        try:
+            hist = await tab.cdp.send("Page.getNavigationHistory")
+        except Exception:
+            return
+        entries = []
+        for entry in hist.get("entries") or []:
+            if not isinstance(entry, dict):
+                continue
+            url = str(entry.get("url") or "")
+            entries.append({
+                "id": entry.get("id"),
+                "url": url,
+                "display": display_from_live_url(url) or url,
+            })
+        tab.history_entries = entries
+        try:
+            tab.history_idx = int(hist.get("currentIndex") or 0)
+        except (TypeError, ValueError):
+            tab.history_idx = 0
 
-    @property
-    def _history_nav(self) -> bool:
-        return self._tab_attr("history_nav", False)
+    async def _ensure_main_frame_id(self, tab: _Tab) -> None:
+        if tab.cdp is None or tab.main_frame_id:
+            return
+        try:
+            tree = await tab.cdp.send("Page.getFrameTree")
+            tab.main_frame_id = str((tree.get("frameTree") or {}).get("frame", {}).get("id") or "")
+        except Exception:
+            tab.main_frame_id = ""
 
-    @_history_nav.setter
-    def _history_nav(self, value):
-        self._set_tab_attr("history_nav", bool(value))
+    def _is_main_frame(self, tab: _Tab, frame_id: str | None) -> bool:
+        if not frame_id:
+            return False
+        if tab.main_frame_id:
+            return frame_id == tab.main_frame_id
+        return True
 
     def _tabs_payload(self) -> list[dict]:
         return [
@@ -416,14 +520,15 @@ class BrowserSession:
             "title": self._title,
             "favicon": self._favicon,
             "loading": self._loading,
-            "can_go_back": self._history_idx > 0,
-            "can_go_forward": self._history_idx < len(self._history) - 1,
+            "can_go_back": self._history_flags()[0],
+            "can_go_forward": self._history_flags()[1],
             "viewport": [self._viewport[0], self._viewport[1]],
             "pick_mode": self._pick_mode,
             "clients": self._clients,
             "last_error": self._last_error,
             "tabs": self._tabs_payload(),
             "active_tab": self._active if self._tabs else 0,
+            "mode": "stream",
         }
 
     def subscribe(self) -> asyncio.Queue:
@@ -441,8 +546,11 @@ class BrowserSession:
         self._clients = max(0, self._clients + delta)
         if self._clients == 0:
             self._arm_idle()
+            self._stop_sharpen_loop()
         else:
             self._cancel_idle()
+            if self._clients == 1 and delta > 0:
+                self._start_sharpen_loop()
 
     def _arm_idle(self) -> None:
         if self._clients != 0:
@@ -483,16 +591,92 @@ class BrowserSession:
     def console_entries(self, since: float = 0) -> list[dict]:
         return [entry for entry in self._console if float(entry.get("ts") or 0) > float(since or 0)]
 
-    def _push_history(self, display: str) -> None:
-        if not display:
+    def _start_sharpen_loop(self) -> None:
+        if self._sharpen_task is not None and not self._sharpen_task.done():
             return
-        if self._history_idx < len(self._history) - 1:
-            self._history = self._history[: self._history_idx + 1]
-        if self._history and self._history[-1] == display:
-            self._history_idx = len(self._history) - 1
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
             return
-        self._history.append(display)
-        self._history_idx = len(self._history) - 1
+        self._sharpen_task = loop.create_task(self._sharpen_loop())
+
+    def _stop_sharpen_loop(self) -> None:
+        task = self._sharpen_task
+        self._sharpen_task = None
+        if task and not task.done():
+            task.cancel()
+
+    def _sharpen_due(self, now: float) -> bool:
+        if not self._sharpen_enabled or not self._screencast_on:
+            return False
+        if self._frame_seq == self._sharpened_seq:
+            return False
+        last = max(self._last_screencast_at, self._last_input_at)
+        return now - last >= _SHARPEN_IDLE_S
+
+    def _in_echo_window(self, now: float) -> bool:
+        recent = self._sharp_in_flight or (now - self._sharp_done_at) <= _ECHO_S
+        return recent and self._last_input_at < self._sharp_started_at
+
+    async def _sharpen_loop(self) -> None:
+        try:
+            while self._clients > 0:
+                await asyncio.sleep(_SHARPEN_TICK_S)
+                if not self._sharpen_due(time.time()):
+                    continue
+                self._sharpened_seq = self._frame_seq
+                await self.push_snapshot(sharp=True)
+        except asyncio.CancelledError:
+            return
+
+    async def push_snapshot(self, quality: int = 85, sharp: bool = False) -> bool:
+        tab = self._active_tab()
+        if tab is None or tab.cdp is None:
+            return False
+        width, height = self._viewport
+        shown0 = self._live_shown
+        if sharp:
+            self._sharp_in_flight = True
+            self._sharp_started_at = time.time()
+        try:
+            if sharp:
+                params = {"format": "png", "fromSurface": True}
+            else:
+                params = {
+                    "format": "jpeg",
+                    "quality": int(quality),
+                    "fromSurface": True,
+                }
+            result = await tab.cdp.send("Page.captureScreenshot", params)
+        except Exception:
+            return False
+        finally:
+            if sharp:
+                self._sharp_in_flight = False
+                self._sharp_done_at = time.time()
+        if self._live_shown != shown0:
+            return False
+        data = result.get("data") if isinstance(result, dict) else None
+        if not data:
+            return False
+        fmt = "png" if sharp else "jpeg"
+        meta = {
+            "deviceWidth": int(width * self._dpr),
+            "deviceHeight": int(height * self._dpr),
+            "snapshot": True,
+            "format": fmt,
+        }
+        if sharp:
+            meta["sharp"] = True
+        self._snapshot_count += 1
+        if sharp:
+            self._sharp_count += 1
+        enqueue_latest(self._frame_queue, {
+            "data": data,
+            "metadata": meta,
+            "captured_at": time.time(),
+        })
+        return True
 
     async def ensure_started(self) -> None:
         if self._browser is not None and self._page is not None:
@@ -512,13 +696,22 @@ class BrowserSession:
                 raise BrowserError(self._last_error) from exc
             pw = await async_playwright().start()
             try:
-                browser = await pw.chromium.launch(headless=True, args=_launch_args())
+                launch_kwargs: dict = {"headless": True, "args": _launch_args()}
+                if self._browser_channel:
+                    launch_kwargs["channel"] = self._browser_channel
+                browser = await pw.chromium.launch(**launch_kwargs)
                 width, height = self._viewport
+                version = str(getattr(browser, "version", "") or "120.0.0.0")
+                user_agent = (
+                    "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                    f"Chrome/{version} Safari/537.36"
+                )
                 context = await browser.new_context(
                     viewport={"width": width, "height": height},
                     device_scale_factor=self._dpr,
                     ignore_https_errors=True,
                     locale="en-US",
+                    user_agent=user_agent,
                 )
                 await context.add_init_script(load_pick_script())
                 await context.expose_binding("__surgicalPick", self._on_pick)
@@ -560,12 +753,53 @@ class BrowserSession:
                 "Page.screencastFrame",
                 lambda params, t=tab: asyncio.create_task(self._on_screencast_frame(params, t)),
             )
+            for event in (
+                "Page.frameStartedLoading",
+                "Page.frameStoppedLoading",
+                "Page.navigatedWithinDocument",
+            ):
+                tab.cdp.on(
+                    event,
+                    lambda params, ev=event, t=tab: asyncio.create_task(self._on_cdp_page(ev, params, t)),
+                )
+
+    async def _on_cdp_page(self, event: str, params: dict, tab: _Tab) -> None:
+        params = params or {}
+        await self._ensure_main_frame_id(tab)
+        if not self._is_main_frame(tab, params.get("frameId")):
+            return
+        if event == "Page.frameStartedLoading":
+            tab.loading = True
+            if tab is self._active_tab():
+                await self._broadcast_nav()
+            return
+        if event == "Page.frameStoppedLoading":
+            tab.loading = False
+            await self._read_page_meta(tab)
+            await self._refresh_history(tab)
+            if tab is self._active_tab():
+                await self._broadcast_nav()
+                await self._broadcast_tabs()
+            return
+        if event == "Page.navigatedWithinDocument":
+            url = str(params.get("url") or "")
+            if url:
+                tab.url = url
+                shown = display_from_live_url(url)
+                if shown:
+                    tab.display_url = shown
+            await self._read_page_meta(tab)
+            await self._refresh_history(tab)
+            if tab is self._active_tab():
+                await self._broadcast_nav()
+                await self._broadcast_tabs()
 
     async def stop(self) -> dict:
         if self._stopping:
             return self.status()
         self._stopping = True
         self._cancel_idle()
+        self._stop_sharpen_loop()
         try:
             async with self._lock:
                 pw, browser = self._pw, self._browser
@@ -597,11 +831,6 @@ class BrowserSession:
 
     async def _apply_viewport_to(self, page, cdp) -> None:
         width, height = self._viewport
-        if page is not None:
-            try:
-                await page.set_viewport_size({"width": width, "height": height})
-            except Exception:
-                pass
         if cdp is None:
             return
         await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -625,8 +854,10 @@ class BrowserSession:
                     return index
             cdp = await self._context.new_cdp_session(page)
             await cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+            await cdp.send("Page.enable")
             await self._apply_viewport_to(page, cdp)
             tab = _Tab(page=page, cdp=cdp)
+            await self._ensure_main_frame_id(tab)
             self._wire_tab(tab)
             self._tabs.append(tab)
             return len(self._tabs) - 1
@@ -674,6 +905,7 @@ class BrowserSession:
                     pass
             if was_on:
                 await self.start_screencast(force=True)
+                await self.push_snapshot()
             if self._pick_mode:
                 await self.pick_mode(True)
         await self._broadcast_tabs()
@@ -706,6 +938,7 @@ class BrowserSession:
         if was_on:
             self._drain_frames()
             await self.start_screencast(force=True)
+            await self.push_snapshot()
         await self._broadcast_tabs()
         await self._broadcast_nav()
         return self.status()
@@ -736,8 +969,6 @@ class BrowserSession:
         self._loading = True
         self._last_error = None
         await self._broadcast_nav()
-        history_nav = self._history_nav
-        self._history_nav = False
         try:
             await self._page.goto(nav, wait_until="domcontentloaded", timeout=20000)
         except Exception as exc:
@@ -749,9 +980,8 @@ class BrowserSession:
         self._loading = False
         self._url = nav
         self._display_url = display
-        if not history_nav:
-            self._push_history(display)
         await self._read_page_meta()
+        await self._refresh_history()
         await self._broadcast_nav()
         await self._broadcast_tabs()
         if self._pick_mode:
@@ -759,18 +989,44 @@ class BrowserSession:
         return self.status()
 
     async def back(self) -> dict:
-        if self._history_idx <= 0:
+        tab = self._active_tab()
+        if tab is None or tab.cdp is None:
             return self.status()
-        self._history_idx -= 1
-        self._history_nav = True
-        return await self.navigate(self._history[self._history_idx])
+        await self._refresh_history(tab)
+        if tab.history_idx <= 0:
+            return self.status()
+        entry = tab.history_entries[tab.history_idx - 1]
+        try:
+            await tab.cdp.send("Page.navigateToHistoryEntry", {"entryId": entry["id"]})
+        except Exception as exc:
+            self._last_error = str(exc)
+            await self._broadcast({"type": "nav_error", "message": self._last_error})
+            return self.status()
+        await self._refresh_history(tab)
+        await self._read_page_meta(tab)
+        await self._broadcast_nav()
+        await self._broadcast_tabs()
+        return self.status()
 
     async def forward(self) -> dict:
-        if self._history_idx >= len(self._history) - 1:
+        tab = self._active_tab()
+        if tab is None or tab.cdp is None:
             return self.status()
-        self._history_idx += 1
-        self._history_nav = True
-        return await self.navigate(self._history[self._history_idx])
+        await self._refresh_history(tab)
+        if tab.history_idx >= len(tab.history_entries) - 1:
+            return self.status()
+        entry = tab.history_entries[tab.history_idx + 1]
+        try:
+            await tab.cdp.send("Page.navigateToHistoryEntry", {"entryId": entry["id"]})
+        except Exception as exc:
+            self._last_error = str(exc)
+            await self._broadcast({"type": "nav_error", "message": self._last_error})
+            return self.status()
+        await self._refresh_history(tab)
+        await self._read_page_meta(tab)
+        await self._broadcast_nav()
+        await self._broadcast_tabs()
+        return self.status()
 
     async def reload(self) -> dict:
         await self.ensure_started()
@@ -783,6 +1039,7 @@ class BrowserSession:
             await self._broadcast({"type": "nav_error", "message": self._last_error})
         self._loading = False
         await self._read_page_meta()
+        await self._refresh_history()
         await self._broadcast_nav()
         await self._broadcast_tabs()
         if self._pick_mode:
@@ -801,22 +1058,25 @@ class BrowserSession:
         return self.status()
 
     async def set_viewport(self, w, h, dpr) -> dict:
-        width, height, scale = clamp_viewport(w, h, dpr)
+        width, height, _ = clamp_viewport(w, h, dpr)
+        scale = self._dpr
         if (
             abs(width - self._viewport[0]) < 16
             and abs(height - self._viewport[1]) < 16
-            and scale == self._dpr
         ):
             return self.status()
         self._viewport = (width, height)
-        self._dpr = scale
         for tab in list(self._tabs):
             try:
                 await self._apply_viewport_to(tab.page, tab.cdp)
             except Exception as exc:
                 self._last_error = str(exc)
-        if self._screencast_on:
+        new_max_w, new_max_h = self._screencast_dims()
+        if self._screencast_on and (
+            new_max_w != self._screencast_max_w or new_max_h != self._screencast_max_h
+        ):
             await self.start_screencast(force=True)
+        await self.push_snapshot()
         return self.status()
 
     async def start_screencast(self, force: bool = False) -> None:
@@ -831,15 +1091,16 @@ class BrowserSession:
             except Exception:
                 pass
             self._screencast_on = False
-        width, height = self._viewport
+        max_w, max_h = self._screencast_dims()
         await self._cdp.send("Page.startScreencast", {
             "format": "jpeg",
-            "quality": 85,
-            "maxWidth": int(width * self._dpr),
-            "maxHeight": int(height * self._dpr),
+            "quality": 70,
+            "maxWidth": max_w,
+            "maxHeight": max_h,
             "everyNthFrame": 1,
         })
         self._screencast_on = True
+        self._screencast_max_w, self._screencast_max_h = max_w, max_h
 
     async def stop_screencast(self) -> None:
         self._screencast_on = False
@@ -856,6 +1117,7 @@ class BrowserSession:
         await self.ensure_started()
         if self._cdp is None:
             raise BrowserError("Browser is not running.")
+        self._last_input_at = time.time()
         await self._cdp.send("Input.dispatchMouseEvent", {
             "type": kind,
             "x": float(x),
@@ -868,7 +1130,9 @@ class BrowserSession:
             "deltaY": float(delta_y or 0),
         })
 
-    async def key(self, kind, key, code, text, modifiers, key_code) -> None:
+    async def key(
+        self, kind, key, code, text, modifiers, key_code, commands: list[str] | None = None,
+    ) -> None:
         if kind not in _KEY_TYPES:
             return
         await self.ensure_started()
@@ -884,15 +1148,58 @@ class BrowserSession:
         }
         if text and kind in ("keyDown", "char"):
             payload["text"] = str(text)
+        if commands:
+            payload["commands"] = [str(c) for c in commands if c]
+        self._last_input_at = time.time()
         await self._cdp.send("Input.dispatchKeyEvent", payload)
 
     async def insert_text(self, text: str) -> None:
         await self.ensure_started()
         if self._cdp is None or not text:
             return
+        self._last_input_at = time.time()
         await self._cdp.send("Input.insertText", {"text": str(text)[:4000]})
 
+    async def read_selection(self) -> str:
+        await self.ensure_started()
+        if self._page is None:
+            return ""
+        try:
+            return await self._page.evaluate(
+                """() => {
+                  const active = document.activeElement
+                  if (active && typeof active.selectionStart === 'number'
+                      && active.selectionStart !== active.selectionEnd) {
+                    return active.value.slice(active.selectionStart, active.selectionEnd)
+                  }
+                  const sel = window.getSelection()
+                  return sel ? String(sel) : ''
+                }"""
+            ) or ""
+        except Exception:
+            return ""
+
+    async def reply_dialog(self, dialog_id: int, accept: bool, text: str = "") -> None:
+        fut = self._dialog_waiters.pop(int(dialog_id), None)
+        if fut is not None and not fut.done():
+            fut.set_result({"accept": bool(accept), "text": str(text or "")})
+
+    async def set_preview_url(self, url: str) -> str:
+        self._preview_url = normalize_url(url) or str(url or "")
+        return self._preview_url
+
+    async def ensure_preview_loaded(self) -> None:
+        if not self._preview_url:
+            return
+        await self.ensure_started()
+        nav, display = rewrite_for_docker(self._preview_url)
+        tab = self._active_tab()
+        if tab is not None and tab.url == nav:
+            return
+        await self.navigate(self._preview_url)
+
     async def pick_mode(self, on: bool) -> dict:
+        await self.ensure_preview_loaded()
         self._pick_mode = bool(on)
         if self._page is not None:
             try:
@@ -940,36 +1247,13 @@ class BrowserSession:
         token = _clean_token(token)
         css = _clean_css(css)
         await self.ensure_started()
-        await self._page.evaluate(
-            """([token, css]) => {
-              const el = document.querySelector('[data-surgical-pick="' + token + '"]')
-              if (!el) return false
-              if (el.dataset.surgicalStyleBackup == null) {
-                el.dataset.surgicalStyleBackup = el.getAttribute('style') || ''
-              }
-              for (const [key, value] of Object.entries(css || {})) {
-                el.style.setProperty(key, String(value))
-              }
-              return true
-            }""",
-            [token, css],
-        )
+        await self._page.evaluate(_JS_APPLY_STYLE, [token, css])
         return {"ok": True, "token": token}
 
     async def clear_styles(self, token: str) -> dict:
         token = _clean_token(token)
         await self.ensure_started()
-        await self._page.evaluate(
-            """(token) => {
-              const el = document.querySelector('[data-surgical-pick="' + token + '"]')
-              if (!el || el.dataset.surgicalStyleBackup == null) return false
-              if (el.dataset.surgicalStyleBackup === '') el.removeAttribute('style')
-              else el.setAttribute('style', el.dataset.surgicalStyleBackup)
-              delete el.dataset.surgicalStyleBackup
-              return true
-            }""",
-            token,
-        )
+        await self._page.evaluate(_JS_CLEAR_STYLE, token)
         return {"ok": True, "token": token}
 
     def _tab_for_page(self, page) -> _Tab | None:
@@ -1018,13 +1302,30 @@ class BrowserSession:
             return
         if cdp is not None and session_id is not None:
             await cdp.send("Page.screencastFrameAck", {"sessionId": session_id})
+        now = time.time()
+        data = params.get("data") or ""
+        h = hash(data)
+        echo = self._in_echo_window(now)
+        if echo and h == self._last_live_hash:
+            self._echo_dropped += 1
+            return
+        self._last_live_hash = h
+        self._last_screencast_at = now
+        self._live_shown += 1
+        if not echo:
+            self._echo_retries = _ECHO_RETRIES
+            self._frame_seq += 1
+        elif self._echo_retries > 0:
+            self._echo_retries -= 1
+            self._frame_seq += 1
         enqueue_latest(self._frame_queue, {
-            "data": params.get("data") or "",
+            "data": data,
             "metadata": params.get("metadata") or {},
-            "captured_at": time.time(),
+            "captured_at": now,
         })
 
     async def _broadcast_nav(self) -> None:
+        back, forward = self._history_flags()
         await self._broadcast({
             "type": "nav",
             "url": self._url,
@@ -1032,8 +1333,8 @@ class BrowserSession:
             "title": self._title,
             "favicon": self._favicon,
             "loading": self._loading,
-            "can_go_back": self._history_idx > 0,
-            "can_go_forward": self._history_idx < len(self._history) - 1,
+            "can_go_back": back,
+            "can_go_forward": forward,
         })
 
     async def _read_page_meta(self, tab: _Tab | None = None) -> None:
@@ -1069,7 +1370,6 @@ class BrowserSession:
             shown = display_from_live_url(live)
             if shown:
                 tab.display_url = shown
-        tab.loading = True
         if tab is not self._active_tab():
             return
         await self._broadcast_nav()
@@ -1089,6 +1389,9 @@ class BrowserSession:
             return
         tab.loading = False
         await self._read_page_meta(tab)
+        await self._refresh_history(tab)
+        if tab is self._active_tab():
+            await self.push_snapshot()
         if tab is not self._active_tab():
             return
         await self._broadcast_nav()
@@ -1166,20 +1469,49 @@ class BrowserSession:
         })
 
     async def _on_dialog(self, dialog) -> None:
+        kind = ""
         message = ""
+        default = ""
         try:
-            message = dialog.message
+            kind = str(getattr(dialog, "type", "") or "alert")
+            message = str(getattr(dialog, "message", "") or "")
+            default = str(getattr(dialog, "default_value", "") or "")
         except Exception:
-            pass
-        self._remember({
-            "ts": time.time(),
-            "kind": "warn",
-            "text": f"Dialog dismissed: {message}"[:500],
-            "url": self._display_url or None,
-            "line": None,
+            kind = "alert"
+        if kind == "beforeunload":
+            try:
+                await dialog.accept()
+            except Exception:
+                pass
+            return
+        self._dialog_seq += 1
+        dialog_id = self._dialog_seq
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        self._dialog_waiters[dialog_id] = fut
+        await self._broadcast({
+            "type": "dialog",
+            "id": dialog_id,
+            "kind": kind,
+            "message": message,
+            "default": default,
         })
         try:
-            await dialog.dismiss()
+            result = await asyncio.wait_for(fut, timeout=30)
+        except asyncio.TimeoutError:
+            result = {"accept": False, "text": ""}
+        finally:
+            self._dialog_waiters.pop(dialog_id, None)
+        accept = bool((result or {}).get("accept"))
+        prompt_text = str((result or {}).get("text") or "")
+        try:
+            if accept:
+                if kind == "prompt":
+                    await dialog.accept(prompt_text)
+                else:
+                    await dialog.accept()
+            else:
+                await dialog.dismiss()
         except Exception:
             pass
 
@@ -1197,6 +1529,7 @@ class BrowserSession:
 
     async def read_for_model(self, tab: int | None = None, max_chars: int = 6000) -> dict:
         """Visible text, recent console errors, and a CSS-scale JPEG of one tab."""
+        await self.ensure_preview_loaded()
         await self.ensure_started()
         if not self._tabs:
             raise BrowserError("Browser is not running.")
@@ -1216,9 +1549,7 @@ class BrowserSession:
         visible = ""
         if chosen.page is not None:
             try:
-                raw = await chosen.page.evaluate(
-                    "() => document.body ? document.body.innerText : ''"
-                )
+                raw = await chosen.page.evaluate(_JS_VISIBLE_TEXT)
                 visible = " ".join(str(raw or "").split())
             except Exception as exc:
                 visible = f"(could not read the page: {exc})"
@@ -1249,18 +1580,42 @@ class BrowserSession:
             "url": chosen.display_url or chosen.url or "",
         }
 
+    def summary_line(self) -> str | None:
+        if not browser_enabled() or self._browser is None or not self._tabs:
+            return None
+        parts = []
+        for index, tab in enumerate(self._tabs):
+            mark = "*" if index == self._active else ""
+            title = tab.title or "Untitled"
+            url = tab.display_url or tab.url or "about:blank"
+            parts.append(f"[{index}]{mark} {title} — {url}")
+        return "Browser is open: " + "; ".join(parts)
+
 
 def model_browser_summary() -> str | None:
     """One line for the prompt when the local browser is already running."""
-    if not browser_enabled() or session._browser is None or not session._tabs:
-        return None
-    parts = []
-    for index, tab in enumerate(session._tabs):
-        mark = "*" if index == session._active else ""
-        title = tab.title or "Untitled"
-        url = tab.display_url or tab.url or "about:blank"
-        parts.append(f"[{index}]{mark} {title} — {url}")
-    return "Browser is open: " + "; ".join(parts)
+    return active().summary_line() if browser_enabled() else None
+
+
+def active():
+    try:
+        from services import inapp_browser_native as _n
+        if _n.native.bridge.connected:
+            return _n.native
+    except ImportError:
+        pass
+    return session
+
+
+async def broadcast_mode() -> None:
+    try:
+        from services import inapp_browser_native as _n
+        backends = [session, _n.native]
+        mode = "native" if _n.native.bridge.connected else "stream"
+    except ImportError:
+        backends, mode = [session], "stream"
+    for b in backends:
+        await b._broadcast({"type": "mode", "mode": mode})
 
 
 session = BrowserSession()

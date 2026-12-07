@@ -2,6 +2,7 @@
 .venv
 venv
 node_modules
+desktop
 frontend/dist
 **/__pycache__
 *.pyc

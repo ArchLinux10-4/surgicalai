@@ -10,9 +10,11 @@ import { toast } from '../lib/toast'
 
 interface Props {
   onNavigate: (url: string) => void
+  onReload: () => void
+  previewActive?: boolean
 }
 
-export function AddressBar({ onNavigate }: Props) {
+export function AddressBar({ onNavigate, onReload, previewActive = false }: Props) {
   const inputRef = useRef<HTMLInputElement>(null)
   const displayUrl = useBrowserStore((s) => s.displayUrl)
   const title = useBrowserStore((s) => s.title)
@@ -28,6 +30,10 @@ export function AddressBar({ onNavigate }: Props) {
   const focusAddress = useBrowserStore((s) => s.focusAddress)
   const reloadAfterApply = useBrowserStore((s) => s.reloadAfterApply)
   const attachShot = useBrowserStore((s) => s.attachShot)
+  const viewMode = useBrowserStore((s) => s.viewMode)
+  const mode = useBrowserStore((s) => s.mode)
+  const frameable = useBrowserStore((s) => s.frameable)
+  const setViewMode = useBrowserStore((s) => s.setViewMode)
   const [draft, setDraft] = useState(displayUrl)
   const [editing, setEditing] = useState(false)
   const [devicesOpen, setDevicesOpen] = useState(false)
@@ -47,16 +53,31 @@ export function AddressBar({ onNavigate }: Props) {
   return (
     <div className="flex flex-col border-b border-border bg-surface/80">
       <div className="flex items-center gap-1 px-2 py-1.5">
-        <button type="button" title="Back" disabled={!canGoBack} onClick={() => browserApi.back().catch(() => {})} className="rounded-md p-1 text-muted hover:bg-overlay hover:text-ink disabled:opacity-30">
+        <button
+          type="button"
+          title={previewActive ? browserStrings.previewBackDisabled : 'Back'}
+          disabled={previewActive || !canGoBack}
+          onClick={() => browserApi.back().catch(() => {})}
+          className="rounded-md p-1 text-muted hover:bg-overlay hover:text-ink disabled:opacity-30"
+        >
           <ArrowBack sx={{ fontSize: 16 }} />
         </button>
-        <button type="button" title="Forward" disabled={!canGoForward} onClick={() => browserApi.forward().catch(() => {})} className="rounded-md p-1 text-muted hover:bg-overlay hover:text-ink disabled:opacity-30">
+        <button
+          type="button"
+          title={previewActive ? browserStrings.previewBackDisabled : 'Forward'}
+          disabled={previewActive || !canGoForward}
+          onClick={() => browserApi.forward().catch(() => {})}
+          className="rounded-md p-1 text-muted hover:bg-overlay hover:text-ink disabled:opacity-30"
+        >
           <ArrowForward sx={{ fontSize: 16 }} />
         </button>
         <button
           type="button"
           title={loading ? 'Stop' : 'Reload'}
-          onClick={() => (loading ? browserApi.stopLoading() : browserApi.reload()).catch(() => {})}
+          onClick={() => {
+            if (loading && !previewActive) browserApi.stopLoading().catch(() => {})
+            else onReload()
+          }}
           className="rounded-md p-1 text-muted hover:bg-overlay hover:text-ink"
         >
           {loading ? <Stop sx={{ fontSize: 16 }} /> : <Refresh sx={{ fontSize: 16 }} />}
@@ -83,6 +104,27 @@ export function AddressBar({ onNavigate }: Props) {
             className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-muted/60"
           />
         </form>
+        <div className="flex items-center rounded-md border border-border p-0.5 text-[10px]">
+          <button
+            type="button"
+            title={browserStrings.stream}
+            onClick={() => setViewMode('stream')}
+            className={`rounded px-1.5 py-0.5 ${!previewActive ? 'bg-overlay text-ink' : 'text-muted'}`}
+          >
+            {browserStrings.stream}
+          </button>
+          {mode !== 'native' && (
+            <button
+              type="button"
+              title={browserStrings.preview}
+              disabled={!frameable}
+              onClick={() => setViewMode('preview')}
+              className={`rounded px-1.5 py-0.5 ${previewActive ? 'bg-overlay text-ink' : 'text-muted'} disabled:opacity-40`}
+            >
+              {browserStrings.preview}
+            </button>
+          )}
+        </div>
         <button
           type="button"
           title={browserStrings.pickHint}

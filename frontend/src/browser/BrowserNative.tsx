@@ -1,0 +1,158 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { desktop } from './browserClient'
+import { nextPhase, samplePoints, rectsIntersect } from './nativeLayout'
+import { useBrowserStore } from './browserStore'
+import { browserStrings } from './strings'
+
+export function BrowserNative({ onNavigate, onReload }: {
+  onNavigate: (url: string) => void
+  onReload: () => void
+}) {
+  const hostRef = useRef<HTMLDivElement>(null)
+  const [standIn, setStandIn] = useState('')
+  const displayUrl = useBrowserStore((s) => s.displayUrl)
+  const navError = useBrowserStore((s) => s.navError)
+  const loading = useBrowserStore((s) => s.loading)
+
+  const blockRef = useRef(true)
+  const loadingRef = useRef(false)
+  const phase = useRef<'covered' | 'covering' | 'live'>('covered')
+  const occludedRef = useRef(false)
+  const lastCheck = useRef(0)
+  const lastShot = useRef(0)
+  const lastBounds = useRef('')
+
+  useEffect(() => {
+    blockRef.current = !displayUrl || !!navError
+  }, [displayUrl, navError])
+
+  useEffect(() => {
+    loadingRef.current = loading
+  }, [loading])
+
+  useEffect(() => {
+    setStandIn('')
+  }, [displayUrl])
+
+  const occluded = useCallback(() => {
+    const host = hostRef.current
+    if (!host) return false
+    const rect = host.getBoundingClientRect()
+    for (const { x, y } of samplePoints(rect)) {
+      const el = document.elementFromPoint(x, y)
+      if (el && !host.contains(el)) return true
+    }
+    for (const el of document.querySelectorAll('[data-native-occluder]')) {
+      const r = el.getBoundingClientRect()
+      if (rectsIntersect(rect, r)) return true
+    }
+    return false
+  }, [])
+
+  useEffect(() => {
+    const api = desktop
+    if (!api) return
+    let raf = 0
+    let dirty = true
+    const mo = new MutationObserver(() => { dirty = true })
+    mo.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'hidden'],
+    })
+
+    const tick = async (now: number) => {
+      const host = hostRef.current
+      if (host) {
+        const rect = host.getBoundingClientRect()
+        const boundsKey = `${rect.x}|${rect.y}|${rect.width}|${rect.height}`
+        const boundsChanged = boundsKey !== lastBounds.current
+        if (boundsChanged) {
+          lastBounds.current = boundsKey
+          api.setBrowserBounds({
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+          })
+        }
+        if (dirty || boundsChanged || now - lastCheck.current > 200) {
+          occludedRef.current = occluded()
+          dirty = false
+          lastCheck.current = now
+        }
+        const cover = blockRef.current || occludedRef.current
+        const transition = nextPhase(phase.current, cover)
+        if (transition === 'covering') {
+          phase.current = 'covering'
+          if (!blockRef.current) {
+            const url = await api.captureBrowser()
+            if (url) setStandIn(url)
+          }
+          await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
+          api.setBrowserVisible(false)
+          phase.current = 'covered'
+        } else if (transition === 'live') {
+          phase.current = 'live'
+          api.setBrowserVisible(true)
+        } else if (
+          phase.current === 'live'
+          && !cover
+          && now - lastShot.current > 1000
+          && !loadingRef.current
+        ) {
+          lastShot.current = now
+          void api.captureBrowser().then((url) => url && setStandIn(url))
+        }
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => {
+      cancelAnimationFrame(raf)
+      mo.disconnect()
+      api.setBrowserVisible(false)
+    }
+  }, [occluded])
+
+  return (
+    <div ref={hostRef} data-browser-native className="relative flex min-h-0 flex-1 bg-[#0c0e12]">
+      {standIn && (
+        <img
+          src={standIn}
+          alt=""
+          className="pointer-events-none absolute inset-0 h-full w-full object-fill"
+        />
+      )}
+      {!displayUrl && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center">
+          <p className="text-sm font-semibold text-ink">{browserStrings.emptyTitle}</p>
+          <p className="max-w-md text-[12px] text-muted">{browserStrings.emptyBody}</p>
+        </div>
+      )}
+      {navError && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-base/90 px-6 text-center text-[12px]">
+          <div className="font-semibold text-ink">{browserStrings.navErrorTitle}</div>
+          <p className="text-muted">{navError}</p>
+          <button
+            type="button"
+            className="rounded-md border border-border px-3 py-1.5 text-ink hover:bg-overlay"
+            onClick={() => {
+              const url = displayUrl
+              if (url) onNavigate(url)
+              else onReload()
+            }}
+          >
+            {browserStrings.retry}
+          </button>
+        </div>
+      )}
+      {loading && displayUrl && !navError && (
+        <div className="pointer-events-none absolute left-2 top-2 rounded bg-black/50 px-2 py-0.5 text-[10px] text-white">
+          {browserStrings.connecting}
+        </div>
+      )}
+    </div>
+  )
+}

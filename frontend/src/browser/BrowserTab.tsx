@@ -1,23 +1,71 @@
 import { useCallback, useEffect, useState } from 'react'
-import { browserApi, missingBrowser } from './browserClient'
+import { browserApi, desktop, missingBrowser } from './browserClient'
+import { BrowserNative } from './BrowserNative'
 import { applyStatus, useBrowserSocket } from './useBrowserSocket'
 import { useBrowserStore } from './browserStore'
 import { AddressBar } from './AddressBar'
 import { TabStrip } from './TabStrip'
 import { BrowserViewport } from './BrowserViewport'
+import { BrowserFrame } from './BrowserFrame'
 import { ConsoleDrawer } from './ConsoleDrawer'
 import { StyleInspector } from './StyleInspector'
 import { PickHandoff } from './PickHandoff'
 import { browserStrings } from './strings'
+import { isLocalPreviewHost, normalizeUrl } from './input'
+import { useAppStore } from '../stores/appStore'
+import { streamSocketOpen, viewKind } from './browserView'
+
+function previewOrigin(url: string): string {
+  try {
+    return new URL(url).origin
+  } catch {
+    return ''
+  }
+}
 
 export function BrowserTab() {
   const [box, setBox] = useState<{ w: number; h: number; dpr: number } | null>(null)
-  const { send } = useBrowserSocket(true, box)
+  const [bridgeGaveUp, setBridgeGaveUp] = useState(false)
+  const viewMode = useBrowserStore((s) => s.viewMode)
+  const mode = useBrowserStore((s) => s.mode)
+  const frameable = useBrowserStore((s) => s.frameable)
+  const displayUrl = useBrowserStore((s) => s.displayUrl)
+  const previewFrameKey = useBrowserStore((s) => s.previewFrameKey)
+  const pickMode = useBrowserStore((s) => s.pickMode)
+  const localHost = isLocalPreviewHost(displayUrl)
+  const kind = viewKind({
+    desktop: !!desktop,
+    mode,
+    viewMode,
+    localHost,
+    frameable,
+    bridgeGaveUp,
+  })
+  const previewActive = kind === 'preview'
+  const streamOpen = streamSocketOpen(kind)
+  const eventsOnly = kind === 'native'
+  const { send } = useBrowserSocket(streamOpen || eventsOnly, eventsOnly ? null : box, eventsOnly)
   const onBox = useCallback((next: { w: number; h: number; dpr: number }) => {
     setBox((prev) => (prev && prev.w === next.w && prev.h === next.h && prev.dpr === next.dpr ? prev : next))
   }, [])
   const lastError = useBrowserStore((s) => s.lastError)
   const starting = useBrowserStore((s) => s.starting)
+
+  useEffect(() => {
+    if (mode === 'native') setBridgeGaveUp(false)
+  }, [mode])
+
+  useEffect(() => {
+    if (!desktop || mode === 'native') return
+    const timer = window.setTimeout(() => setBridgeGaveUp(true), 6000)
+    return () => window.clearTimeout(timer)
+  }, [mode, desktop])
+
+  useEffect(() => {
+    desktop?.onShortcut((name) => {
+      if (name === 'focusAddress') useBrowserStore.getState().requestAddressFocus()
+    })
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -35,26 +83,123 @@ export function BrowserTab() {
     return () => { cancelled = true }
   }, [])
 
-  const navigate = (url: string) => {
+  useEffect(() => {
+    if (kind === 'native' || !displayUrl || !localHost) {
+      useBrowserStore.getState().setFrameable(null)
+      return
+    }
+    const origin = previewOrigin(displayUrl)
+    const cached = useBrowserStore.getState().cachedFrameable(origin)
+    if (cached !== undefined) useBrowserStore.getState().setFrameable(cached)
+    let cancelled = false
+    browserApi.frameable(displayUrl)
+      .then((res) => {
+        if (cancelled) return
+        const ok = !!res.frameable || res.reason === 'unreachable'
+        useBrowserStore.getState().rememberFrameable(origin, ok)
+        if (!res.frameable && res.reason !== 'unreachable' && displayUrl) {
+          browserApi.navigate(displayUrl).then(applyStatus).catch(() => {})
+        }
+      })
+      .catch(() => {
+        if (!cancelled) useBrowserStore.getState().rememberFrameable(origin, false)
+      })
+    return () => { cancelled = true }
+  }, [displayUrl, kind, localHost])
+
+  useEffect(() => {
+    if (kind === 'native' || !pickMode || viewMode === 'stream') return
+    useBrowserStore.getState().setViewMode('stream')
+    const url = displayUrl || useBrowserStore.getState().lastUrl(useAppStore.getState().activeSessions)
+    if (url) {
+      browserApi.previewUrl(url).catch(() => {})
+      browserApi.navigate(url).then(applyStatus).catch(() => {})
+    }
+  }, [pickMode, viewMode, displayUrl, kind])
+
+  useEffect(() => {
+    if (kind !== 'native' || displayUrl) return
+    const url = useBrowserStore.getState().lastUrl(useAppStore.getState().activeSessions)
+    if (!url) return
+    const normalized = normalizeUrl(url)
     useBrowserStore.setState({ navError: null, loading: true })
-    browserApi.navigate(url).then(applyStatus).catch((err: any) => {
+    browserApi.navigate(normalized).then(applyStatus).catch(() => {})
+    desktop?.focusBrowser()
+  }, [kind, displayUrl])
+
+  const navigate = (url: string) => {
+    const normalized = normalizeUrl(url)
+    useBrowserStore.setState({ navError: null, loading: true })
+    const usePreview = viewMode === 'preview' && isLocalPreviewHost(normalized)
+      && useBrowserStore.getState().frameable !== false
+    if (usePreview) {
+      browserApi.previewUrl(normalized).catch(() => {})
+      useBrowserStore.setState({ displayUrl: normalized, loading: false })
+      return
+    }
+    browserApi.navigate(normalized).then(applyStatus).catch((err: any) => {
       useBrowserStore.setState({ loading: false, navError: err?.message || browserStrings.navErrorTitle })
     })
+    if (kind === 'native') desktop?.focusBrowser()
+  }
+
+  const reload = () => {
+    if (previewActive) {
+      useBrowserStore.getState().bumpPreviewFrame()
+      return
+    }
+    browserApi.reload().then(applyStatus).catch(() => {})
+  }
+
+  const renderMain = () => {
+    if (kind === 'native') {
+      return <BrowserNative onNavigate={navigate} onReload={reload} />
+    }
+    if (kind === 'connecting') {
+      return (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+          <p className="text-sm text-muted">{browserStrings.desktopConnecting}</p>
+        </div>
+      )
+    }
+    if (kind === 'preview') {
+      return <BrowserFrame url={displayUrl} frameKey={previewFrameKey} />
+    }
+    if (kind === 'probing') {
+      return (
+        <div className="flex flex-1 items-center justify-center text-sm text-muted">
+          {browserStrings.connecting}
+        </div>
+      )
+    }
+    return (
+      <BrowserViewport box={box} onBox={onBox} send={send} onNavigate={navigate} onReload={reload} />
+    )
   }
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <TabStrip />
-      <AddressBar onNavigate={navigate} />
+      <AddressBar onNavigate={navigate} onReload={reload} previewActive={previewActive} />
+      {bridgeGaveUp && desktop && mode !== 'native' && (
+        <div className="border-b border-border bg-surface/90 px-3 py-1 text-center text-[11px] text-muted">
+          {browserStrings.nativeFallbackBanner}
+        </div>
+      )}
       {missingBrowser(lastError) && !starting ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
           <p className="text-sm font-semibold text-ink">{browserStrings.missingTitle}</p>
           <p className="max-w-md text-[12px] text-muted">{browserStrings.missingBody}</p>
         </div>
+      ) : kind === 'elsewhere' ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+          <p className="text-sm font-semibold text-ink">{browserStrings.desktopElsewhereTitle}</p>
+          <p className="max-w-md text-[12px] text-muted">{browserStrings.desktopElsewhereBody}</p>
+        </div>
       ) : (
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
-            <BrowserViewport box={box} onBox={onBox} send={send} onNavigate={navigate} onReload={() => browserApi.reload().then(applyStatus).catch(() => {})} />
+            {renderMain()}
             <ConsoleDrawer />
           </div>
           <StyleInspector />

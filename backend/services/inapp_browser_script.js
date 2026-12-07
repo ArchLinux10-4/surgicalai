@@ -248,6 +248,7 @@
       ev.preventDefault()
       ev.stopPropagation()
       window.__surgicalSetPick(false)
+      if (typeof window.__surgicalPickState === 'function') window.__surgicalPickState(false)
     }
   }
 

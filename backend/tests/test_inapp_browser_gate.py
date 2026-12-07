@@ -73,3 +73,76 @@ def test_router_imports_without_playwright(monkeypatch):
     import routers.inapp_browser as mod
     assert mod.router is not None
     assert sys.modules["playwright.async_api"] is None
+
+
+def _local_app(monkeypatch, tmp_path, token: str | None = "secret"):
+    import database
+    monkeypatch.setattr(database, "USE_POSTGRES", False)
+    monkeypatch.delenv("SURGICALAI_BROWSER_DISABLED", raising=False)
+    path = tmp_path / "bridge-token"
+    if token is not None:
+        path.write_text(token, encoding="utf-8")
+    monkeypatch.setenv("SURGICALAI_BRIDGE_TOKEN_FILE", str(path))
+    for name in ("routers.inapp_browser", "services.inapp_browser_native"):
+        sys.modules.pop(name, None)
+    from routers.inapp_browser import router as browser_router
+    from services.inapp_browser_native import native
+    app = FastAPI()
+    app.include_router(browser_router, prefix="/api/browser")
+    return TestClient(app), native, path
+
+
+def test_bridge_closes_when_hosted(monkeypatch):
+    _hosted(monkeypatch, hosted=True)
+    from starlette.websockets import WebSocketDisconnect
+    from routers.inapp_browser import router as browser_router
+
+    app = FastAPI()
+    app.include_router(browser_router, prefix="/api/browser")
+    client = TestClient(app)
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect("/api/browser/bridge", headers={"Authorization": "Bearer x"}) as ws:
+            ws.receive_text()
+    assert exc.value.code == 1008
+
+
+def test_bridge_rejects_wrong_token_and_origin(monkeypatch, tmp_path):
+    client, _, path = _local_app(monkeypatch, tmp_path)
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect("/api/browser/bridge") as ws:
+            ws.receive_text()
+    assert exc.value.code == 1008
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(
+            "/api/browser/bridge",
+            headers={"Authorization": "Bearer wrong", "Origin": "http://evil"},
+        ) as ws:
+            ws.receive_text()
+
+
+def test_bridge_connects_with_token(monkeypatch, tmp_path):
+    client, native, path = _local_app(monkeypatch, tmp_path)
+    token = path.read_text(encoding="utf-8").strip()
+    with client.websocket_connect(
+        "/api/browser/bridge",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as ws:
+        assert native.bridge.connected
+        raw = ws.receive_text()
+        msg = __import__("json").loads(raw)
+        assert msg.get("cmd") == "configure"
+    assert not native.bridge.connected
+
+
+def test_bridge_survives_bad_event(monkeypatch, tmp_path):
+    client, native, path = _local_app(monkeypatch, tmp_path)
+    token = path.read_text(encoding="utf-8").strip()
+    with client.websocket_connect(
+        "/api/browser/bridge",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as ws:
+        ws.receive_text()
+        assert native.bridge.connected
+        ws.send_text('{"event":"state","tabs":"bad"}')
+        assert native.bridge.connected

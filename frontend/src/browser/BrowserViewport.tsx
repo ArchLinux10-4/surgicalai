@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { buttonName, modifierMask } from './input'
-import { setFramePainter } from './framePump'
+import {
+  buttonName,
+  classifyKeyDown,
+  modifierMask,
+  normalizeWheel,
+} from './input'
+import { noteInputAt, recordPaintComplete, setFramePainter, snapshotFrameMetrics } from './framePump'
 import { useBrowserStore } from './browserStore'
 import { QUICK_URLS, VIEWPORTS, browserStrings } from './strings'
 
@@ -29,6 +34,14 @@ export function BrowserViewport({ box, onBox, send, onNavigate, onReload }: Prop
   const lastError = useBrowserStore((s) => s.lastError)
   const navError = useBrowserStore((s) => s.navError)
   const connected = useBrowserStore((s) => s.connected)
+  const devOverlay = useBrowserStore((s) => s.devOverlay)
+  const activeDialog = useBrowserStore((s) => s.activeDialog)
+  const [dialogText, setDialogText] = useState('')
+  const [metrics, setMetrics] = useState(snapshotFrameMetrics())
+  const moveFlush = useRef<number | null>(null)
+  const wheelFlush = useRef<number | null>(null)
+  const pendingMove = useRef<object | null>(null)
+  const pendingWheel = useRef<object | null>(null)
   const preset = VIEWPORTS.find((item) => item.id === presetId) || VIEWPORTS[0]
   const fixed = preset.w > 0
 
@@ -93,6 +106,7 @@ export function BrowserViewport({ box, onBox, send, onNavigate, onReload }: Prop
       ctx.imageSmoothingQuality = 'high'
       ctx.drawImage(bmp, 0, 0)
       bmp.close()
+      recordPaintComplete()
       if (!painted.current) {
         painted.current = true
         setHasFrame(true)
@@ -105,22 +119,61 @@ export function BrowserViewport({ box, onBox, send, onNavigate, onReload }: Prop
   }, [])
 
   useEffect(() => {
+    if (!devOverlay) return
+    let handle = 0
+    const tick = () => {
+      setMetrics(snapshotFrameMetrics())
+      handle = requestAnimationFrame(tick)
+    }
+    handle = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(handle)
+  }, [devOverlay])
+
+  useEffect(() => {
+    setDialogText(activeDialog?.defaultText || '')
+  }, [activeDialog])
+
+  const queueMove = (msg: object) => {
+    pendingMove.current = msg
+    if (moveFlush.current != null) return
+    moveFlush.current = requestAnimationFrame(() => {
+      moveFlush.current = null
+      const payload = pendingMove.current
+      pendingMove.current = null
+      if (payload) send(payload)
+    })
+  }
+
+  const queueWheelMsg = (msg: object) => {
+    pendingWheel.current = msg
+    if (wheelFlush.current != null) return
+    wheelFlush.current = requestAnimationFrame(() => {
+      wheelFlush.current = null
+      const payload = pendingWheel.current
+      pendingWheel.current = null
+      if (payload) send(payload)
+    })
+  }
+
+  useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
     const onWheel = (ev: WheelEvent) => {
       ev.preventDefault()
+      noteInputAt()
       const rect = canvas.getBoundingClientRect()
       if (!rect.width || !rect.height) return
       const width = useBrowserStore.getState().viewport.w || rect.width
       const height = useBrowserStore.getState().viewport.h || rect.height
-      send({
+      const delta = normalizeWheel(ev, height)
+      queueWheelMsg({
         t: 'mouse',
         kind: 'mouseWheel',
         x: ((ev.clientX - rect.left) / rect.width) * width,
         y: ((ev.clientY - rect.top) / rect.height) * height,
-        dx: ev.deltaX,
-        dy: ev.deltaY,
-        modifiers: (ev.altKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.metaKey ? 4 : 0) | (ev.shiftKey ? 8 : 0),
+        dx: delta.dx,
+        dy: delta.dy,
+        modifiers: modifierMask(ev),
       })
     }
     canvas.addEventListener('wheel', onWheel, { passive: false })
@@ -140,24 +193,38 @@ export function BrowserViewport({ box, onBox, send, onNavigate, onReload }: Prop
   }
 
   const onKeyDown = (ev: React.KeyboardEvent) => {
-    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'l') {
+    const route = classifyKeyDown(ev)
+    if (route.kind === 'passthrough') return
+    if (route.kind === 'ui') {
       ev.preventDefault()
-      useBrowserStore.getState().requestAddressFocus()
+      if (route.action === 'focusAddress') useBrowserStore.getState().requestAddressFocus()
+      else if (route.action === 'reload') onReload()
+      else if (route.action === 'pickOff' && pickMode) send({ t: 'pick', on: false })
+      else if (route.action === 'debugOverlay') {
+        const next = !useBrowserStore.getState().devOverlay
+        useBrowserStore.getState().setDevOverlay(next)
+      }
       return
     }
-    if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key.toLowerCase() === 'r') {
+    if (route.kind === 'copy') {
       ev.preventDefault()
-      onReload()
+      send({ t: 'copy', cut: route.cut })
       return
     }
-    if (ev.key === 'Escape' && pickMode) {
-      ev.preventDefault()
-      send({ t: 'pick', on: false })
-      return
-    }
+    noteInputAt()
     const text = ev.key.length === 1 ? ev.key : ''
     const mask = modifierMask(ev)
-    send({ t: 'key', kind: 'keyDown', key: ev.key, code: ev.code, text, modifiers: mask, keyCode: ev.keyCode })
+    const commands = route.kind === 'cdp' ? route.commands : undefined
+    send({
+      t: 'key',
+      kind: 'keyDown',
+      key: ev.key,
+      code: ev.code,
+      text,
+      modifiers: mask,
+      keyCode: ev.keyCode,
+      commands,
+    })
     if (text && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
       send({ t: 'key', kind: 'char', key: ev.key, code: ev.code, text, modifiers: mask, keyCode: ev.keyCode })
     }
@@ -191,6 +258,7 @@ export function BrowserViewport({ box, onBox, send, onNavigate, onReload }: Prop
             style={{ cursor: pickMode ? 'crosshair' : cursor }}
             onPointerDown={(ev) => {
               canvasRef.current?.focus()
+              noteInputAt()
               const point = scalePoint(ev)
               if (!point) return
               send({ t: 'mouse', kind: 'mousePressed', ...point, button: buttonName(ev.button), buttons: ev.buttons, clickCount: ev.detail || 1, modifiers: modifierMask(ev) })
@@ -203,7 +271,7 @@ export function BrowserViewport({ box, onBox, send, onNavigate, onReload }: Prop
             onPointerMove={(ev) => {
               const point = scalePoint(ev)
               if (!point) return
-              send({ t: 'mouse', kind: 'mouseMoved', ...point, button: 'none', buttons: ev.buttons, modifiers: modifierMask(ev) })
+              queueMove({ t: 'mouse', kind: 'mouseMoved', ...point, button: 'none', buttons: ev.buttons, modifiers: modifierMask(ev) })
             }}
             onContextMenu={(ev) => ev.preventDefault()}
             onKeyDown={onKeyDown}
@@ -243,6 +311,56 @@ export function BrowserViewport({ box, onBox, send, onNavigate, onReload }: Prop
                 ))}
               </div>
             )}
+          </div>
+        )}
+        {devOverlay && (
+          <div className="pointer-events-none absolute left-2 top-2 z-20 rounded-md bg-black/70 px-2 py-1 font-mono text-[10px] text-white">
+            {metrics.fps.toFixed(0)} fps · {metrics.lastKb.toFixed(1)} KB · dec {metrics.decodeMs.toFixed(1)} ms · drop {metrics.dropped}
+            {' · '}S {metrics.sharpFrames} · snap {metrics.snapshotFrames}
+            {' · '}photon med {metrics.inputPhotonMedian != null ? `${metrics.inputPhotonMedian.toFixed(0)} ms` : '—'}
+          </div>
+        )}
+        {activeDialog && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/40 p-4">
+            <div
+              className="w-[min(420px,100%)] rounded-xl border border-border bg-surface px-3 py-3 text-[12px] text-ink shadow-lg"
+              role="dialog"
+              aria-labelledby="browser-dialog-title"
+            >
+              <div id="browser-dialog-title" className="font-semibold">{activeDialog.kind}</div>
+              <p className="mt-2 text-muted whitespace-pre-wrap">{activeDialog.message}</p>
+              {activeDialog.kind === 'prompt' && (
+                <input
+                  value={dialogText}
+                  onChange={(e) => setDialogText(e.target.value)}
+                  className="mt-2 w-full rounded-md border border-border bg-base px-2 py-1 text-ink outline-none"
+                />
+              )}
+              <div className="mt-3 flex justify-end gap-2">
+                {activeDialog.kind !== 'alert' && (
+                  <button
+                    type="button"
+                    className="rounded-md border border-border px-2 py-1 text-[11px]"
+                    onClick={() => {
+                      send({ t: 'dialog_reply', id: activeDialog.id, accept: false })
+                      useBrowserStore.getState().clearDialog()
+                    }}
+                  >
+                    Cancel
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="rounded-md bg-accent px-2 py-1 text-[11px] font-semibold text-white"
+                  onClick={() => {
+                    send({ t: 'dialog_reply', id: activeDialog.id, accept: true, text: dialogText })
+                    useBrowserStore.getState().clearDialog()
+                  }}
+                >
+                  OK
+                </button>
+              </div>
+            </div>
           </div>
         )}
         {navError && (

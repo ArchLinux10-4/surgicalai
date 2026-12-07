@@ -21954,13 +21954,13 @@ async def run_natural_pipeline_stream(
                             )},
                         ]
                         continue
-                    from services.inapp_browser import session as _browser_session
+                    from services.inapp_browser import active as _browser_active
                     _bro_text = "Browser is not available."
                     try:
                         _tab = None
                         if isinstance(_data, dict) and _data.get("tab") is not None:
                             _tab = int(_data.get("tab"))
-                        _bro = await _browser_session.read_for_model(tab=_tab)
+                        _bro = await _browser_active().read_for_model(tab=_tab)
                         _bro_text = _bro["text"]
                         _browser_reads += 1
                         if _bro.get("image_jpeg_b64"):
