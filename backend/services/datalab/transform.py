@@ -180,6 +180,8 @@ def _default_caller(system: str, user_msg: str, user_id: str) -> str:
     if not key:
         raise ValueError("Anthropic API key not configured. Settings → API Keys.")
     from anthropic import Anthropic
+    from services.pipeline import _extract_claude_text
+
     client = Anthropic(api_key=key)
     resp = client.messages.create(
         model=model,
@@ -187,4 +189,4 @@ def _default_caller(system: str, user_msg: str, user_id: str) -> str:
         system=system,
         messages=[{"role": "user", "content": user_msg}],
     )
-    return resp.content[0].text
+    return _extract_claude_text(resp)

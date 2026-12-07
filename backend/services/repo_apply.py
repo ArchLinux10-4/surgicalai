@@ -76,8 +76,10 @@ _PLAN_SKIP_DIRS = {
     "dist", "build", ".next", "venv", ".venv", "target",
 }
 
+STAGE_MAX_BYTES = 1_000_000
 
-def _planned_rel(root: str, filename: str) -> str | None:
+
+def _planned_rel(root: str, filename: str, include_oversize: bool = False) -> str | None:
     """A file under root for this plan step, or None when it is not there.
 
     An exact relative path wins. A bare name is used only when exactly one
@@ -111,13 +113,27 @@ def _planned_rel(root: str, filename: str) -> str | None:
                 continue
             full = os.path.join(dirpath, name)
             try:
-                if os.path.isfile(full) and os.path.getsize(full) <= 1_000_000:
+                if os.path.isfile(full) and (
+                    include_oversize or os.path.getsize(full) <= STAGE_MAX_BYTES
+                ):
                     found.append(os.path.relpath(full, root))
             except OSError:
                 continue
             if len(found) > 1:
                 return None
     return found[0] if len(found) == 1 else None
+
+
+def oversize_planned_file(root: str, filename: str) -> int:
+    """Byte size when a plan step names a file that exists but is over the cap, else 0."""
+    rel = _planned_rel(root, filename, include_oversize=True)
+    if not rel:
+        return 0
+    try:
+        size = resolve_inside(root, rel).stat().st_size
+    except (HTTPException, OSError):
+        return 0
+    return size if size > STAGE_MAX_BYTES else 0
 
 
 def stage_planned_files(session_id: str, user_id: str, repo: dict, filenames: list) -> list:
@@ -138,7 +154,14 @@ def stage_planned_files(session_id: str, user_id: str, repo: dict, filenames: li
             continue
         try:
             row = stage_path(session_id, user_id, repo_id, rel)
-        except HTTPException:
+        except HTTPException as exc:
+            _dlog(
+                "plan_file_stage_skipped",
+                session_id=session_id,
+                requested=name,
+                status=exc.status_code,
+                detail=str(exc.detail)[:120],
+            )
             continue
         out.append({
             "requested": name,
@@ -161,7 +184,7 @@ def stage_path(session_id: str, user_id: str, repo_id: str, rel_path: str) -> di
         raise HTTPException(status_code=404, detail="File not found")
     rel = str(target.relative_to(os.path.realpath(root))).replace(os.sep, "/")
     size = target.stat().st_size
-    if size > 1_000_000:
+    if size > STAGE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File is over 1MB")
     text = _read_text(target)
     sha = content_sha(text)

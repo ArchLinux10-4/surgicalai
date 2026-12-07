@@ -158,6 +158,8 @@ async def _extract_and_save(user_id: str, session_id: str, user_text: str, assis
         new_text = ""
         if anthropic_key:
             from anthropic import AsyncAnthropic
+            from services.pipeline import _extract_claude_text
+
             client = AsyncAnthropic(api_key=anthropic_key)
             resp = await client.messages.create(
                 model="claude-sonnet-5",
@@ -165,7 +167,7 @@ async def _extract_and_save(user_id: str, session_id: str, user_text: str, assis
                 system=_EXTRACT_SYSTEM,
                 messages=[{"role": "user", "content": turn}],
             )
-            new_text = resp.content[0].text if resp.content else ""
+            new_text = _extract_claude_text(resp)
         elif openai_key:
             import openai
             from services.pipeline import rename_openai_max_tokens

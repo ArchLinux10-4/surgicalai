@@ -41,9 +41,9 @@ def _load_helpers():
             "effort": REASONING_EFFORT_MODELS,
             "sol_luna": _GPT6_TOOLS_REQUIRE_NONE_EFFORT,
         }
-    except Exception as exc:  # pragma: no cover - env without full deps
+    except ModuleNotFoundError as exc:  # pragma: no cover - env without full deps
         import pytest
-        pytest.skip(f"pipeline import unavailable: {exc}")
+        pytest.skip(f"dependency unavailable: {exc}")
 
 
 def test_rejects_forced_tool_choice_only_for_55_and_fable_51():
@@ -159,9 +159,9 @@ def test_gpt62_none_effort_rewrite_in_chat_create_source():
 def test_gpt55_tools_never_chat_completions_with_effort():
     try:
         from services.pipeline import _chat_rejects_tools_with_effort  # noqa: WPS433
-    except Exception as exc:  # pragma: no cover - env without full deps
+    except ModuleNotFoundError as exc:  # pragma: no cover - env without full deps
         import pytest
-        pytest.skip(f"pipeline import unavailable: {exc}")
+        pytest.skip(f"dependency unavailable: {exc}")
 
     for mid in ("gpt-5.5", "gpt-5.5-2026-04-23", "gpt-5.5-mini", "gpt-5.4"):
         assert _chat_rejects_tools_with_effort(mid) is True
@@ -259,9 +259,9 @@ def _pipeline_or_skip():
     try:
         import services.pipeline as p  # noqa: WPS433
         return p
-    except Exception as exc:  # pragma: no cover
+    except ModuleNotFoundError as exc:  # pragma: no cover
         import pytest
-        pytest.skip(f"pipeline import unavailable: {exc}")
+        pytest.skip(f"dependency unavailable: {exc}")
 
 
 def test_gpt55_stream_with_tools_forces_effort_none():

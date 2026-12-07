@@ -23149,6 +23149,21 @@ async def run_natural_pipeline_stream(
                             "type": "progress",
                             "content": f"Loaded {len(_staged)} file(s) from the open folder.",
                         })
+            _oversize_plan: dict = {}
+            if session_id and _effective_plan:
+                try:
+                    from services.repo_tools import session_repo as _session_repo_ov
+                    from services.repo_apply import oversize_planned_file as _oversize
+                    _ov_repo = _session_repo_ov(session_id)
+                    _ov_root = (_ov_repo or {}).get("root_path") or ""
+                    if _ov_root:
+                        for _n in {(_pi.get("filename") or "").strip() for _pi in _effective_plan}:
+                            if _n:
+                                _sz = _oversize(_ov_root, _n)
+                                if _sz:
+                                    _oversize_plan[_n] = _sz
+                except Exception as _ov_err:
+                    _dlog("plan_oversize_check_failed", session_id=session_id, error=str(_ov_err)[:200])
             for plan_idx, plan_item in enumerate(_effective_plan):
                 # ── Pipeline deadline gate (session aaade983) ──────────────
                 # Stop starting NEW edits once we're over budget.  In aaade983
@@ -23209,6 +23224,38 @@ async def run_natural_pipeline_stream(
                 )
 
                 p_content = file_content_lookup_stream.get(p_filename, "")
+                _big = _oversize_plan.get((p_filename or "").strip(), 0)
+                if _big:
+                    _big_reason = (
+                        f"It is {_big / 1_000_000:.1f} MB, over the 1 MB limit for chat edits. "
+                        "Edit it in your editor, or split it into smaller files."
+                    )
+                    _dlog(
+                        "plan_step_oversize_blocked",
+                        session_id=session_id,
+                        user_id=user_id,
+                        filename=p_filename,
+                        size=_big,
+                        had_session_copy=bool(p_content),
+                    )
+                    skipped_changes_struct.append({
+                        "filename": p_filename,
+                        "symbol": p_symbol,
+                        "reason": _big_reason,
+                    })
+                    _ev = _plan_step_event(p_filename, p_symbol, "blocked", _big_reason)
+                    if _ev:
+                        yield _ev
+                    try:
+                        _bs = _build_step(plan_idx, "blocked", "edit", _big_reason)
+                        if _bs:
+                            yield _bs
+                    except Exception:
+                        pass
+                    _adv = _advance_plan_step_event()
+                    if _adv:
+                        yield _adv
+                    continue
                 if not p_content or plan_item.get("action") == "create":
                     # A missing file, or a step marked create, is a new file.
                     # It is not "file not found".

@@ -32,6 +32,54 @@ def test_new_symbol_region_rejects_an_ambiguous_anchor():
     assert symbol is None and ok is False and reason == "old_code_not_unique"
 
 
+def test_oversize_planned_file_is_reported_not_staged(tmp_path, monkeypatch):
+    import database as db
+    from services.repo_apply import oversize_planned_file, stage_planned_files
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(db, "USE_POSTGRES", False)
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "oversize.db"))
+    db.init_db()
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    sub = folder / "sub"
+    sub.mkdir()
+    (folder / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    big = folder / "big.py"
+    big.write_bytes(b"x" * 1_000_001)
+    (sub / "big.py").write_bytes(b"y" * 1_000_001)
+    sid = "sess-ov"
+    with db.get_db_ctx() as conn:
+        conn.execute(
+            "INSERT INTO chat_sessions (id, title, user_id) VALUES (?, ?, ?)",
+            (sid, "t", "user-a"),
+        )
+        conn.execute(
+            "INSERT INTO repositories (id, user_id, name, root_path) VALUES (?, ?, ?, ?)",
+            ("repo-ov", "user-a", "proj", str(folder)),
+        )
+        conn.commit()
+    repo = {"id": "repo-ov", "root_path": str(folder), "user_id": "user-a"}
+    staged = stage_planned_files(sid, "user-a", repo, ["app.py", "big.py"])
+    assert [row["filename"] for row in staged] == ["app.py"]
+    assert oversize_planned_file(str(folder), "big.py") == 1_000_001
+    assert oversize_planned_file(str(folder), "sub/big.py") == 1_000_001
+    assert oversize_planned_file(str(folder), "app.py") == 0
+    assert oversize_planned_file(str(folder), "missing.py") == 0
+
+
+def test_plan_loop_blocks_oversize_before_new_file_create():
+    import pathlib
+
+    src = pathlib.Path(__file__).parent.parent.joinpath(
+        "services", "pipeline.py"
+    ).read_text(encoding="utf-8")
+    assert "plan_step_oversize_blocked" in src
+    idx_block = src.index("plan_step_oversize_blocked")
+    idx_create = src.index("_execute_single_new_file(", idx_block)
+    assert idx_block < idx_create
+
+
 def test_stage_planned_file_from_the_open_folder(tmp_path, monkeypatch):
     import database as db
     from services.repo_apply import stage_planned_files

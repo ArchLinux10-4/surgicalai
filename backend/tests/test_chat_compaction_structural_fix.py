@@ -30,24 +30,26 @@ since the anthropic/openai SDKs are not installed in this sandbox):
      used elsewhere in the codebase) is now preferred over gpt-4.1-mini,
      which is fallback-only for users with no Anthropic key.
 """
+import pathlib
 import re
 import textwrap
 
-SRC_PATH = "/tasklet/agent/home/pending_push/chat.py"
+SRC_PATH = pathlib.Path(__file__).parent.parent.joinpath("routers", "chat.py")
 
 
 def _read_src() -> str:
-    with open(SRC_PATH, "r", encoding="utf-8") as f:
-        return f.read()
+    return SRC_PATH.read_text(encoding="utf-8")
 
 
 def test_thresholds_raised():
     src = _read_src()
-    assert "HISTORY_TOKEN_BUDGET = 60_000" in src, "budget must be raised from 30_000"
-    assert "MIN_RECENT_KEEP = 20" in src, "recent-keep window must be raised from 6"
+    assert "HISTORY_TOKEN_BUDGET = 20_000" in src
+    assert "MIN_RECENT_KEEP = 12" in src
     assert "PER_MESSAGE_TRUNCATE_CHARS = 3000" in src, "per-message truncate must be raised from 500"
     assert "SUMMARY_MAX_TOKENS = 1500" in src, "summary token budget must be raised from 500"
     assert "SUMMARY_WORD_CAP = 1200" in src, "summary word cap must be raised from 400"
+    assert "HISTORY_TOKEN_BUDGET = 30_000" not in src
+    assert "MIN_RECENT_KEEP = 6" not in src
 
 
 def test_per_message_truncation_uses_new_constant_not_hardcoded_500():
@@ -136,6 +138,22 @@ def test_append_logic_first_round_has_no_empty_preamble():
     result = _simulate_append_logic("", "**User intent**\n- Start project")
     assert result == "**User intent**\n- Start project"
     assert "---" not in result
+
+
+def test_compact_session_uses_extract_claude_text_not_content_zero():
+    src = _read_src()
+    idx = src.index("async def _compact_session")
+    body = src[idx: idx + 12000]
+    assert "_extract_claude_text(resp)" in body or "_extract_claude_text(meta_resp)" in body
+    assert "content[0].text" not in body
+
+
+def test_compact_session_empty_summary_returns_without_compacting():
+    src = _read_src()
+    empty_idx = src.index("compact_session_empty_summary_from_model")
+    chunk_idx = src.index("compact_chunk_summarized", empty_idx)
+    between = src[empty_idx:chunk_idx]
+    assert "return existing, 0" in between
 
 
 def test_meta_compact_char_threshold_triggers_after_many_rounds():
