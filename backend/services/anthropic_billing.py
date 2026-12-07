@@ -147,11 +147,13 @@ async def probe_anthropic_credits(api_key: str, dlog=None,
     try:
         from anthropic import AsyncAnthropic
         client = AsyncAnthropic(api_key=api_key)
-        await client.messages.create(
-            model="claude-sonnet-5",
-            max_tokens=1,
-            messages=[{"role": "user", "content": "ping"}],
-        )
+        from services.usage_context import usage_probe
+        with usage_probe():  # credit probe, not chat spend
+            await client.messages.create(
+                model="claude-sonnet-5",
+                max_tokens=1,
+                messages=[{"role": "user", "content": "ping"}],
+            )
         _dlog("anthropic_credit_probe_ok", dlog=dlog,
               session_id=session_id, user_id=user_id)
         return {"ok": True, "error": None}

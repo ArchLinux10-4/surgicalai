@@ -75,6 +75,8 @@ def _spill_append(payload: dict) -> None:
 
 
 def record(event: dict, ctx: UsageCtx | None) -> None:
+    if ctx is not None and ctx.purpose == "probe":
+        return
     if not _tracking_enabled():
         return
     try:
@@ -86,7 +88,16 @@ def record(event: dict, ctx: UsageCtx | None) -> None:
             payload["purpose"] = ctx.purpose or "chat"
             payload["unattributed"] = 0
         else:
-            payload["unattributed"] = 1
+            # Callers with no session by design (Image Studio) pass unattributed=0.
+            payload["unattributed"] = payload.get("unattributed", 1)
+        _enqueue(payload)
+    except Exception:
+        pass
+
+
+def _enqueue(payload: dict) -> None:
+    """Non-blocking hand-off to the writer; spill to disk if it cannot take it."""
+    try:
         if _event_queue is None:
             _spill_append(payload)
             return
@@ -157,27 +168,57 @@ def _enrich_cost(row: dict) -> dict:
     return row
 
 
-def _write_batch(batch: list[dict]) -> None:
+def _is_lock_error(e: Exception) -> bool:
+    m = str(e).lower()
+    return "locked" in m or "busy" in m or "deadlock" in m or "could not serialize" in m
+
+
+def _write_rows(rows: list[dict]) -> None:
     from database import get_db_ctx
-    rows = [_enrich_cost({**b, "id": b.get("id") or str(uuid.uuid4())}) for b in batch]
-    for attempt in range(5):
+    with get_db_ctx() as conn:
+        if not getattr(conn, "_conn", None) and hasattr(conn, "execute"):  # plain sqlite3
+            try:
+                conn.execute("PRAGMA busy_timeout=5000")
+            except Exception:
+                pass
+        for row in rows:
+            _insert_row(conn, row)
+        conn.commit()
+
+
+def _write_batch(batch: list[dict]) -> None:
+    """One transaction for the batch. If it fails, retry lock errors with backoff,
+    then isolate: write rows one by one so a single bad row cannot drop the rest.
+    Rows that still fail are spilled to disk, never lost silently."""
+    rows = []
+    for b in batch:
         try:
-            with get_db_ctx() as conn:
-                if not getattr(conn, "_conn", None) and hasattr(conn, "execute"):
-                    try:
-                        conn.execute("PRAGMA busy_timeout=5000")
-                    except Exception:
-                        pass
-                for row in rows:
-                    _insert_row(conn, row)
-                conn.commit()
+            rows.append(_enrich_cost({**b, "id": b.get("id") or str(uuid.uuid4())}))
+        except Exception as e:
+            _log.warning("usage_meter dropped unreadable event: %s", e)
+            _spill_append(b)
+    if not rows:
+        return
+    for attempt in range(4):
+        try:
+            _write_rows(rows)
             return
         except Exception as e:
-            if attempt == 4:
-                for row in rows:
-                    _spill_append(row)
-                _log.warning("usage_meter batch spill after retries: %s", e)
+            if not _is_lock_error(e):
+                break
             time.sleep(0.05 * (attempt + 1))
+    for row in rows:
+        for attempt in range(5):
+            try:
+                _write_rows([row])
+                break
+            except Exception as e:
+                if _is_lock_error(e) and attempt < 4:
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                _log.warning("usage_meter spilled one row (%s): %s", row.get("model"), e)
+                _spill_append(row)
+                break
 
 
 def _worker_loop() -> None:
@@ -217,7 +258,8 @@ def _replay_spill() -> None:
             if not line.strip():
                 continue
             try:
-                record(json.loads(line), None)
+                # Spilled rows already carry their ctx fields; do not re-attribute.
+                _enqueue(json.loads(line))
             except Exception:
                 pass
     except Exception:
@@ -265,62 +307,93 @@ def record_manual(
     *,
     input_tokens: int = 0,
     output_tokens: int = 0,
+    cache_read_tokens: int = 0,
     purpose: str = "manual",
     session_id: str | None = None,
     status: str = "ok",
     estimated: bool = False,
+    unattributed: bool | None = None,
     ctx: UsageCtx | None = None,
 ) -> None:
-    record({
+    event = {
         "provider": provider,
         "model": model,
         "requested_model": model,
         "input_tokens": input_tokens,
+        "cache_read_tokens": cache_read_tokens,
         "output_tokens": output_tokens,
         "status": status,
         "estimated": 1 if estimated else 0,
         "session_id": session_id,
         "purpose": purpose,
-    }, ctx)
+    }
+    if unattributed is not None:
+        event["unattributed"] = 1 if unattributed else 0
+    record(event, ctx)
 
 
 def record_gemini_chunk(chunk: Any, model: str, *, ctx: UsageCtx | None = None) -> None:
     um = getattr(chunk, "usage_metadata", None)
     if um is None:
         return
-    inp = int(getattr(um, "prompt_token_count", 0) or 0)
-    out = int(getattr(um, "candidates_token_count", 0) or 0)
-    if inp == 0 and out == 0:
+    prompt = int(getattr(um, "prompt_token_count", 0) or 0)
+    cached = int(getattr(um, "cached_content_token_count", 0) or 0)
+    # Thinking tokens are billed as output but reported separately from candidates.
+    out = int(getattr(um, "candidates_token_count", 0) or 0) + int(getattr(um, "thoughts_token_count", 0) or 0)
+    if prompt == 0 and out == 0:
         return
     record_manual(
         "google",
         model,
-        input_tokens=inp,
+        input_tokens=max(0, prompt - cached),
+        cache_read_tokens=cached,
         output_tokens=out,
         purpose="chat",
         ctx=ctx or snapshot_usage_context(),
     )
 
 
-def record_openai_response_usage(data: dict, model: str, *, purpose: str = "image") -> None:
-    usage = data.get("usage")
-    if not isinstance(usage, dict):
+def record_openai_response_usage(data: dict, tool_model: str, *, purpose: str = "image") -> None:
+    """Image Studio: a Responses call whose text model drives an image_generation tool.
+
+    ``usage`` belongs to the top-level text model; the image tool reports its own tokens under
+    ``tool_usage.image_gen``. They are billed at different rates, so they become separate rows:
+    the text model, the image model (text input + image output) and ``<image model>#image-input``.
+    If the response carries no ``tool_usage.image_gen`` the image cost is unknown, so the text row
+    is flagged estimated (a lower bound) instead of silently implying the image was free.
+    """
+    if not isinstance(data, dict):
         return
-    inp = int(usage.get("input_tokens") or 0)
-    out = int(usage.get("output_tokens") or 0)
-    cached = 0
-    details = usage.get("input_tokens_details")
-    if isinstance(details, dict):
-        cached = int(details.get("cached_tokens") or 0)
-    record_manual(
-        "openai",
-        model,
-        input_tokens=max(0, inp - cached),
-        output_tokens=out,
-        purpose=purpose,
-        session_id=None,
-        ctx=None,
-    )
+    top_model = str(data.get("model") or "")
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+    tool = ((data.get("tool_usage") or {}).get("image_gen")) if isinstance(data.get("tool_usage"), dict) else None
+    if usage and top_model:
+        inp = int(usage.get("input_tokens") or 0)
+        out = int(usage.get("output_tokens") or 0)
+        cached = int(((usage.get("input_tokens_details") or {}).get("cached_tokens")) or 0)
+        record_manual(
+            "openai", top_model,
+            input_tokens=max(0, inp - cached), cache_read_tokens=cached, output_tokens=out,
+            purpose=purpose, session_id=None, unattributed=False,
+            estimated=not isinstance(tool, dict),
+            ctx=None,
+        )
+    if isinstance(tool, dict):
+        details = tool.get("input_tokens_details") if isinstance(tool.get("input_tokens_details"), dict) else {}
+        total_in = int(tool.get("input_tokens") or 0)
+        img_in = int(details.get("image_tokens") or 0)
+        txt_in = int(details.get("text_tokens")) if details.get("text_tokens") is not None else max(0, total_in - img_in)
+        record_manual(
+            "openai", tool_model,
+            input_tokens=txt_in, output_tokens=int(tool.get("output_tokens") or 0),
+            purpose=purpose, session_id=None, unattributed=False, ctx=None,
+        )
+        if img_in:
+            record_manual(
+                "openai", f"{tool_model}#image-input",
+                input_tokens=img_in, output_tokens=0,
+                purpose=purpose, session_id=None, unattributed=False, ctx=None,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +437,13 @@ def _anthropic_emit(ctx, requested_model, snap, status, partial_text="", latency
     else:
         usage = {"input_tokens": 0, "output_tokens": estimate_tokens(partial_text), "estimated": 1}
     estimated = usage.pop("estimated", 0)
+    if status != "ok":
+        # Aborted/errored: message_start gave exact input, but output is only
+        # cumulative at message_delta. Never under-report below what we saw.
+        seen = estimate_tokens(partial_text)
+        if seen > int(usage.get("output_tokens") or 0):
+            usage["output_tokens"] = seen
+        estimated = 1
     tier = usage.pop("service_tier", "")
     speed = str(getattr(getattr(snap, "usage", None), "speed", "") or "")
     if tier and tier != "standard":
@@ -383,41 +463,83 @@ def _anthropic_emit(ctx, requested_model, snap, status, partial_text="", latency
     }, ctx)
 
 
+def _snap_text(snap) -> str:
+    """Text + thinking collected so far in an Anthropic message snapshot."""
+    parts: list[str] = []
+    try:
+        for block in getattr(snap, "content", None) or []:
+            t = getattr(block, "text", None)
+            if t:
+                parts.append(t)
+            th = getattr(block, "thinking", None)
+            if th:
+                parts.append(th)
+    except Exception:
+        pass
+    return "".join(parts)
+
+
+class _AnthropicState:
+    """Record-once state shared by sync/async Anthropic stream proxies."""
+
+    def __init__(self, ctx, requested_model):
+        self.ctx = ctx
+        self.requested_model = requested_model
+        self.stream = None
+        self.recorded = False
+        self.t0 = time.monotonic()
+
+    def emit(self, status: str) -> None:
+        if self.recorded:
+            return
+        self.recorded = True
+        try:
+            snap = getattr(self.stream, "current_message_snapshot", None) if self.stream is not None else None
+            if status == "ok" and snap is not None and not getattr(snap, "stop_reason", None):
+                status = "aborted"
+            _anthropic_emit(
+                self.ctx, self.requested_model, snap, status,
+                partial_text=_snap_text(snap) if snap is not None else "",
+                latency_ms=int((time.monotonic() - self.t0) * 1000),
+            )
+        except Exception:
+            pass
+
+
+def _exit_status(exc_type) -> str:
+    if exc_type is None:
+        return "ok"
+    if isinstance(exc_type, type) and issubclass(exc_type, (asyncio.CancelledError, GeneratorExit, KeyboardInterrupt)):
+        return "aborted"
+    return "error"
+
+
 class _AsyncAnthropicStreamProxy:
     def __init__(self, mgr, ctx, requested_model):
         self._mgr = mgr
-        self._ctx = ctx
-        self._requested_model = requested_model
-        self._stream = None
-        self._partial: list[str] = []
-        self._recorded = False
-        self._t0 = time.monotonic()
+        self._state = _AnthropicState(ctx, requested_model)
 
     async def __aenter__(self):
-        self._stream = await self._mgr.__aenter__()
-        return self._stream
+        self._state.stream = await self._mgr.__aenter__()
+        return self._state.stream
 
     async def __aexit__(self, exc_type, exc, tb):
-        status = "ok"
-        if exc_type is not None:
-            if exc_type is asyncio.CancelledError or exc_type is GeneratorExit:
-                status = "aborted"
-            else:
-                status = "error"
-        try:
-            snap = self._stream.current_message_snapshot if self._stream else None
-            if status == "ok" and snap and not getattr(snap, "stop_reason", None):
-                status = "aborted"
-            if not self._recorded:
-                self._recorded = True
-                _anthropic_emit(
-                    self._ctx, self._requested_model, snap, status,
-                    partial_text="".join(self._partial),
-                    latency_ms=int((time.monotonic() - self._t0) * 1000),
-                )
-        except Exception:
-            pass
+        self._state.emit(_exit_status(exc_type))
         return await self._mgr.__aexit__(exc_type, exc, tb)
+
+
+class _SyncAnthropicStreamProxy:
+    def __init__(self, mgr, ctx, requested_model):
+        self._mgr = mgr
+        self._state = _AnthropicState(ctx, requested_model)
+
+    def __enter__(self):
+        self._state.stream = self._mgr.__enter__()
+        return self._state.stream
+
+    def __exit__(self, exc_type, exc, tb):
+        self._state.emit(_exit_status(exc_type))
+        return self._mgr.__exit__(exc_type, exc, tb)
 
 
 # ---------------------------------------------------------------------------
@@ -458,146 +580,171 @@ def _openai_usage_from_response(usage, provider: str) -> dict:
     }
 
 
+class _OpenAIStreamState:
+    """Record-once state for an OpenAI-shaped stream.
+
+    Lives separately from the proxy so ``weakref.finalize`` can reference it
+    without keeping the proxy alive (a bound method of the proxy would make
+    the finalizer unreachable forever).
+    """
+
+    def __init__(self, ctx, requested_model, provider, messages_hint: str = ""):
+        self.ctx = ctx
+        self.requested_model = requested_model
+        self.provider = provider
+        self.messages_hint = messages_hint
+        self.last_usage = None
+        self.partial: list[str] = []
+        self.recorded = False
+        self.t0 = time.monotonic()
+
+    def observe(self, chunk) -> bool:
+        """Track usage/text. Returns False when the chunk must be swallowed
+        (usage-only chunk with empty ``choices``)."""
+        if getattr(chunk, "usage", None):
+            self.last_usage = chunk.usage
+        choices = getattr(chunk, "choices", None)
+        if not choices:
+            return not getattr(chunk, "usage", None)
+        try:
+            d = choices[0].delta
+            c = getattr(d, "content", None)
+            if c:
+                self.partial.append(c)
+        except Exception:
+            pass
+        return True
+
+    def emit(self, status: str, estimated: bool = False) -> None:
+        if self.recorded:
+            return
+        self.recorded = True
+        try:
+            usage = _openai_usage_from_response(self.last_usage, self.provider) if self.last_usage else None
+            est = bool(estimated) or bool((usage or {}).get("estimated", 0))
+            inp = int((usage or {}).get("input_tokens") or 0) + int((usage or {}).get("cache_read_tokens") or 0)
+            out = int((usage or {}).get("output_tokens") or 0)
+            if not usage or (inp == 0 and out == 0):
+                est = True
+                inp = estimate_tokens(self.messages_hint)
+                out = estimate_tokens("".join(self.partial))
+                cache_read = 0
+                reasoning = 0
+            else:
+                cache_read = int(usage.get("cache_read_tokens") or 0)
+                inp = int(usage.get("input_tokens") or 0)
+                reasoning = int(usage.get("reasoning_tokens") or 0)
+            record({
+                "provider": self.provider,
+                "model": self.requested_model,
+                "requested_model": self.requested_model,
+                "status": status,
+                "estimated": 1 if est else 0,
+                "latency_ms": int((time.monotonic() - self.t0) * 1000),
+                "input_tokens": inp,
+                "cache_read_tokens": cache_read,
+                "output_tokens": out,
+                "reasoning_tokens": reasoning,
+            }, self.ctx)
+        except Exception:
+            pass
+
+
+def _finalize_openai_state(state: _OpenAIStreamState) -> None:
+    # Stream was dropped without being exhausted or closed.
+    state.emit("aborted", estimated=True)
+
+
 class _OpenAIAsyncStreamProxy:
     def __init__(self, stream, ctx, requested_model, provider, messages_hint: str = ""):
         self._stream = stream
-        self._ctx = ctx
-        self._requested_model = requested_model
-        self._provider = provider
-        self._messages_hint = messages_hint
-        self._last_usage = None
-        self._partial: list[str] = []
-        self._recorded = False
-        self._t0 = time.monotonic()
-        weakref.finalize(self, self._finalize_once)
-
-    def _finalize_once(self):
-        if self._recorded:
-            return
-        self._recorded = True
-        self._emit("aborted", estimated=True)
-
-    def _emit(self, status: str, estimated: bool = False):
-        usage = _openai_usage_from_response(self._last_usage, self._provider) if self._last_usage else None
-        est = estimated or (usage or {}).get("estimated", 0)
-        inp = int((usage or {}).get("input_tokens") or 0)
-        out = int((usage or {}).get("output_tokens") or 0)
-        if not usage or (inp == 0 and out == 0):
-            est = 1
-            if inp == 0:
-                inp = estimate_tokens(self._messages_hint)
-            if out == 0:
-                out = estimate_tokens("".join(self._partial))
-        record({
-            "provider": self._provider,
-            "model": self._requested_model,
-            "requested_model": self._requested_model,
-            "status": status,
-            "estimated": 1 if est else 0,
-            "latency_ms": int((time.monotonic() - self._t0) * 1000),
-            "input_tokens": inp,
-            "cache_read_tokens": int((usage or {}).get("cache_read_tokens") or 0),
-            "output_tokens": out,
-            "reasoning_tokens": int((usage or {}).get("reasoning_tokens") or 0),
-        }, self._ctx)
+        self._state = _OpenAIStreamState(ctx, requested_model, provider, messages_hint)
+        f = weakref.finalize(self, _finalize_openai_state, self._state)
+        f.atexit = False
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
-        try:
-            chunk = await self._stream.__anext__()
-        except StopAsyncIteration:
-            if not self._recorded:
-                self._recorded = True
-                self._emit("ok", estimated=not self._last_usage)
-            raise
-        if getattr(chunk, "usage", None):
-            self._last_usage = chunk.usage
-            if not chunk.choices:
-                return await self.__anext__()
-        if chunk.choices:
-            d = chunk.choices[0].delta
-            if getattr(d, "content", None):
-                self._partial.append(d.content)
-        return chunk
+        st = self._state
+        while True:
+            try:
+                chunk = await self._stream.__anext__()
+            except StopAsyncIteration:
+                st.emit("ok", estimated=not st.last_usage)
+                raise
+            except asyncio.CancelledError:
+                st.emit("aborted", estimated=True)
+                raise
+            except BaseException:
+                st.emit("error", estimated=True)
+                raise
+            if st.observe(chunk):
+                return chunk
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
 
     async def close(self):
-        try:
-            await self._stream.close()
-        except Exception:
-            pass
+        self._state.emit("aborted", estimated=True)
+        return await self._stream.close()
+
+    async def __aenter__(self):
+        await self._stream.__aenter__()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            self._state.emit("aborted", estimated=True)  # no-op if already exhausted
+        else:
+            self._state.emit(_exit_status(exc_type), estimated=True)
+        return await self._stream.__aexit__(exc_type, exc, tb)
 
 
 class _OpenAIStreamProxy:
     def __init__(self, stream, ctx, requested_model, provider, messages_hint: str = ""):
         self._stream = stream
-        self._ctx = ctx
-        self._requested_model = requested_model
-        self._provider = provider
-        self._messages_hint = messages_hint
-        self._last_usage = None
-        self._partial: list[str] = []
-        self._recorded = False
-        self._t0 = time.monotonic()
-        weakref.finalize(self, self._finalize_once)
-
-    def _finalize_once(self):
-        if self._recorded:
-            return
-        self._recorded = True
-        self._emit("aborted", estimated=True)
-
-    def _emit(self, status: str, estimated: bool = False):
-        usage = _openai_usage_from_response(self._last_usage, self._provider) if self._last_usage else None
-        est = estimated or (usage or {}).get("estimated", 0)
-        inp = int((usage or {}).get("input_tokens") or 0)
-        out = int((usage or {}).get("output_tokens") or 0)
-        if not usage or (inp == 0 and out == 0):
-            est = 1
-            if inp == 0:
-                inp = estimate_tokens(self._messages_hint)
-            if out == 0:
-                out = estimate_tokens("".join(self._partial))
-        record({
-            "provider": self._provider,
-            "model": self._requested_model,
-            "requested_model": self._requested_model,
-            "status": status,
-            "estimated": 1 if est else 0,
-            "latency_ms": int((time.monotonic() - self._t0) * 1000),
-            "input_tokens": inp,
-            "cache_read_tokens": int((usage or {}).get("cache_read_tokens") or 0),
-            "output_tokens": out,
-            "reasoning_tokens": int((usage or {}).get("reasoning_tokens") or 0),
-        }, self._ctx)
+        self._it = None
+        self._state = _OpenAIStreamState(ctx, requested_model, provider, messages_hint)
+        f = weakref.finalize(self, _finalize_openai_state, self._state)
+        f.atexit = False
 
     def __iter__(self):
-        for chunk in self._stream:
-            if getattr(chunk, "usage", None):
-                self._last_usage = chunk.usage
-                if not chunk.choices:
-                    continue
-            if chunk.choices:
-                d = chunk.choices[0].delta
-                if getattr(d, "content", None):
-                    self._partial.append(d.content)
-            yield chunk
-        if not self._recorded:
-            self._recorded = True
-            self._emit("ok", estimated=not self._last_usage)
+        return self
+
+    def __next__(self):
+        st = self._state
+        if self._it is None:
+            self._it = iter(self._stream)
+        while True:
+            try:
+                chunk = next(self._it)
+            except StopIteration:
+                st.emit("ok", estimated=not st.last_usage)
+                raise
+            except GeneratorExit:
+                st.emit("aborted", estimated=True)
+                raise
+            except BaseException:
+                st.emit("error", estimated=True)
+                raise
+            if st.observe(chunk):
+                return chunk
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
 
     def close(self):
-        try:
-            self._stream.close()
-        except Exception:
-            pass
+        self._state.emit("aborted", estimated=True)
+        return self._stream.close()
+
+    def __enter__(self):
+        self._stream.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._state.emit("aborted" if exc_type is None else _exit_status(exc_type), estimated=True)
+        return self._stream.__exit__(exc_type, exc, tb)
 
 
 # ---------------------------------------------------------------------------
@@ -618,11 +765,35 @@ def _startup_price_check() -> None:
         _log.warning("usage_meter price self-check skipped: %s", e)
 
 
+_patched: list[tuple[Any, str, Any]] = []
+
+
+def _patch(cls, name: str, new) -> None:
+    _patched.append((cls, name, getattr(cls, name)))
+    setattr(cls, name, new)
+
+
+def uninstall() -> None:
+    """Restore the SDK classes (tests only)."""
+    while _patched:
+        cls, name, orig = _patched.pop()
+        setattr(cls, name, orig)
+    _installed.clear()
+    setattr(install, "_sai_metered", False)
+    global _event_queue, _worker
+    _shutdown.set()
+    if _worker is not None and _worker.is_alive():
+        _worker.join(timeout=3.0)
+    _worker = None
+    _event_queue = None
+
+
 def install(targets: dict | None = None) -> None:
     global _event_queue, _worker
     if getattr(install, "_sai_metered", False):
         return
     setattr(install, "_sai_metered", True)
+    _shutdown.clear()
 
     try:
         from database import get_setting, set_setting
@@ -645,29 +816,19 @@ def install(targets: dict | None = None) -> None:
         _orig_sync_stream = Messages.stream
 
         def _async_stream(self, **kwargs):
+            # Must stay a plain def: the SDK's stream() returns a manager, it is not a coroutine.
             ctx = snapshot_usage_context()
             model = kwargs.get("model", "")
-            mgr = _orig_async_stream(self, **kwargs)
-            _installed["anthropic_stream"] = True
-            proxy = _AsyncAnthropicStreamProxy(mgr, ctx, str(model))
-
-            class _MgrWrapper:
-                async def __aenter__(_self):
-                    await proxy.__aenter__()
-                    return proxy._stream
-
-                async def __aexit__(_self, *a):
-                    return await proxy.__aexit__(*a)
-
-            return _MgrWrapper()
+            return _AsyncAnthropicStreamProxy(_orig_async_stream(self, **kwargs), ctx, str(model))
 
         def _sync_stream(self, **kwargs):
             ctx = snapshot_usage_context()
             model = kwargs.get("model", "")
-            return _orig_sync_stream(self, **kwargs)  # sync path rare; minimal for v1
+            return _SyncAnthropicStreamProxy(_orig_sync_stream(self, **kwargs), ctx, str(model))
 
-        AsyncMessages.stream = _async_stream
-        Messages.stream = _sync_stream
+        _patch(AsyncMessages, "stream", _async_stream)
+        _patch(Messages, "stream", _sync_stream)
+        _installed["anthropic_stream"] = True
 
         _orig_async_create = AsyncMessages.create
         _orig_sync_create = Messages.create
@@ -677,8 +838,8 @@ def install(targets: dict | None = None) -> None:
             t0 = time.monotonic()
             model = str(kwargs.get("model", ""))
             resp = await _orig_async_create(self, **kwargs)
-            _installed["anthropic_create"] = True
-            _anthropic_emit(ctx, model, resp, "ok", latency_ms=int((time.monotonic() - t0) * 1000))
+            if not kwargs.get("stream"):  # raw streams carry no .usage; nothing in the repo uses them
+                _anthropic_emit(ctx, model, resp, "ok", latency_ms=int((time.monotonic() - t0) * 1000))
             return resp
 
         def _sync_create(self, **kwargs):
@@ -686,12 +847,13 @@ def install(targets: dict | None = None) -> None:
             t0 = time.monotonic()
             model = str(kwargs.get("model", ""))
             resp = _orig_sync_create(self, **kwargs)
-            _installed["anthropic_create"] = True
-            _anthropic_emit(ctx, model, resp, "ok", latency_ms=int((time.monotonic() - t0) * 1000))
+            if not kwargs.get("stream"):
+                _anthropic_emit(ctx, model, resp, "ok", latency_ms=int((time.monotonic() - t0) * 1000))
             return resp
 
-        AsyncMessages.create = _async_create
-        Messages.create = _sync_create
+        _patch(AsyncMessages, "create", _async_create)
+        _patch(Messages, "create", _sync_create)
+        _installed["anthropic_create"] = True
     except Exception as e:
         _log.warning("anthropic patch failed: %s", e)
 
@@ -788,8 +950,9 @@ def install(targets: dict | None = None) -> None:
 
             return awrapper if is_async else wrapper
 
-        Completions.create = _patch_chat_create(_orig_chat, False)
-        AsyncCompletions.create = _patch_chat_create(_orig_achat, True)
+        _patch(Completions, "create", _patch_chat_create(_orig_chat, False))
+        _patch(AsyncCompletions, "create", _patch_chat_create(_orig_achat, True))
+        _installed["openai_chat"] = True
 
         def _patch_responses(orig, is_async=False):
             def _one(resp, ctx, model, t0):
@@ -822,8 +985,8 @@ def install(targets: dict | None = None) -> None:
                 model = str(kwargs.get("model", ""))
                 t0 = time.monotonic()
                 resp = orig(self, **kwargs)
-                _installed["openai_responses"] = True
-                _one(resp, ctx, model, t0)
+                if not kwargs.get("stream"):  # raw event streams carry no .usage object
+                    _one(resp, ctx, model, t0)
                 return resp
 
             async def awrapper(self, **kwargs):
@@ -831,14 +994,15 @@ def install(targets: dict | None = None) -> None:
                 model = str(kwargs.get("model", ""))
                 t0 = time.monotonic()
                 resp = await orig(self, **kwargs)
-                _installed["openai_responses"] = True
-                _one(resp, ctx, model, t0)
+                if not kwargs.get("stream"):
+                    _one(resp, ctx, model, t0)
                 return resp
 
             return awrapper if is_async else wrapper
 
-        Responses.create = _patch_responses(_orig_resp, False)
-        AsyncResponses.create = _patch_responses(_orig_aresp, True)
+        _patch(Responses, "create", _patch_responses(_orig_resp, False))
+        _patch(AsyncResponses, "create", _patch_responses(_orig_aresp, True))
+        _installed["openai_responses"] = True
     except Exception as e:
         _log.warning("openai patch failed: %s", e)
 

@@ -182,11 +182,14 @@ def _default_caller(system: str, user_msg: str, user_id: str) -> str:
     from anthropic import Anthropic
     from services.pipeline import _extract_claude_text
 
+    from services.usage_context import get_usage_context, usage_scope
     client = Anthropic(api_key=key)
-    resp = client.messages.create(
-        model=model,
-        max_tokens=4096,
-        system=system,
-        messages=[{"role": "user", "content": user_msg}],
-    )
+    _ctx = get_usage_context()
+    with usage_scope(_ctx.session_id if _ctx else "", user_id, purpose="datalab"):
+        resp = client.messages.create(
+            model=model,
+            max_tokens=4096,
+            system=system,
+            messages=[{"role": "user", "content": user_msg}],
+        )
     return _extract_claude_text(resp)
