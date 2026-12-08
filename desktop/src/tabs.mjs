@@ -1,5 +1,13 @@
 import { WebContentsView, nativeImage } from 'electron'
-import { isAllowedUrl, cleanUserAgent, shouldShowFirstTab } from './pure.mjs'
+import {
+  buildTabsPayload,
+  clampBounds,
+  cleanUserAgent,
+  isAllowedUrl,
+  normalizeRect,
+  pickExpression,
+  shouldShowFirstTab,
+} from './pure.mjs'
 import { attachCdp, captureView, evaluateOn, injectScripts } from './cdp.mjs'
 
 const FAV_SIZE = 16
@@ -16,6 +24,7 @@ export class TabManager {
     this.zoom = 1
     this.pickOn = false
     this.pickScript = ''
+    this.nudgeTimer = null
     const sess = win.webContents.session
     sess.setUserAgent(cleanUserAgent(sess.getUserAgent(), appName))
     sess.on('will-download', (_e, item) => item.cancel())
@@ -45,7 +54,7 @@ export class TabManager {
     if (!tab) return
     try {
       await tab.cdpReady
-      await evaluateOn(tab, `window.__surgicalPickState(${on ? 'true' : 'false'})`)
+      await evaluateOn(tab, pickExpression(on))
     } catch { /* ignore */ }
   }
 
@@ -94,6 +103,7 @@ export class TabManager {
       url: url || 'about:blank',
       title: '',
       favicon: '',
+      faviconData: '',
       loading: false,
       canGoBack: false,
       canGoForward: false,
@@ -101,13 +111,16 @@ export class TabManager {
       cdpReady: null,
     }
     this.win.contentView.addChildView(view)
-    this.wireTab(tab, this.tabs.length)
+    this.wireTab(tab)
     this.tabs.push(tab)
     if (this.tabs.length === 1) this.active = 0
     tab.cdpReady = attachCdp(tab, {
       pickScript: this.pickScript,
       onPick: (p) => this.bridge.sendEvent('pick', { p }),
-      onPickState: (on) => this.bridge.sendEvent('pick_state', { on }),
+      onPickState: (on) => {
+        this.pickOn = !!on
+        this.bridge.sendEvent('pick_state', { on: !!on })
+      },
       onConsole: (entry) => this.bridge.sendEvent('console', { entry }),
     })
     tab.cdpReady.then(() => injectScripts(tab, this.pickScript, this)).catch(() => {})
@@ -115,10 +128,21 @@ export class TabManager {
       if (isAllowedUrl(url)) view.webContents.loadURL(url)
       else view.webContents.loadURL(this.errorPage('Navigation blocked', `Blocked URL: ${url}`))
     }
+    this.emitTabs()
     return tab
   }
 
-  wireTab(tab, index) {
+  tabIndex(tab) {
+    return this.tabs.indexOf(tab)
+  }
+
+  emitStateForTab(tab, kind, body) {
+    const i = this.tabIndex(tab)
+    if (i < 0) return
+    this.emitState(kind, { ...body, tab: i })
+  }
+
+  wireTab(tab) {
     const wc = tab.view.webContents
     wc.setWindowOpenHandler(({ url }) => {
       if (isAllowedUrl(url)) {
@@ -135,37 +159,40 @@ export class TabManager {
     })
     wc.on('page-title-updated', (_e, title) => {
       tab.title = title
-      this.emitState('title', { title, tab: index })
+      this.emitStateForTab(tab, 'title', { title })
     })
     wc.on('page-favicon-updated', (_e, favicons) => {
       const url = favicons?.[0] || ''
       tab.favicon = url
       this.fetchFavicon(wc.session, url).then((data) => {
-        this.emitState('favicon', { favicon: data, tab: index })
+        tab.faviconData = data
+        this.emitStateForTab(tab, 'favicon', { favicon: data })
       }).catch(() => {})
     })
     wc.on('did-start-loading', () => {
       tab.loading = true
-      this.emitState('loading', { loading: true, tab: index })
+      this.emitStateForTab(tab, 'loading', { loading: true })
     })
     wc.on('did-stop-loading', () => {
       tab.loading = false
       tab.canGoBack = wc.canGoBack()
       tab.canGoForward = wc.canGoForward()
-      this.emitState('loading', { loading: false, tab: index })
-      this.emitState('nav', { canGoBack: tab.canGoBack, canGoForward: tab.canGoForward, tab: index })
+      this.emitStateForTab(tab, 'loading', { loading: false })
+      this.emitStateForTab(tab, 'nav', { canGoBack: tab.canGoBack, canGoForward: tab.canGoForward })
     })
     wc.on('did-navigate', (_e, url) => {
+      if (url.startsWith('data:')) return
       tab.url = url
-      this.emitState('url', { url, tab: index })
+      this.emitStateForTab(tab, 'url', { url })
     })
     wc.on('did-navigate-in-page', (_e, url) => {
+      if (url.startsWith('data:')) return
       tab.url = url
-      this.emitState('url', { url, tab: index })
+      this.emitStateForTab(tab, 'url', { url })
     })
     wc.on('cursor-changed', (_e, cursor) => {
       tab.cursor = cursor || 'auto'
-      if (index === this.active) this.emitState('cursor', { cursor: tab.cursor })
+      if (this.tabIndex(tab) === this.active) this.emitState('cursor', { cursor: tab.cursor, tab: this.active })
     })
     wc.on('dom-ready', () => {
       injectScripts(tab, this.pickScript, this).catch(() => {})
@@ -261,25 +288,41 @@ export class TabManager {
   }
 
   emitTabs() {
-    const list = this.tabs.map((t, i) => ({
-      index: i,
-      url: t.url,
-      title: t.title || t.url,
-      active: i === this.active,
-    }))
-    this.bridge.sendEvent('tabs', { tabs: list, active: this.active })
+    this.bridge.sendEvent('tabs', {
+      tabs: buildTabsPayload(this.tabs, this.active),
+      active: this.active,
+    })
+  }
+
+  nudge() {
+    const b = this.bounds
+    if (!b || b.height < 3) return
+    clearTimeout(this.nudgeTimer)
+    for (const t of this.tabs) t.view.setBounds({ ...b, height: b.height - 1 })
+    this.nudgeTimer = setTimeout(() => {
+      this.nudgeTimer = null
+      if (this.bounds) for (const t of this.tabs) t.view.setBounds(this.bounds)
+    }, 150)
   }
 
   setVisible(on) {
+    const was = this.visible
     this.visible = !!on
     for (const t of this.tabs) t.view.setVisible(false)
     const tab = this.activeTab()
-    if (this.visible && tab) tab.view.setVisible(true)
+    if (this.visible && tab) {
+      tab.view.setVisible(true)
+      if (!was) this.nudge()
+    }
   }
 
   setBounds(rect) {
-    this.bounds = rect
-    for (const t of this.tabs) t.view.setBounds(rect)
+    const next = clampBounds(rect)
+    if (!next) return
+    this.bounds = next
+    clearTimeout(this.nudgeTimer)
+    this.nudgeTimer = null
+    for (const t of this.tabs) t.view.setBounds(next)
   }
 
   setZoom(zoom) {
@@ -302,7 +345,7 @@ export class TabManager {
   capture(args) {
     const tab = this.tabs[args.tab ?? this.active]
     if (!tab) return { data: '' }
-    const rect = args.rect || undefined
+    const rect = normalizeRect(args.rect, Number(args.pad) || 0)
     return captureView(tab, {
       rect,
       format: args.format || 'jpeg',
