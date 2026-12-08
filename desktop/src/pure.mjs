@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs'
+
+const splashLogo = `data:image/svg+xml;base64,${readFileSync(new URL('./surgical-ai-logo.svg', import.meta.url)).toString('base64')}`
+
 export function toViewBounds(rect, zoom) {
   const z = zoom || 1
   return {
@@ -76,12 +80,7 @@ export function splashPage(title, body, { busy = false } = {}) {
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   .wrap { min-height: 100%; display: flex; align-items: center; justify-content: center; }
   .card { text-align: center; max-width: 440px; padding: 32px 28px; }
-  .mark {
-    width: 72px; height: 72px; margin: 0 auto 22px; border-radius: 18px;
-    background: #161b22; border: 1px solid #30363d;
-    display: flex; align-items: center; justify-content: center;
-    font-weight: 700; font-size: 22px; letter-spacing: -0.04em; color: #58a6ff;
-  }
+  .mark { display: block; width: 280px; max-width: 100%; height: auto; margin: 0 auto 22px; }
   h1 { margin: 0 0 8px; font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
   p { margin: 0; color: #8b949e; font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
   .spin {
@@ -94,7 +93,7 @@ export function splashPage(title, body, { busy = false } = {}) {
 </head>
 <body>
   <div class="wrap"><div class="card">
-    <div class="mark">AI</div>
+    <img class="mark" src="${splashLogo}" width="770" height="227" alt="Surgical AI">
     <h1>${escapeHtml(title)}</h1>
     <p>${escapeHtml(body)}</p>
     ${spinner}

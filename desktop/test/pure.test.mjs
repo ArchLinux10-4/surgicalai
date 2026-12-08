@@ -16,6 +16,8 @@ test('splashPage uses utf-8 and the system font', () => {
   assert.match(html, /charset="utf-8"/)
   assert.match(html, /-apple-system/)
   assert.match(html, /Starting SurgicalAI/)
+  const logo = html.match(/<img class="mark" src="data:image\/svg\+xml;base64,([^"]+)"[^>]*alt="Surgical AI"/)[1]
+  assert.match(Buffer.from(logo, 'base64').toString(), /viewBox="0 0 770 227"/)
   assert.match(html, /&lt;script&gt;/)
   assert.match(html, /class="spin"/)
   assert.doesNotMatch(html, /\u2026/)

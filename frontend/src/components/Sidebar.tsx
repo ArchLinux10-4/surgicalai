@@ -1378,7 +1378,7 @@ export function Sidebar() {
 
         {/* Logo mark */}
         <div className="mb-2 flex items-center justify-center w-8 h-8">
-          <img src="/otter.png" alt="SurgicalAI" className="w-7 h-7 rounded-md" />
+          <img src="/surgical-ai-icon.svg" alt="Surgical AI" width={28} height={28} className="w-7 h-7" />
         </div>
 
         {/* Expand/collapse toggle — always visible, independent of which tab is selected */}
