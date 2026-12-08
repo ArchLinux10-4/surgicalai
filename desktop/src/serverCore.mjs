@@ -11,6 +11,9 @@ export function buildBackendEnv(base, { stateDir, bridgeTokenFile, ollamaApp }) 
   env.SURGICALAI_STATE_DIR = stateDir
   env.SURGICALAI_BRIDGE_TOKEN_FILE = bridgeTokenFile
   if (ollamaApp) env.SURGICALAI_OLLAMA_APP = ollamaApp
+  if (!env.SURGICALAI_PICKER_URL) {
+    env.SURGICALAI_PICKER_URL = 'http://127.0.0.1:18765'
+  }
   env.PYTHONDONTWRITEBYTECODE = '1'
   env.PYTHONNOUSERSITE = '1'
   const extra = '/opt/homebrew/bin:/usr/local/bin'

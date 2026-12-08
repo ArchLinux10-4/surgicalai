@@ -26604,7 +26604,7 @@ async def run_natural_pipeline_stream(
         _qa_enabled = _qa_flag("qa_enabled", "1")
         _qa_diff_first = _qa_flag("qa_diff_first", "1") and _qa_enabled and not _plan_build
         try:
-            _qa_auto_fix_rounds = int(get_setting("qa_auto_fix_rounds", "0") or 0)
+            _qa_auto_fix_rounds = int(get_setting("qa_auto_fix_rounds", "1") or 1)
         except (TypeError, ValueError):
             _qa_auto_fix_rounds = 0
         if not _qa_diff_first:

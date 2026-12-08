@@ -53,6 +53,56 @@ export function nextPhase(phase, cover) {
   return 'stay'
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+export function splashPage(title, body, { busy = false } = {}) {
+  const spinner = busy
+    ? '<div class="spin" role="progressbar" aria-label="Loading"></div>'
+    : ''
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SurgicalAI</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #0d1117; color: #e6edf3; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .wrap { min-height: 100%; display: flex; align-items: center; justify-content: center; }
+  .card { text-align: center; max-width: 440px; padding: 32px 28px; }
+  .mark {
+    width: 72px; height: 72px; margin: 0 auto 22px; border-radius: 18px;
+    background: #161b22; border: 1px solid #30363d;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 22px; letter-spacing: -0.04em; color: #58a6ff;
+  }
+  h1 { margin: 0 0 8px; font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
+  p { margin: 0; color: #8b949e; font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+  .spin {
+    width: 22px; height: 22px; margin: 22px auto 0;
+    border: 2px solid #30363d; border-top-color: #58a6ff; border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="wrap"><div class="card">
+    <div class="mark">AI</div>
+    <h1>${escapeHtml(title)}</h1>
+    <p>${escapeHtml(body)}</p>
+    ${spinner}
+  </div></div>
+</body>
+</html>`
+}
+
 export function compareVersions(a, b) {
   const pa = String(a || '0.0.0').replace(/^mac-v/i, '').split('.').map((n) => Number(n) || 0)
   const pb = String(b || '0.0.0').replace(/^mac-v/i, '').split('.').map((n) => Number(n) || 0)

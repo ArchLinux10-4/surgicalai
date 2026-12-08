@@ -64,9 +64,19 @@ _MAC_SCRIPT_PLAIN = [
 
 
 def _helper_url() -> str:
+    """Where the Mac helper listens.
+
+    Docker cannot use 127.0.0.1: that is the container, not the Mac. The
+    compose file sets SURGICALAI_PICKER_URL to host.docker.internal. A Mac
+    app running on the host must use 127.0.0.1. host.docker.internal does
+    not resolve there, so the command tool never sees the helper.
+    """
     configured = (os.environ.get("SURGICALAI_PICKER_URL") or "").strip()
-    base = configured or f"http://host.docker.internal:{PICKER_PORT}"
-    return base.rstrip("/")
+    if configured:
+        return configured.rstrip("/")
+    in_docker = os.environ.get("SURGICALAI_IN_DOCKER") == "1" or Path("/.dockerenv").is_file()
+    host = "host.docker.internal" if in_docker else "127.0.0.1"
+    return f"http://{host}:{PICKER_PORT}"
 
 
 def _token_file() -> Path:

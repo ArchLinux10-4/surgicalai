@@ -22,7 +22,9 @@ _LEVEL_RANK = {"read": 0, "change": 1, "network": 2, "delete": 3, "protected": 4
 
 ASK_PLAN_STOP_NOTE = "Do not call the local tool again this turn. Answer the user now."
 ASK_PLAN_MUTATION_NOTE = (
-    "Ask and Plan can only read. Switch to Edit or Agent to change files or run this command."
+    "run_local is available. Ask and Plan can only run a read. "
+    "Use lsof, ps, or pgrep to check a process. "
+    "Switch to Edit or Agent to change files or run this command."
 )
 REJECT_NOTE = "The user rejected this command."
 TIMEOUT_NOTE = "The approval request timed out. Ask the user what to do."
@@ -36,6 +38,7 @@ REDIRECT_NOTE = "Use git_cli for git and gh, and aws_cli for aws. Do not use run
 _READ_EXE = {
     "ls", "pwd", "cat", "head", "tail", "wc", "file", "stat", "rg", "grep",
     "which", "whoami", "uname", "sw_vers", "date", "echo", "find",
+    "lsof", "ps", "pgrep",
 }
 _DELETE_EXE = {"rm", "rmdir", "unlink", "trash"}
 _NETWORK_EXE = {"curl", "wget", "ssh", "scp", "sftp", "nc", "npx", "ping"}
@@ -274,7 +277,9 @@ def _is_read_exe(argv: list[str]) -> bool:
     exe = _basename(argv[0]) if argv else ""
     if exe not in _READ_EXE:
         return False
-    if exe == "find" and any(flag in argv for flag in ("-exec", "-delete", "-ok")):
+    if exe in ("find", "lsof", "ps") and any(
+        flag in argv for flag in ("-exec", "-delete", "-ok")
+    ):
         return False
     if exe in ("env", "printenv"):
         return False
