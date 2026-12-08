@@ -109,7 +109,8 @@ The installed app starts its own server. It does not use Docker. Your existing D
 
 **Offline mode:** the Mac app includes the Ollama application. Turning offline mode on opens it. Models are not downloaded until you press Download in Settings → Models. Cloud chats are unchanged while offline mode is off.
 
-**Build (maintainers, Apple Silicon Mac):**
+**Build (maintainers, Apple Silicon Mac):** See [AGENTS.md](AGENTS.md) for the full checklist agents should follow after Mac-facing changes (merge alone does not update installed apps via **Help → Check for Updates**).
+
 ```bash
 # bump "version" in desktop/package.json, commit, push to main
 ./scripts/build-mac-app.sh
