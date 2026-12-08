@@ -128,15 +128,6 @@ function getLanguage(filename: string): string {
   return m[ext] || 'plaintext'
 }
 
-// ── AI avatar ─────────────────────────────────────────────
-function AIAvatar() {
-  return (
-    <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-accent to-purple flex items-center justify-center flex-shrink-0 shadow-md shadow-accent/20">
-      <Bolt sx={{ fontSize: 14 }} className="text-white" />
-    </div>
-  )
-}
-
 // ── Diff card error boundary ──────────────────────────────
 class DiffCardBoundary extends Component<{ children: React.ReactNode }, { hasError: boolean; error: string; stack: string }> {
   constructor(props: any) {
@@ -251,9 +242,8 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { ms
 
   if (msg.role === 'assistant' && !msg.message_type && isPlanReply(msg.content || '', planMarkdown)) {
     return (
-      <div className="flex items-start gap-3 px-4 py-3 group">
-        <AIAvatar />
-        <div className="flex-1 min-w-0">
+      <div className="px-4 py-3 group">
+        <div className="min-w-0">
           <div className="flex items-center gap-2 mb-1">
             <span className="text-[12px] font-semibold text-ink/80">SurgicalAI</span>
             {msg._model && <span className="text-[9px] font-mono text-muted/60 bg-overlay/50 px-1.5 py-0.5 rounded">{msg._model}</span>}
@@ -300,9 +290,8 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { ms
 
   // ── AI bubble (left-aligned) ──
   return (
-    <div className="flex items-start gap-3 px-4 py-4 group">
-      <AIAvatar />
-      <div className="flex-1 min-w-0">
+    <div className="px-4 py-4 group">
+      <div className="min-w-0">
         <div className="flex items-center gap-2 mb-2">
           <span className="text-[12px] font-semibold text-ink/80">SurgicalAI</span>
           {msg._model && <span className="text-[9px] font-mono text-muted/60 bg-overlay/50 px-1.5 py-0.5 rounded">{msg._model}</span>}
@@ -760,13 +749,8 @@ function StreamingBubble({ content, progress, progressHistory, thinkingText, isT
   const webRowRunning = toolRows.some(row => row.kind === 'web' && (row.status === 'running' || row.status === 'waiting'))
 
   return (
-    <div className="flex items-start gap-3 px-4 py-4">
-      {/* Pulsing avatar while streaming */}
-      <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-accent to-purple flex items-center justify-center flex-shrink-0 shadow-md shadow-accent/20 animate-pulse">
-        <Bolt sx={{ fontSize: 14 }} className="text-white" />
-      </div>
-
-      <div className="flex-1 min-w-0">
+    <div className="px-4 py-4">
+      <div className="min-w-0">
         <div className="flex items-center gap-2 mb-2">
           <span className="text-[12px] font-semibold text-ink/80">SurgicalAI</span>
           {webSearchLive?.searching && !webRowRunning && (
