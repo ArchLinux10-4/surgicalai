@@ -1084,6 +1084,11 @@ def _purge_session(conn, session_id: str) -> None:
     Core tables commit first. Auxiliary tables are best-effort (a missing
     table rolls back that step only) so schema drift never breaks delete.
     """
+    try:
+        from services.process_manager import stop_session
+        stop_session(session_id)
+    except Exception:
+        pass
     conn.execute("DELETE FROM session_files WHERE session_id = ?", (session_id,))
     conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
     conn.execute("DELETE FROM session_plan_revisions WHERE session_id = ?", (session_id,))

@@ -16,7 +16,7 @@ MAX_PREVIEW = 400
 
 _KINDS = {
     "file", "search", "repo", "github", "history", "preview", "web",
-    "git", "aws", "mcp", "edit", "qa", "step", "local",
+    "git", "aws", "mcp", "edit", "qa", "step", "local", "process",
 }
 
 _REDACTIONS = (
@@ -216,6 +216,10 @@ def _describe(kind, data):
         lines = [part.strip() for part in cmd.splitlines() if part.strip()]
         shown = next((part for part in lines if not part.lower().startswith("action:")), "")
         target = _clip(shown or cmd, MAX_TARGET)
+    elif ck == "process":
+        label, done = "Managing a process", "Managed a process"
+        cmd = parsed if isinstance(parsed, str) else str(parsed or "")
+        target = _clip(cmd.splitlines()[0] if cmd else "", MAX_TARGET)
     elif ck == "aws":
         label, done = "Running an AWS command", "Ran an AWS command"
         cmd = parsed if isinstance(parsed, str) else ""
@@ -440,9 +444,12 @@ class ToolTracker:
             if not rid:
                 return None
             kind = ev.get("type")
-            if kind in ("git_approval_needed", "aws_approval_needed", "mcp_approval_needed", "local_approval_needed"):
+            if kind in (
+                "git_approval_needed", "aws_approval_needed", "mcp_approval_needed",
+                "local_approval_needed", "process_approval_needed",
+            ):
                 return {"type": EVENT_TYPE, "id": rid, "phase": "update", "status": "waiting"}
-            if kind in ("git_cli", "aws_cli", "mcp_call", "local_cli"):
+            if kind in ("git_cli", "aws_cli", "mcp_call", "local_cli", "process_update"):
                 if ev.get("exit_code") is not None:
                     try:
                         self._exit[rid] = int(ev.get("exit_code")) == 0

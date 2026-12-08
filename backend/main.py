@@ -171,6 +171,8 @@ app.include_router(datalab_router.router, prefix="/api/datalab", tags=["datalab"
 app.include_router(inapp_browser_router.router, prefix="/api/browser", tags=["browser"])
 app.include_router(mcp_router.router, prefix="/api/mcp", tags=["mcp"])
 app.include_router(repositories_router.router, prefix="/api/repositories", tags=["repositories"])
+from routers import processes as processes_router
+app.include_router(processes_router.router, prefix="/api/processes", tags=["processes"])
 app.include_router(debug_router.router)
 from routers import usage as usage_router
 app.include_router(usage_router.router, prefix="/api/usage", tags=["usage"])
@@ -241,11 +243,21 @@ async def startup():
         await recover_orphaned_plan_runs()
     except Exception:
         pass
+    try:
+        from services.process_manager import sweep_orphans
+        sweep_orphans()
+    except Exception:
+        pass
     print("🚀 SurgicalAI backend running")
 
 
 @app.on_event("shutdown")
 async def shutdown():
+    try:
+        from services.process_manager import shutdown as _process_shutdown
+        _process_shutdown()
+    except Exception:
+        pass
     try:
         from services.usage_meter import shutdown as _usage_shutdown
         _usage_shutdown()

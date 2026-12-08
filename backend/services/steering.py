@@ -19,6 +19,7 @@ CLIENT_MESSAGE_TYPES = frozenset({
     "aws_cli_response",
     "git_cli_response",
     "local_cli_response",
+    "process_cli_response",
     "preview_check_response",
     "mcp_call_response",
 })

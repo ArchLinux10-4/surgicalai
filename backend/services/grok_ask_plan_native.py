@@ -249,6 +249,7 @@ async def run_grok_ask_plan_native_stream(
     repo_enabled: bool = False,
     git_enabled: bool = False,
     local_enabled: bool = False,
+    process_enabled: bool = False,
     openai_client=None,
     web_search_sources: Optional[list] = None,
     client_inbox=None,
@@ -280,6 +281,7 @@ async def run_grok_ask_plan_native_stream(
         mcp_enabled=mcp_enabled, repo_enabled=repo_enabled,
         git_enabled=git_enabled,
         local_enabled=local_enabled,
+        process_enabled=process_enabled,
         diagram_enabled=(_eff_mode == "ask"),
         dlog=dlog, session_id=session_id, user_id=user_id,
     )
@@ -297,6 +299,7 @@ async def run_grok_ask_plan_native_stream(
                 mcp_enabled=mcp_enabled, repo_enabled=repo_enabled,
                 git_enabled=git_enabled,
                 local_enabled=local_enabled,
+                process_enabled=process_enabled,
                 dlog=dlog, session_id=session_id, user_id=user_id,
             )
             _sys = m.get("content") or ""
@@ -336,6 +339,7 @@ async def run_grok_ask_plan_native_stream(
     _aws_calls = 0
     _git_calls = 0
     _local_calls = 0
+    _process_calls = 0
     _mcp_calls = 0
     _promise_nudged = False
     _prose_break_pending = False
@@ -725,6 +729,31 @@ async def run_grok_ask_plan_native_stream(
                     if _local_done.get("counted"):
                         _local_calls += 1
                     context_result = _local_done.get("note") or ""
+                elif tag_kind == "process":
+                    from services.process_cli import resolve_process_call
+                    _proc_root = ""
+                    try:
+                        from services.repo_tools import session_repo as _session_repo
+                        _proc_repo = _session_repo(session_id)
+                        _proc_root = (_proc_repo or {}).get("root_path") or ""
+                    except Exception:
+                        _proc_root = ""
+                    _proc_done = {"note": "", "counted": False, "run": False}
+                    async for _proc_ev in resolve_process_call(
+                        str(body or ""), mode, _process_calls, client_inbox,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "",
+                        root=_proc_root,
+                    ):
+                        if _proc_ev.get("type") == "process_done":
+                            _proc_done = _proc_ev
+                        else:
+                            _o = _tracker.observe(_proc_ev)
+                            if _o:
+                                yield _sse(_o)
+                            yield _sse(_proc_ev)
+                    if _proc_done.get("counted"):
+                        _process_calls += 1
+                    context_result = _proc_done.get("note") or ""
                 else:
                     yield _sse({"type": "progress", "content": "🔍 Looking at the code…"})
                     context_result = await asyncio.to_thread(

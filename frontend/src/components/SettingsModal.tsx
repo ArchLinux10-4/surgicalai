@@ -11,6 +11,7 @@ import { clientLog } from '../lib/clientLog'
 import { AwsConnectModal, shortAwsCli } from './AwsConnectModal'
 import { McpPanel } from './McpPanel'
 import { RepositoryManager } from './Repositories'
+import { ProcessSettingsSection } from './ProcessSettingsSection'
 import { AttachMoney, BugReport, CheckCircle, Close, Code, DarkMode, ErrorOutline, FolderOpen, GitHub, Group, InfoOutlined, LightMode, Lock, Memory, OpenInNew, Psychology, Tune, Visibility, VisibilityOff, VpnKey } from '@mui/icons-material';
 
 type Tab = 'api' | 'models' | 'workspace' | 'editor' | 'users' | 'github' | 'vercel' | 'aws' | 'railway' | 'mcp' | 'security' | 'debug'
@@ -865,6 +866,7 @@ export function SettingsModal() {
                     </ul>
                   )}
                 </div>
+                <ProcessSettingsSection />
 
                 <div className="mt-6 pt-5 border-t border-border">
                   <SectionHeader title="Web Search" subtitle="Claude looks things up live before answering — real-time facts, cited sources" />

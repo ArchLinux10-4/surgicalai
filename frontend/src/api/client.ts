@@ -627,6 +627,15 @@ export const api = {
     tree: (id: string) => request<import('../types').FileNode>(`/repositories/${id}/tree`),
     stage: (id: string, sessionId: string, path: string) => request<{ id: string; filename: string; kept_edits: boolean }>(`/repositories/${id}/stage`, { method: 'POST', body: JSON.stringify({ session_id: sessionId, path }) }),
   },
+  processes: {
+    list: (sessionId: string) => request<{ processes: import('../lib/processes').AgentProcessRow[] }>(`/processes?session_id=${encodeURIComponent(sessionId)}`),
+    output: (id: string, since = 0) => request<{ text?: string; plain?: string; next_since?: number }>(`/processes/${id}/output?since=${since}`),
+    stop: (id: string) => request(`/processes/${id}/stop`, { method: 'POST' }),
+    clear: (id: string) => request(`/processes/${id}`, { method: 'DELETE' }),
+    settings: () => request<{ enabled: boolean; allowlist: string[][] }>('/processes/settings'),
+    saveSettings: (body: { enabled?: boolean; allowlist?: string[][] }) =>
+      request('/processes/settings', { method: 'PUT', body: JSON.stringify(body) }),
+  },
   files: {
     getTree: (root?: string) => request<any>(`/files/tree${root ? `?root=${encodeURIComponent(root)}` : ''}`),
     read: (path: string) => request<any>(`/files/read?path=${encodeURIComponent(path)}`),
