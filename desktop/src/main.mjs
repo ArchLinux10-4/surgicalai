@@ -11,6 +11,7 @@ import {
   session,
 } from 'electron'
 import { BridgeClient } from './bridge.mjs'
+import { reapAgentProcesses } from './processReaper.mjs'
 import { TabManager } from './tabs.mjs'
 import { createCommandHandler } from './commands.mjs'
 import { isAllowedUrl, splashPage } from './pure.mjs'
@@ -314,9 +315,23 @@ async function bootPackaged() {
 }
 
 app.on('before-quit', () => {
+  if (PACKAGED && stateDir) {
+    try {
+      reapAgentProcesses(stateDir)
+    } catch {
+      /* best effort */
+    }
+  }
   stopBackend()
 })
 app.on('will-quit', () => {
+  if (PACKAGED && stateDir) {
+    try {
+      reapAgentProcesses(stateDir)
+    } catch {
+      /* best effort */
+    }
+  }
   forceKill()
 })
 

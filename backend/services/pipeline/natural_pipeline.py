@@ -1385,6 +1385,22 @@ async def run_natural_pipeline_stream(
                 _dlog("natural_local_setup_error", session_id=session_id, user_id=user_id,
                       error=str(_local_nat_err)[:200])
 
+        _process_tools = False
+        _process_guidance = ""
+        if _repo_ctx and not str(arch_model or "").startswith("ollama:"):
+            try:
+                from services.process_cli import pipeline_gate as _process_gate
+                _process_tools, _process_hint = _process_gate(_repo_ctx, arch_model, "tag")
+                if _process_tools:
+                    TAG_DEFS["process"] = {"open": "<process_cli>", "close": "</process_cli>"}
+                    if not _is_grok_model(arch_model) and _process_hint:
+                        _process_guidance = "\n" + _process_hint + "\n"
+            except Exception as _proc_nat_err:
+                _process_tools = False
+                _process_guidance = ""
+                _dlog("natural_process_setup_error", session_id=session_id, user_id=user_id,
+                      error=str(_proc_nat_err)[:200])
+
         # ── History-search tag (Edit + Agent Mode) ──────────────────────────
         # Lets the agent/edit loop pull an OLDER/original version of a
         # session file from session_file_versions (already-existing,
@@ -1542,6 +1558,7 @@ async def run_natural_pipeline_stream(
                     repo_enabled=bool(_repo_ctx),
                     git_enabled=_git_tools,
                     local_enabled=_local_tools,
+                    process_enabled=_process_tools,
                     browser_enabled=_browser_tool,
                     browser_note=_browser_note or "",
                     dlog=_dlog, session_id=session_id, user_id=user_id)
@@ -1853,6 +1870,7 @@ async def run_natural_pipeline_stream(
         _github_writes_used = 0
         _github_attempts = 0
         _mcp_calls = 0
+        _process_calls = 0
         _gh_seen: dict = {}
         _gh_read_streak = 0
         # Grok-only deterministic pagination backstop (proven root cause,
@@ -1903,7 +1921,7 @@ async def run_natural_pipeline_stream(
         # freely use every stop tag. GPT's API only accepts the first four
         # (_agent_stop_seqs[:4] below). "preview" is last, so GPT captures it
         # in the stream parser instead of via a stop sequence, same as aws.
-        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "aws", "git", "local", "preview", "repo"]
+        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "aws", "git", "local", "process", "preview", "repo"]
         _agent_stop_seqs = (
             [TAG_DEFS[t]["close"] for t in _stop_tag_order if t in TAG_DEFS]
             if _tag_stop_enabled else []
@@ -1932,6 +1950,8 @@ async def run_natural_pipeline_stream(
                 return ("git", (_block or "").strip())
             if _kind == "local":
                 return ("local", (_block or "").strip())
+            if _kind == "process":
+                return ("process", (_block or "").strip())
             if _kind == "preview":
                 return ("preview", (_block or "").strip())
             if _kind == "websearch":
@@ -1978,6 +1998,7 @@ async def run_natural_pipeline_stream(
             ),
             git_guidance=_git_guidance,
             local_guidance=_local_guidance,
+            process_guidance=_process_guidance,
         )
         if _browser_note:
             _AGENT_INSTRUCTION += "\n" + _browser_note + "\n"
@@ -1996,6 +2017,7 @@ async def run_natural_pipeline_stream(
                 mcp_enabled=_natural_mcp,
                 repo_enabled=bool(_repo_ctx),
                 local_enabled=_local_tools,
+                process_enabled=_process_tools,
                 browser_enabled=_browser_tool,
                 browser_note=_browser_note or "",
                 dlog=_dlog, session_id=session_id, user_id=user_id)
@@ -2723,6 +2745,7 @@ async def run_natural_pipeline_stream(
                         repo_enabled=bool(_repo_ctx),
                         git_enabled=_git_tools,
                         local_enabled=_local_tools,
+                        process_enabled=_process_tools,
                         browser_enabled=_browser_tool,
                         diagram_enabled=not _wants_edit,
                         dlog=_dlog, session_id=session_id, user_id=user_id)
@@ -4156,6 +4179,42 @@ async def run_natural_pipeline_stream(
                     current_messages = current_messages + [
                         {"role": "assistant", "content": _assistant_echo},
                         {"role": "user", "content": _terminal_followup(_local_note)},
+                    ]
+                    continue
+
+                if _kind == "process":
+                    from services.process_cli import resolve_process_call as _resolve_process
+                    _proc_body = _data if isinstance(_data, str) else str(_data or "")
+                    _proc_mode = "agent" if is_agent_task else "edit"
+                    _proc_done = {"note": "", "run": False}
+                    async for _proc_ev in _resolve_process(
+                        _proc_body, _proc_mode, _process_calls, client_inbox,
+                        user_id=user_id, dlog=_dlog, session_id=session_id or "",
+                        root=((_repo_ctx or {}).get("root_path") or ""),
+                    ):
+                        if _proc_ev.get("type") == "process_done":
+                            _proc_done = _proc_ev
+                        else:
+                            _o = _tool_tracker.observe(_proc_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_proc_ev)
+                    if _proc_done.get("counted"):
+                        _process_calls += 1
+                    _streaming_t0 += float(_proc_done.get("waited_s") or 0)
+                    _ran_terminal_tool = True
+                    _proc_note = _proc_done.get("note") or ""
+                    if not _proc_done.get("run"):
+                        if _proc_note == "The user rejected this command.":
+                            _proc_note += " Do not run it again unless they ask."
+                        current_messages = current_messages + [
+                            {"role": "assistant", "content": _assistant_echo},
+                            {"role": "user", "content": _proc_note},
+                        ]
+                        continue
+                    current_messages = current_messages + [
+                        {"role": "assistant", "content": _assistant_echo},
+                        {"role": "user", "content": _terminal_followup(_proc_note)},
                     ]
                     continue
 

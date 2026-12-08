@@ -5,6 +5,7 @@
  * instead of vanishing in an empty catch.
  */
 import type { StreamEvent } from './streamEvents.ts'
+import { publishProcessEvent } from '../lib/processEvents.ts'
 
 type Send = (msg: unknown) => void
 
@@ -172,6 +173,31 @@ export function dispatchStreamChunk(chunk: StreamEvent, h: StreamHandlers) {
         summary: chunk.summary, action: chunk.action, path: chunk.path, cwd: chunk.cwd,
       })
       return
+    case 'process_update':
+      publishProcessEvent({
+        kind: 'update',
+        sessionId: String(chunk.session_id ?? ''),
+        payload: chunk as Record<string, unknown>,
+      })
+      return
+    case 'process_approval_needed': {
+      const sessionId = String(chunk.session_id ?? '')
+      publishProcessEvent({
+        kind: 'approval',
+        sessionId,
+        command: String(chunk.command ?? ''),
+        level: String(chunk.level ?? 'change'),
+        title: String(chunk.title ?? 'Process'),
+        summary: String(chunk.summary ?? ''),
+        cwd: String(chunk.cwd ?? ''),
+        reply: (resp) => {
+          const sender = send()
+          if (!sender) return
+          sender({ type: 'process_cli_response', ...resp })
+        },
+      })
+      return
+    }
     case 'git_step':
       h.onGitStep?.(chunk)
       return

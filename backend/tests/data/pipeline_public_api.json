@@ -234,6 +234,9 @@
  "_MAX_OUTPUT_DEFAULT": {
   "type": "int"
  },
+ "_MISSING": {
+  "type": "object"
+ },
  "_MODEL_MAX_OUTPUT": {
   "type": "dict"
  },
@@ -267,6 +270,9 @@
  "_P13_TOOLS": {
   "type": "list"
  },
+ "_PipelineModule": {
+  "type": "type"
+ },
  "_PlanStepTimeout": {
   "type": "type"
  },
@@ -283,6 +289,9 @@
   "type": "str"
  },
  "_STRICT_UNSUPPORTED_SCHEMA_KEYS": {
+  "type": "tuple"
+ },
+ "_SUBMODULES": {
   "type": "tuple"
  },
  "_THINKING_CAPABLE_PATTERNS": {
@@ -328,7 +337,7 @@
  },
  "_ask_plan_build_tool_instructions": {
   "type": "function",
-  "signature": "(*, has_files: bool, gh_enabled: bool, gh_known_repos: list, max_rounds: int, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_guidance: str = '', working_branch=None, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False) -> str"
+  "signature": "(*, has_files: bool, gh_enabled: bool, gh_known_repos: list, max_rounds: int, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_guidance: str = '', working_branch=None, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False, process_enabled: bool = False) -> str"
  },
  "_ask_plan_execute_tool_round": {
   "type": "function",
@@ -424,7 +433,7 @@
  },
  "_code_tools_text": {
   "type": "function",
-  "signature": "(form='tag', *, repo=False, local=False, git=False) -> str"
+  "signature": "(form='tag', *, repo=False, local=False, git=False, process=False) -> str"
  },
  "_compute_target_element": {
   "type": "function",
@@ -620,15 +629,15 @@
  },
  "_grok_build_agent_instruction": {
   "type": "function",
-  "signature": "(mode='edit', github_enabled=False, history_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, local_enabled=False, browser_enabled=False, browser_note='')"
+  "signature": "(mode='edit', github_enabled=False, history_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, local_enabled=False, process_enabled=False, browser_enabled=False, browser_note='')"
  },
  "_grok_build_system_suffix": {
   "type": "function",
-  "signature": "(mode='edit', github_enabled=False, history_enabled=False, aws_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, browser_enabled=False, browser_note='')"
+  "signature": "(mode='edit', github_enabled=False, history_enabled=False, aws_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, process_enabled=False, browser_enabled=False, browser_note='')"
  },
  "_grok_build_tools": {
   "type": "function",
-  "signature": "(mode='edit', github_enabled=False, history_enabled=False, aws_enabled=False, preview_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, browser_enabled=False, diagram_enabled=False, dlog=None, session_id='', user_id='')"
+  "signature": "(mode='edit', github_enabled=False, history_enabled=False, aws_enabled=False, preview_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, process_enabled=False, browser_enabled=False, diagram_enabled=False, dlog=None, session_id='', user_id='')"
  },
  "_grok_chat_create_with_billing_guard": {
   "type": "function",
@@ -656,7 +665,7 @@
  },
  "_grok_run_ask_plan_native_stream": {
   "type": "function",
-  "signature": "(*, client, chat_model: str, all_messages: list, mode: str, gh_nat_enabled: bool, gh_known_repos: list, symbol_maps_by_name: dict, file_content_lookup: dict, execute_tool_round_fn: Callable, chat_create_fn: Callable, iter_chunks_fn: Callable, max_rounds: int, deadline_s: float, session_id: str, user_id: str, dlog: Optional[Callable] = None, history_enabled: bool = False, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_enabled: bool = False, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False, openai_client=None, web_search_sources: Optional[list] = None, client_inbox=None, steer_inbox=None)"
+  "signature": "(*, client, chat_model: str, all_messages: list, mode: str, gh_nat_enabled: bool, gh_known_repos: list, symbol_maps_by_name: dict, file_content_lookup: dict, execute_tool_round_fn: Callable, chat_create_fn: Callable, iter_chunks_fn: Callable, max_rounds: int, deadline_s: float, session_id: str, user_id: str, dlog: Optional[Callable] = None, history_enabled: bool = False, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_enabled: bool = False, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False, process_enabled: bool = False, openai_client=None, web_search_sources: Optional[list] = None, client_inbox=None, steer_inbox=None)"
  },
  "_grok_summarize_translation_progress": {
   "type": "function",
@@ -965,6 +974,12 @@
   "type": "function",
   "signature": "(model: str) -> bool"
  },
+ "_sys": {
+  "type": "module"
+ },
+ "_types": {
+  "type": "module"
+ },
  "_uses_adaptive_thinking": {
   "type": "function",
   "signature": "(model: str) -> bool"
@@ -1002,6 +1017,9 @@
   "type": "function",
   "signature": "(fn: str)"
  },
+ "chat_stream": {
+  "type": "module"
+ },
  "check_filereq_hard_limit": {
   "type": "function",
   "signature": "(fnames_req, file_req_hard_counts, max_hard_retries: int = 4)"
@@ -1013,6 +1031,9 @@
  "claude_system_blocks": {
   "type": "function",
   "signature": "(text: str) -> list"
+ },
+ "common": {
+  "type": "module"
  },
  "compose_symbol_edits": {
   "type": "function",
@@ -1040,9 +1061,18 @@
   "type": "function",
   "signature": "(file_lines: list, window: dict, symbol_start: int, symbol_end: int, change_description: str = '', expand_budget: int = 200) -> dict"
  },
+ "file_context": {
+  "type": "module"
+ },
+ "file_manifest": {
+  "type": "module"
+ },
  "file_not_found_message": {
   "type": "function",
   "signature": "(name: str, cands: list, repo_open: bool) -> str"
+ },
+ "file_requests": {
+  "type": "module"
  },
  "filereq_path_matches": {
   "type": "function",
@@ -1074,10 +1104,22 @@
  "json": {
   "type": "module"
  },
+ "json_repair": {
+  "type": "module"
+ },
+ "llm_calls": {
+  "type": "module"
+ },
  "logger": {
   "type": "Logger"
  },
  "logging": {
+  "type": "module"
+ },
+ "model_caps": {
+  "type": "module"
+ },
+ "natural_pipeline": {
   "type": "module"
  },
  "normalize_plan_new_file": {
@@ -1094,6 +1136,15 @@
  "pick_no_edits_notice": {
   "type": "function",
   "signature": "(hit_agent_max_turns: bool, has_skipped_changes: bool, normal_buf: str, full_response: str, agent_max_turns: int)"
+ },
+ "plan_window": {
+  "type": "module"
+ },
+ "prompts": {
+  "type": "module"
+ },
+ "qa": {
+  "type": "module"
  },
  "re": {
   "type": "module"
@@ -1166,11 +1217,20 @@
   "type": "function",
   "signature": "(*, accepted, has_new_code: bool, has_old_code: bool, has_edit_lines: bool, has_winfo: bool, windowed_attempted: bool) -> bool"
  },
+ "smart_pipeline": {
+  "type": "module"
+ },
+ "snippet_apply": {
+  "type": "module"
+ },
  "strip_unsupported_params": {
   "type": "function",
   "signature": "(kwargs, dlog=None, session_id: str = '', user_id: str = '')"
  },
  "time": {
+  "type": "module"
+ },
+ "tool_specs": {
   "type": "module"
  },
  "uuid": {

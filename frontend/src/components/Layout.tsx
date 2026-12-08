@@ -4,6 +4,7 @@ import { ChatPanel } from './ChatPanel'
 import { CodePanel } from './CodePanel'
 import { AwsTerminalDock } from './AwsTerminalDock'
 import { LocalTerminalDock } from './LocalTerminalDock'
+import { ProcessDock } from './ProcessDock'
 import { GitTerminalDock } from './GitTerminalDock'
 import { McpApprovalCard } from './McpApprovalCard'
 import { PreviewProbe } from './PreviewProbe'
@@ -185,6 +186,7 @@ export function Layout() {
       <GitTerminalDock />
       <LocalTerminalDock />
       <AwsTerminalDock />
+      <ProcessDock />
       </div>
     </div>
   )

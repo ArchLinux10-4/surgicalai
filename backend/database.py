@@ -754,6 +754,28 @@ def _init_sqlite():
         CREATE UNIQUE INDEX IF NOT EXISTS idx_repositories_user_root
         ON repositories(user_id, root_path)
     """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS agent_processes (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            seq_no INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            command TEXT NOT NULL,
+            cwd TEXT NOT NULL,
+            pid INTEGER,
+            pgid INTEGER,
+            status TEXT NOT NULL DEFAULT 'running',
+            exit_code INTEGER,
+            stopped_by TEXT,
+            started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            ended_at TIMESTAMP
+        )
+    """)
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS idx_agent_processes_session
+        ON agent_processes(session_id, seq_no)
+    """)
 
     _seed_defaults_sqlite(cur)
     _migrate_sqlite(cur)
@@ -1224,6 +1246,28 @@ def _init_postgres():
         conn.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS idx_repositories_user_root
             ON repositories(user_id, root_path)
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS agent_processes (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                seq_no INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                command TEXT NOT NULL,
+                cwd TEXT NOT NULL,
+                pid INTEGER,
+                pgid INTEGER,
+                status TEXT NOT NULL DEFAULT 'running',
+                exit_code INTEGER,
+                stopped_by TEXT,
+                started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                ended_at TIMESTAMP
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_agent_processes_session
+            ON agent_processes(session_id, seq_no)
         """)
         conn.commit()
 

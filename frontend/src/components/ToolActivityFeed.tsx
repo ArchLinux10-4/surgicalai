@@ -46,6 +46,7 @@ const KIND_CLASS: Record<ToolKind, string> = {
   git: 'text-warning bg-warning/10',
   aws: 'text-warning bg-warning/10',
   local: 'text-warning bg-warning/10',
+  process: 'text-warning bg-warning/10',
   mcp: 'text-warning bg-warning/10',
   history: 'text-muted bg-overlay',
   preview: 'text-muted bg-overlay',

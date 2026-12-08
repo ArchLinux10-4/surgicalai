@@ -1,4 +1,4 @@
-export type ToolKind = 'file' | 'search' | 'repo' | 'github' | 'history' | 'preview' | 'web' | 'git' | 'aws' | 'mcp' | 'edit' | 'qa' | 'step' | 'local'
+export type ToolKind = 'file' | 'search' | 'repo' | 'github' | 'history' | 'preview' | 'web' | 'git' | 'aws' | 'mcp' | 'edit' | 'qa' | 'step' | 'local' | 'process'
 export type ToolStatus = 'running' | 'waiting' | 'done' | 'failed' | 'stopped'
 
 export interface ToolActivityEvent {

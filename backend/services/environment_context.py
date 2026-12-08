@@ -75,6 +75,24 @@ def environment_block(conn, session_id: str) -> str:
         "When git_cli is available, use it for git and pull requests. "
         + shell_line
     )
+    try:
+        from services.process_manager import list_processes, live_urls
+        procs = list_processes(session_id)
+        for proc in procs:
+            if proc.get("status") not in ("running", "exited") and proc.get("exit_code") is None:
+                continue
+            seq = proc.get("seq_no")
+            name = proc.get("name") or proc.get("command") or ""
+            status = proc.get("status") or ""
+            code = proc.get("exit_code")
+            extra = f" exit {code}" if code is not None and status != "running" else ""
+            if status == "running":
+                extra = " running"
+            url_list = live_urls(proc.get("id") or "") or proc.get("urls") or []
+            url_bit = f" url {url_list[0]}" if url_list else ""
+            lines.append(f"Process #{seq}: {name}{extra}{url_bit}")
+    except Exception:
+        pass
     if branch:
         lines.append(f"Current branch: {branch}. Call git_status for uncommitted changes.")
     return "\n".join(lines)

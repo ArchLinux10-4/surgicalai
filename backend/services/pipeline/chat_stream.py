@@ -194,6 +194,7 @@ def _ask_plan_build_tool_instructions(
     repo_enabled: bool = False,
     git_enabled: bool = False,
     local_enabled: bool = False,
+    process_enabled: bool = False,
 ) -> str:
     """
     Composes the Ask/Plan tool-instructions system-prompt block from
@@ -260,6 +261,10 @@ def _ask_plan_build_tool_instructions(
         from services.agent_tool_spec import local_text as _local_text
         tag_blocks.append(_local_text("tag"))
 
+    if process_enabled:
+        from services.agent_tool_spec import process_text as _process_text
+        tag_blocks.append(_process_text("tag"))
+
     if websearch_enabled:
         tag_blocks.append(
             '<web_search_request>{"query": "what to look up", "reason": "why"}'
@@ -279,7 +284,8 @@ def _ask_plan_build_tool_instructions(
     from services.agent_tool_spec import scope_block as _scope_block
     _scope = _scope_block(
         session_files=has_files, repo=repo_enabled, github=gh_enabled,
-        web=websearch_enabled, git=git_enabled, local=local_enabled, form="tag",
+        web=websearch_enabled, git=git_enabled, local=local_enabled,
+        process=process_enabled, form="tag",
     )
     if _scope:
         parts.append(_scope)
@@ -308,6 +314,7 @@ def _ask_plan_strip_tool_tags(text: str) -> str:
     text = re.sub(r'<aws_cli>.*?</aws_cli>', '', text, flags=re.DOTALL)
     text = re.sub(r'<git_cli>.*?</git_cli>', '', text, flags=re.DOTALL)
     text = re.sub(r'<local_cli>.*?</local_cli>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<process_cli>.*?</process_cli>', '', text, flags=re.DOTALL)
     text = re.sub(r'<web_search_request>.*?</web_search_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<mcp_request>.*?</mcp_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<repo_request>.*?</repo_request>', '', text, flags=re.DOTALL)
@@ -689,9 +696,19 @@ async def run_chat_stream(
             _local_tools = False
             _dlog("ask_plan_local_gate_error", session_id=session_id, user_id=user_id,
                   error=str(_local_gate_err)[:200])
+    _process_tools = False
+    if _repo_tools and not _ask_plan_is_ollama:
+        try:
+            from services.process_cli import process_agent_tools_enabled as _proc_on
+            _process_tools = bool(_proc_on())
+        except Exception as _proc_gate_err:
+            _process_tools = False
+            _dlog("ask_plan_process_gate_error", session_id=session_id, user_id=user_id,
+                  error=str(_proc_gate_err)[:200])
     _ask_plan_tools_enabled = (
         (_ask_plan_has_files or _gh_nat_enabled or _aws_connected
-         or _oa_search_enabled or _ask_plan_mcp or _repo_tools or _local_tools)
+         or _oa_search_enabled or _ask_plan_mcp or _repo_tools or _local_tools
+         or _process_tools)
         and not _ask_plan_is_ollama
     )
     _dlog("ask_plan_tools_gate_evaluated", session_id=session_id, user_id=user_id,
@@ -784,7 +801,8 @@ async def run_chat_stream(
             working_branch=_gh_session_target,
             repo_enabled=_repo_tools,
             git_enabled=_git_tools,
-            local_enabled=_local_tools))
+            local_enabled=_local_tools,
+            process_enabled=_process_tools))
         _dlog("ask_plan_tools_enabled", session_id=session_id, user_id=user_id,
               model=chat_model, num_files=len(file_content_lookup),
               github_enabled=_gh_nat_enabled, known_repos=_gh_known_repos)
@@ -922,6 +940,7 @@ async def run_chat_stream(
                 repo_enabled=_repo_tools,
                 git_enabled=_git_tools,
                 local_enabled=_local_tools,
+                process_enabled=_process_tools,
                 openai_client=_oa_search_client,
                 web_search_sources=_web_search_sources_final,
                 client_inbox=client_inbox,
@@ -950,6 +969,7 @@ async def run_chat_stream(
             _aws_calls = 0
             _git_calls = 0
             _local_calls = 0
+            _process_calls = 0
             _mcp_calls = 0
             _oa_budget = None
             if _ask_plan_websearch:
@@ -1010,6 +1030,10 @@ async def run_chat_stream(
                     re.search(r'<local_cli>\s*(.*?)\s*</local_cli>', _round_text, re.DOTALL)
                     if _local_tools else None
                 )
+                _process_match = (
+                    re.search(r'<process_cli>\s*(.*?)\s*</process_cli>', _round_text, re.DOTALL)
+                    if _process_tools else None
+                )
                 _wr_match = (
                     re.search(
                         r'<web_search_request>\s*(.*?)\s*</web_search_request>',
@@ -1026,13 +1050,14 @@ async def run_chat_stream(
                 _ask_plan_elapsed = time.time() - _ask_plan_t0
                 _ask_plan_no_more_tools = (
                     not _sr_match and not _fr_match and not _gr_match and not _rr_match
-                    and not _hr_match and not _aws_match and not _git_match and not _local_match and not _wr_match
+                    and not _hr_match and not _aws_match and not _git_match and not _local_match
+                    and not _process_match and not _wr_match
                     and not _mcp_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _wr_match or _mcp_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = ("I looked at the available code but couldn't fully answer within "
                                        "my lookup budget — try asking about a more specific file or function.")
@@ -1139,6 +1164,35 @@ async def run_chat_stream(
                     if _local_done.get("counted"):
                         _local_calls += 1
                     _tool_parts = [_local_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                elif _process_match:
+                    from services.process_cli import resolve_process_call as _resolve_process
+                    _proc_done = {"note": "", "counted": False, "run": False}
+                    _ev = _ask_tracker.start("process", (_process_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _proc_ev in _resolve_process(
+                        (_process_match.group(1) or "").strip(),
+                        mode or "ask",
+                        _process_calls,
+                        client_inbox,
+                        user_id=user_id,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                        root=((_repo_ctx or {}).get("root_path") or ""),
+                    ):
+                        if _proc_ev.get("type") == "process_done":
+                            _proc_done = _proc_ev
+                        else:
+                            _o = _ask_tracker.observe(_proc_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_proc_ev)
+                    if _proc_done.get("counted"):
+                        _process_calls += 1
+                    _tool_parts = [_proc_done.get("note") or ""]
                     _end = _ask_tracker.end(_tool_parts[0])
                     if _end:
                         yield sse(_end)
@@ -1408,6 +1462,7 @@ async def run_chat_stream(
             _aws_calls = 0
             _git_calls = 0
             _local_calls = 0
+            _process_calls = 0
             _mcp_calls = 0
             if steer_inbox is not None:
                 yield sse({"type": "steer_ready"})
@@ -1522,6 +1577,10 @@ async def run_chat_stream(
                     re.search(r'<local_cli>\s*(.*?)\s*</local_cli>', _round_text, re.DOTALL)
                     if _local_tools else None
                 )
+                _process_match = (
+                    re.search(r'<process_cli>\s*(.*?)\s*</process_cli>', _round_text, re.DOTALL)
+                    if _process_tools else None
+                )
                 _mcp_match = (
                     re.search(
                         r'<mcp_request>\s*(.*?)\s*</mcp_request>',
@@ -1532,12 +1591,13 @@ async def run_chat_stream(
                 _ask_plan_elapsed = time.time() - _ask_plan_t0
                 _ask_plan_no_more_tools = (
                     not _sr_match and not _fr_match and not _gr_match and not _rr_match
-                    and not _hr_match and not _aws_match and not _git_match and not _local_match and not _mcp_match
+                    and not _hr_match and not _aws_match and not _git_match and not _local_match
+                    and not _process_match and not _mcp_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _mcp_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _mcp_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = ("I looked at the available code but couldn't fully answer within "
                                        "my lookup budget — try asking about a more specific file or function.")
@@ -1644,6 +1704,35 @@ async def run_chat_stream(
                     if _local_done.get("counted"):
                         _local_calls += 1
                     _tool_parts = [_local_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                elif _process_match:
+                    from services.process_cli import resolve_process_call as _resolve_process
+                    _proc_done = {"note": "", "counted": False, "run": False}
+                    _ev = _ask_tracker.start("process", (_process_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _proc_ev in _resolve_process(
+                        (_process_match.group(1) or "").strip(),
+                        mode or "ask",
+                        _process_calls,
+                        client_inbox,
+                        user_id=user_id,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                        root=((_repo_ctx or {}).get("root_path") or ""),
+                    ):
+                        if _proc_ev.get("type") == "process_done":
+                            _proc_done = _proc_ev
+                        else:
+                            _o = _ask_tracker.observe(_proc_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_proc_ev)
+                    if _proc_done.get("counted"):
+                        _process_calls += 1
+                    _tool_parts = [_proc_done.get("note") or ""]
                     _end = _ask_tracker.end(_tool_parts[0])
                     if _end:
                         yield sse(_end)

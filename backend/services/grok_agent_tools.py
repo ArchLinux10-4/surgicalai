@@ -113,6 +113,7 @@ TOOL_REQUEST_GITHUB = "request_github"
 TOOL_AWS_CLI = "aws_cli"
 TOOL_GIT_CLI = "git_cli"
 TOOL_LOCAL = "run_local"
+TOOL_PROCESS = "run_process"
 TOOL_REQUEST_HISTORY = "request_history"
 TOOL_REQUEST_PREVIEW = "request_preview"
 TOOL_REQUEST_WEB_SEARCH = "request_web_search"
@@ -434,6 +435,33 @@ def _local_body(args):
     return "\n".join(lines)
 
 
+def _process_body(args):
+    return str(args.get("body") or "").strip()
+
+
+def _schema_process():
+    return {
+        "type": "function",
+        "function": {
+            "name": TOOL_PROCESS,
+            "description": (
+                "Start, read, stop, or send input to a chat-scoped terminal process. "
+                "Follow the process rules in the system prompt."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "body": {
+                        "type": "string",
+                        "description": "One action line such as start npm run dev or read 1.",
+                    },
+                },
+                "required": ["body"],
+            },
+        },
+    }
+
+
 def _schema_local():
     return {
         "type": "function",
@@ -671,6 +699,7 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
                            aws_enabled=False, preview_enabled=False,
                            websearch_enabled=False, mcp_enabled=False,
                            repo_enabled=False, git_enabled=False, local_enabled=False,
+                           process_enabled=False,
                            browser_enabled=False, diagram_enabled=False,
                            dlog=None, session_id="", user_id=""):
     """Return the OpenAI-style tool schemas Grok should be offered for ``mode``.
@@ -707,6 +736,8 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
         tools.append(_schema_git_cli())
     if local_enabled:
         tools.append(_schema_local())
+    if process_enabled:
+        tools.append(_schema_process())
     if preview_enabled and m in _EDIT_MODES:
         tools.append(_schema_request_preview())
     if websearch_enabled:
@@ -750,6 +781,7 @@ TOOL_PROGRESS_LABELS = {
     TOOL_READ_BROWSER: "Reading the browser…",
     TOOL_GIT_CLI: "Running git…",
     TOOL_LOCAL: "Running on this Mac…",
+    TOOL_PROCESS: "Managing a process…",
     TOOL_REPORT_BLOCKED: "Reporting blocked…",
     TOOL_SHOW_DIAGRAM: "Drawing a diagram…",
 }
@@ -1167,6 +1199,19 @@ def translate_tool_calls(calls, dlog=None, session_id="", user_id=""):
                  user_id=user_id, tool_call_id=cid,
                  command=_local_rendered[:180])
 
+        elif name == TOOL_PROCESS:
+            _proc_body = _process_body(args)
+            if res.context_request is None:
+                res.context_request = ("process", _proc_body)
+                res.context_call_id = cid
+                res.kept_context_tool = name
+            else:
+                fb = "Only one process action is handled per turn."
+                res.errors.append((cid, fb))
+                res.results_by_id[cid] = fb
+            _log(dlog, "grok_translate_process", session_id=session_id,
+                 user_id=user_id, tool_call_id=cid, command=_proc_body[:180])
+
         elif name == TOOL_AWS_CLI:
             # Do not run yet. resolve_aws_call decides auto-run, refusal, or a card.
             _aws_cmd = str(args.get("command") or "").strip()
@@ -1538,6 +1583,7 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
                              preflight_enabled=False, websearch_enabled=False,
                              mcp_enabled=False, repo_enabled=False,
                              git_enabled=False, local_enabled=False,
+                             process_enabled=False,
                              browser_enabled=False, browser_note=""):
     """Function-tool contract for Grok. No XML tag names, and no instruction to ignore them.
 
@@ -1552,7 +1598,7 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
     scope = _scope_block(
         session_files=True, repo=bool(repo_enabled), github=bool(github_enabled),
         web=bool(websearch_enabled), git=bool(git_enabled),
-        local=bool(local_enabled), form="function",
+        local=bool(local_enabled), process=bool(process_enabled), form="function",
     )
     if scope:
         lines.append(scope)
@@ -1564,6 +1610,7 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
             repo=bool(repo_enabled),
             local=bool(local_enabled),
             git=bool(git_enabled),
+            process=bool(process_enabled),
         ))
     elif m in _EDIT_MODES:
         lines.append(
@@ -1595,6 +1642,9 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
     if local_enabled:
         from services.agent_tool_spec import local_text
         lines.append("• run_local — " + local_text("function"))
+    if process_enabled:
+        from services.agent_tool_spec import process_text
+        lines.append("• run_process — " + process_text("function"))
     if preview_enabled and m in _EDIT_MODES:
         lines.append(
             "• request_preview — render a pending .tsx/.jsx edit and read "
@@ -1670,8 +1720,9 @@ def build_grok_agent_instruction(mode="edit", github_enabled=False,
                                  session_id="", user_id="",
                                  wants_edit=True, preview_enabled=False,
                                  preflight_enabled=False, websearch_enabled=False,
-                                 mcp_enabled=False, repo_enabled=False,
+                                 mcp_enabled=False,                                  repo_enabled=False,
                                  local_enabled=False,
+                                 process_enabled=False,
                                  browser_enabled=False, browser_note=""):
     """Native-tool replacement for the pipeline's XML turn suffix.
 
@@ -1745,6 +1796,11 @@ def build_grok_agent_instruction(mode="edit", github_enabled=False,
         parts.append(
             "Call run_local for a command or a file on this Mac that the other "
             "tools cannot handle. One action, then wait. Do not use it for git or aws."
+        )
+    if process_enabled:
+        parts.append(
+            "Call run_process to start or watch long-running commands in a terminal "
+            "for this chat. Start and input need approval."
         )
     if mcp_enabled:
         parts.append(
