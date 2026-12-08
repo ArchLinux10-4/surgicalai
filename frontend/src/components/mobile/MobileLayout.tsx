@@ -238,7 +238,7 @@ export function MobileLayout() {
       >
         {/* Logo + current tab name */}
         <div className="flex items-center gap-2.5">
-          <img src="/otter.png" alt="SurgicalAI" className="w-7 h-7 rounded-lg flex-shrink-0" />
+          <img src="/surgical-ai-icon.svg" alt="" width={28} height={28} className="w-7 h-7 flex-shrink-0" />
           <div>
             <span className="text-[13px] font-semibold text-ink/80">SurgicalAI</span>
             <span className="text-muted/40 text-[12px] mx-1.5">·</span>

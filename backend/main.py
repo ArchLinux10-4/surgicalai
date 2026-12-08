@@ -265,7 +265,7 @@ if FRONTEND_DIST.exists():
 
     @app.get("/{full_path:path}")
     async def serve_frontend(full_path: str):
-        # Root-level build assets (otter.png, favicons, manifest.json, etc.)
+        # Root-level build assets (brand artwork, favicons, manifest.json, etc.)
         # live at dist/<name>, not under dist/assets/ — only the latter is
         # StaticFiles-mounted above. Without this check, every request for
         # one of those files fell through to this catch-all and got back

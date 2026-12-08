@@ -188,15 +188,13 @@ const GitIcon = () => (
 function SurgicalLogo({ isSetup }: { isSetup: boolean }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 8 }}>
-      {/* Otter mascot */}
       <img
-        src="/otter.png"
-        alt="SurgicalAI"
+        src="/surgical-ai-icon.svg"
+        alt={isSetup ? "Surgical AI" : ""}
         width={44}
         height={44}
         style={{
-          width: 44, height: 44, borderRadius: 12, flexShrink: 0,
-          boxShadow: '0 4px 14px rgba(109,92,230,0.25)',
+          width: 44, height: 44, flexShrink: 0,
         }}
       />
       <div>
@@ -665,11 +663,11 @@ export function LoginPage() {
             {/* Logo */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8 }}>
               <img
-                src="/otter.png"
-                alt="SurgicalAI"
+                src="/surgical-ai-icon.svg"
+                alt={isSetup ? "Surgical AI" : ""}
                 width={40}
                 height={40}
-                style={{ width: 40, height: 40, borderRadius: 8, flexShrink: 0 }}
+                style={{ width: 40, height: 40, flexShrink: 0 }}
               />
               <div>
                 <h1 style={{

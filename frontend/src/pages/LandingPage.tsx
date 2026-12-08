@@ -53,6 +53,7 @@ html{scroll-behavior:smooth}
 }
 .sai-nav-logo{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:700;letter-spacing:-0.3px;text-decoration:none;color:var(--txt)}
 .sai-nav-logo svg{width:28px;height:28px}
+.sai-nav-logo{flex-shrink:0}
 .sai-nav-links{display:flex;gap:32px;list-style:none}
 .sai-nav-links a{color:var(--txt2);text-decoration:none;font-size:14px;transition:color .2s}
 .sai-nav-links a:hover{color:var(--txt)}
@@ -521,6 +522,7 @@ html{scroll-behavior:smooth}
   display:flex;justify-content:space-between;align-items:center;
   font-size:13px;color:var(--txt3);background:#fff;
 }
+.sai-footer > div:first-child{flex-shrink:0}
 .sai-footer a{color:var(--txt3);text-decoration:none;transition:color .2s}
 .sai-footer a:hover{color:var(--txt)}
 .sai-footer-links{display:flex;gap:28px}
@@ -1577,8 +1579,7 @@ export function LandingPage() {
       {/* NAV */}
       <nav className="sai-nav">
         <a href="#" className="sai-nav-logo">
-          <img src="/otter.png" alt="SurgicalAI" width={28} height={28} style={{ width: 28, height: 28, borderRadius: 8 }} />
-          SurgicalAI
+          <img src="/surgical-ai-logo.svg" alt="Surgical AI" width={122} height={36} />
         </a>
         <ul className="sai-nav-links">
           <li><a href="#how-it-works">How it works</a></li>
@@ -2674,17 +2675,7 @@ export function LandingPage() {
       {/* FOOTER */}
       <footer className="sai-footer">
         <div style={{display:'flex',alignItems:'center',gap:'10px',fontSize:'15px',fontWeight:700,color:'var(--txt)'}}>
-          <svg viewBox="0 0 28 28" width="22" height="22" fill="none">
-            <rect width="28" height="28" rx="8" fill="url(#sai-g2)"/>
-            <path d="M8 14 L13 9 L13 19" stroke="white" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
-            <path d="M15 9 L20 14 L15 19" stroke="rgba(255,255,255,0.5)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
-            <defs>
-              <linearGradient id="sai-g2" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
-                <stop stopColor="#6d5ce6"/><stop offset="1" stopColor="#0fa876"/>
-              </linearGradient>
-            </defs>
-          </svg>
-          SurgicalAI
+          <img src="/surgical-ai-logo.svg" alt="Surgical AI" width={102} height={30} />
         </div>
         <div className="sai-footer-links">
           <a href="#how-it-works">How it works</a>

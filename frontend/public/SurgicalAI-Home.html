@@ -36,6 +36,7 @@ body{background:var(--bg);color:var(--txt);overflow-x:hidden}
   border-bottom:1px solid var(--border);
 }
 .sai-nav-logo{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:700;letter-spacing:-.3px;text-decoration:none;color:var(--txt)}
+.sai-nav-logo{flex-shrink:0}
 .sai-nav-links{display:flex;gap:32px;list-style:none}
 .sai-nav-links a{color:var(--txt2);text-decoration:none;font-size:14px;transition:color .2s}
 .sai-nav-links a:hover{color:var(--txt)}
@@ -314,6 +315,7 @@ body{background:var(--bg);color:var(--txt);overflow-x:hidden}
 
 /* FOOTER */
 .sai-footer{border-top:1px solid var(--border);padding:48px 48px 40px;display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--txt3);background:#fff}
+.sai-footer > div:first-child{flex-shrink:0}
 .sai-footer a{color:var(--txt3);text-decoration:none;transition:color .2s}
 .sai-footer a:hover{color:var(--txt)}
 .sai-footer-links{display:flex;gap:28px}
@@ -408,8 +410,7 @@ body{background:var(--bg);color:var(--txt);overflow-x:hidden}
 <!-- NAV -->
 <nav class="sai-nav">
   <a href="#" class="sai-nav-logo">
-    <img src="/otter.png" alt="SurgicalAI" width="28" height="28" style="width:28px;height:28px;border-radius:8px"/>
-    SurgicalAI
+    <img src="/surgical-ai-logo.svg" alt="Surgical AI" width="122" height="36"/>
   </a>
   <ul class="sai-nav-links">
     <li><a href="#how-it-works">How it works</a></li>
@@ -819,8 +820,7 @@ body{background:var(--bg);color:var(--txt);overflow-x:hidden}
 <!-- FOOTER -->
 <footer class="sai-footer">
   <div style="display:flex;align-items:center;gap:10px;font-size:15px;font-weight:700;color:var(--txt)">
-    <img src="/otter.png" alt="SurgicalAI" width="22" height="22" style="width:22px;height:22px;border-radius:6px"/>
-    SurgicalAI
+    <img src="/surgical-ai-logo.svg" alt="Surgical AI" width="102" height="30"/>
   </div>
   <div class="sai-footer-links">
     <a href="#how-it-works">How it works</a>
