@@ -189,10 +189,8 @@ def test_gpt55_tools_never_chat_completions_with_effort():
     reject_idx = func_src.index("_chat_rejects_tools_with_effort(base_model)")
     assert reject_idx > must_responses_idx
 
-    # Stream: tools calls for gpt-5.4+/5.5 force reasoning_effort to "none".
-    force_none_idx = func_src.index("gpt55_stream_tools_force_none_effort")
-    assert force_none_idx > 0
-    assert 'kwargs["reasoning_effort"] = "none"' in func_src[force_none_idx:]
+    # Stream + tools on models that reject effort on Chat Completions route via Responses.
+    assert "_via_responses_stream" in func_src
 
     # GPT-6 / Grok behaviour must remain untouched by the new branches.
     assert "gpt62_none_effort_rewritten" in func_src
@@ -226,23 +224,33 @@ class _FakeResponses:
 
     def create(self, **kw):
         self.calls.append(kw)
+        if kw.get("tools"):
+            class _FC:
+                type = "function_call"
+                call_id = "call_t"
+                name = "t"
+                arguments = "{}"
 
-        class _Item:
-            type = "message"
+            output = [_FC()]
+        else:
+            class _Item:
+                type = "message"
 
-            class _Part:
-                type = "output_text"
-                text = "ok"
+                class _Part:
+                    type = "output_text"
+                    text = "ok"
 
-            content = [_Part()]
+                content = [_Part()]
+
+            output = [_Item()]
 
         class _Resp:
             id = "r1"
             status = "completed"
-            output = [_Item()]
             incomplete_details = None
 
-        return _Resp()
+        return type("_Resp", (), {"id": "r1", "status": "completed",
+                                   "output": output, "incomplete_details": None})()
 
 
 class _FakeClient:
@@ -264,14 +272,16 @@ def _pipeline_or_skip():
         pytest.skip(f"dependency unavailable: {exc}")
 
 
-def test_gpt55_stream_with_tools_forces_effort_none():
+def test_gpt55_stream_with_tools_uses_responses_api():
     p = _pipeline_or_skip()
     client = _FakeClient()
-    p._chat_create(client, "gpt-5.5", [{"role": "user", "content": "hi"}],
-                   tools=_TOOLS, stream=True)
-    call = client.chat.completions.calls[0]
-    assert call["reasoning_effort"] == "none"
-    assert not client.responses.calls
+    stream = p._chat_create(client, "gpt-5.5", [{"role": "user", "content": "hi"}],
+                            tools=_TOOLS, stream=True)
+    assert client.responses.calls, "stream+tools on gpt-5.5 must use /v1/responses"
+    assert not client.chat.completions.calls
+    assert client.responses.calls[0]["reasoning"] == {"effort": "low"}
+    chunks = list(stream)
+    assert chunks[0].choices[0].delta.tool_calls
 
 
 def test_gpt55_non_stream_with_tools_uses_responses_api():
@@ -313,14 +323,16 @@ def test_gpt56_non_stream_with_tools_uses_responses_api():
         assert not client.chat.completions.calls, mid
 
 
-def test_gpt56_stream_with_tools_never_sends_effort_with_tools():
+def test_gpt56_stream_with_tools_uses_responses_api():
     p = _pipeline_or_skip()
     for mid in _GPT56:
         client = _FakeClient()
-        p._chat_create(client, mid, [{"role": "user", "content": "hi"}], tools=_TOOLS, stream=True)
-        call = client.chat.completions.calls[0]
-        assert call["reasoning_effort"] == "none", mid
-        assert not client.responses.calls
+        stream = p._chat_create(client, mid, [{"role": "user", "content": "hi"}],
+                                tools=_TOOLS, stream=True)
+        assert client.responses.calls, f"stream+tools on {mid} must use /v1/responses"
+        assert not client.chat.completions.calls, mid
+        assert client.responses.calls[0]["reasoning"] == {"effort": "low"}, mid
+        assert list(stream)
 
 
 def test_gpt56_without_tools_keeps_reasoning_effort():

@@ -352,7 +352,7 @@ def _adapt_response(resp, dlog, model: str = ""):
             # matching function_call item(s) on the next turn, as required
             # by OpenAI's reasoning-items guidance for tool-calling turns.
             try:
-                reasoning_items.append(item.model_dump())
+                reasoning_items.append(item.model_dump(exclude_none=True))
             except Exception:
                 reasoning_items.append({
                     "type": "reasoning",
@@ -386,11 +386,11 @@ def _adapt_response(resp, dlog, model: str = ""):
 
 
 def responses_create(client, model: str, messages: list, kwargs: dict,
-                     retry_fn, dlog):
+                     retry_fn, dlog, raise_api_errors: bool = False):
     """Phase 3 entry point. Calls client.responses.create and returns a
     chat-completions-shaped shim, with the same single truncation retry as
-    Phase 1. Returns None on ANY problem — caller falls back to Chat
-    Completions. Never raises."""
+    Phase 1. Returns None on mapping problems — caller may fall back to Chat
+    Completions. Raises API errors when ``raise_api_errors`` is True."""
     try:
         rk = _build_responses_kwargs(model, messages, kwargs, dlog)
         if rk is None:
@@ -418,4 +418,24 @@ def responses_create(client, model: str, messages: list, kwargs: dict,
     except Exception as err:
         dlog("gpt_responses_adapter_error", model=model,
              error_type=type(err).__name__, error=str(err)[:400])
+        if raise_api_errors:
+            raise
         return None
+
+
+def shim_as_stream(shim):
+    """One chat-completions chunk carrying the whole Responses result."""
+    from types import SimpleNamespace as _ns
+    msg = shim.choices[0].message
+    calls = [
+        _ns(index=i, id=tc.id,
+            function=_ns(name=tc.function.name, arguments=tc.function.arguments))
+        for i, tc in enumerate(msg.tool_calls or [])
+    ]
+    yield _ns(
+        choices=[_ns(finish_reason=shim.choices[0].finish_reason,
+                     delta=_ns(content=msg.content or None, tool_calls=calls or None,
+                               reasoning_content=None))],
+        usage=None,
+        reasoning_items=msg.reasoning_items,
+    )

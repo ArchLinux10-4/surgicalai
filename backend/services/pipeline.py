@@ -2293,6 +2293,7 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
     from services.openai_model_caps import (
         normalize_model as _caps_normalize, clamp_effort as _caps_clamp,
         chat_supported as _caps_chat_ok, responses_only_for_tools as _caps_resp_only_tools,
+        tools_chat_policy as _caps_tools_chat_policy,
     )
     base_model = _caps_normalize(model)
     for _ck, _cv in openai_prompt_cache_kwargs(model, session_id).items():
@@ -2341,6 +2342,7 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
                 create_with_truncation_retry as _gh_create,
                 responses_api_enabled as _gh_responses_on,
                 responses_create as _gh_responses_create,
+                shim_as_stream as _gh_shim_as_stream,
             )
             _gpt_hardened = _gh_apply(base_model, kwargs, REASONING_EFFORT_MODELS,
                                       get_setting, _dlog)
@@ -2350,6 +2352,7 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
             _gh_create = None
             _gh_responses_on = None
             _gh_responses_create = None
+            _gh_shim_as_stream = None
         if not _gpt_hardened:
             # Legacy defaults — byte-for-byte the pre-hardening behavior.
             # NOTE (Grok): this injection is an exact-string membership test
@@ -2366,17 +2369,6 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
                     kwargs["reasoning_effort"] = _re.lower()
             if "max_completion_tokens" not in kwargs:
                 kwargs["max_completion_tokens"] = 16384
-        # GPT-6 Sol/Luna: Chat Completions function calling only works with
-        # reasoning_effort="none" (official model pages). Override after
-        # hardening so tools never ship with low/medium/high. Astra has no
-        # "none" level — leave it alone.
-        if (base_model in _GPT6_TOOLS_REQUIRE_NONE_EFFORT
-                and kwargs.get("tools")
-                and kwargs.get("reasoning_effort") != "none"):
-            _prev_re = kwargs.get("reasoning_effort")
-            kwargs["reasoning_effort"] = "none"
-            _dlog("gpt6_sol_luna_tools_force_none_effort",
-                  model=model, previous_effort=_prev_re)
         if base_model in _GPT62_MODELS and kwargs.get("reasoning_effort") == "none":
             kwargs["reasoning_effort"] = "low"
             _dlog("gpt62_none_effort_rewritten", model=model, effort="low")
@@ -2393,6 +2385,25 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
                     kwargs.pop("reasoning_effort", None)
                 else:
                     kwargs["reasoning_effort"] = _clamped
+        _is_stream = bool(kwargs.get("stream", False))
+        _via_responses_stream = (
+            _is_stream
+            and kwargs.get("tools")
+            and _caps_tools_chat_policy(base_model) in ("no", "effort_none")
+            and _gh_responses_create is not None
+        )
+
+        def _force_none_for_chat():
+            if (base_model in _GPT6_TOOLS_REQUIRE_NONE_EFFORT
+                    and kwargs.get("tools")
+                    and kwargs.get("reasoning_effort") != "none"):
+                _prev_re = kwargs.get("reasoning_effort")
+                kwargs["reasoning_effort"] = "none"
+                _dlog("gpt6_sol_luna_tools_force_none_effort",
+                      model=model, previous_effort=_prev_re)
+
+        if not _via_responses_stream:
+            _force_none_for_chat()
         _dlog("chat_create_reasoning_model",
               model=model, base_model=base_model,
               reasoning_effort=kwargs.get("reasoning_effort", "<not set>"),
@@ -2400,7 +2411,6 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
               has_response_format="response_format" in kwargs,
               stream=kwargs.get("stream", False),
               gpt_hardened=_gpt_hardened)
-        _is_stream = bool(kwargs.get("stream", False))
         # Models whose Chat Completions has no function calling at all (GPT-6 Astra, 6.1 Sol/Terra,
         # 6.2 Astra/Sol) and models that are Responses-only (the -pro ids): always the Responses API.
         _must_responses_for_tools = (
@@ -2419,13 +2429,25 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
                     "check logs for gpt_responses_*."
                 )
             return _shim
-        if _is_stream and kwargs.get("tools") and _caps_resp_only_tools(base_model):
-            # Chat Completions has no function calling for this model and the Responses shim is
-            # non-stream only. Fail with a message the user can act on instead of an opaque 400.
-            raise ValueError(
-                f"{base_model} supports tool calling only through the Responses API, which this "
-                "streaming call path does not use. Pick another model in Settings."
+        if _via_responses_stream:
+            _policy = _caps_tools_chat_policy(base_model)
+            _shim = _gh_responses_create(
+                client, model, messages, kwargs, api_call_with_retry, _dlog,
+                raise_api_errors=(_policy == "no"),
             )
+            if _shim is None and _has_internal_keys(messages):
+                _shim = _gh_responses_create(
+                    client, model, _strip_internal_keys(messages), kwargs,
+                    api_call_with_retry, _dlog, raise_api_errors=(_policy == "no"),
+                )
+            if _shim is not None:
+                return _gh_shim_as_stream(_shim)
+            if _policy == "no":
+                raise RuntimeError(
+                    f"{base_model} requires the Responses API for tool use; "
+                    "request mapping failed — check logs for gpt_responses_*."
+                )
+            _force_none_for_chat()
         if _is_stream and not _caps_chat_ok(base_model):
             raise ValueError(
                 f"{base_model} is available only through the Responses API and cannot be streamed "
@@ -2433,7 +2455,8 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
             )
         if _must_responses_for_tools:
             _shim = _gh_responses_create(client, model, messages, kwargs,
-                                         api_call_with_retry, _dlog)
+                                         api_call_with_retry, _dlog,
+                                         raise_api_errors=True)
             if _shim is None:
                 raise RuntimeError(
                     f"{base_model} requires the Responses API for tool use; "
@@ -2468,12 +2491,32 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
         if _is_stream or not _gpt_hardened or _gh_create is None:
             # Streams cannot be inspected for finish_reason here; hardening-off
             # keeps the original single-shot call.
-            return api_call_with_retry(lambda: client.chat.completions.create(model=model, messages=messages, **kwargs))
+            _chat_msgs = _strip_internal_keys(messages)
+            return api_call_with_retry(
+                lambda: client.chat.completions.create(model=model, messages=_chat_msgs, **kwargs))
         # Phase 1: single truncation retry on finish_reason=length / empty output.
+        _chat_msgs = _strip_internal_keys(messages)
         return _gh_create(
-            lambda _kw: api_call_with_retry(lambda: client.chat.completions.create(model=model, messages=messages, **_kw)),
+            lambda _kw: api_call_with_retry(
+                lambda: client.chat.completions.create(model=model, messages=_chat_msgs, **_kw)),
             kwargs, _dlog, model=model)
-    return api_call_with_retry(lambda: client.chat.completions.create(model=model, messages=messages, temperature=temperature, **kwargs))
+    return api_call_with_retry(
+        lambda: client.chat.completions.create(
+            model=model, messages=_strip_internal_keys(messages),
+            temperature=temperature, **kwargs))
+
+
+def _has_internal_keys(messages: list) -> bool:
+    return any(isinstance(m, dict) and m.get("reasoning_items") for m in (messages or []))
+
+
+def _strip_internal_keys(messages: list) -> list:
+    out = []
+    for m in messages or []:
+        if isinstance(m, dict) and "reasoning_items" in m:
+            m = {k: v for k, v in m.items() if k != "reasoning_items"}
+        out.append(m)
+    return out
 
 
 def _get_client(user_id: str = "") -> OpenAI:

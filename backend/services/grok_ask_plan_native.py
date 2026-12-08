@@ -401,6 +401,7 @@ async def run_grok_ask_plan_native_stream(
 
             round_text = ""
             reasoning_text = ""
+            round_reasoning_items = None
             acc = StreamedToolCallAccumulator(dlog=dlog, session_id=session_id, user_id=user_id)
             round_t0 = time.time()
             last_activity_ts = round_t0
@@ -429,6 +430,9 @@ async def run_grok_ask_plan_native_stream(
                              elapsed_s=int(now - round_t0), mode=mode)
 
                     choice = chunk.choices[0]
+                    round_reasoning_items = (
+                        getattr(chunk, "reasoning_items", None) or round_reasoning_items
+                    )
                     if getattr(choice, "finish_reason", None):
                         finish_reason = choice.finish_reason
                     delta = choice.delta
@@ -741,7 +745,8 @@ async def run_grok_ask_plan_native_stream(
             followup = build_native_followup_messages(
                 round_text, calls, translated.results_by_id,
                 context_call_id=translated.context_call_id,
-                context_result=context_result, dlog=dlog,
+                context_result=context_result,
+                reasoning_items=round_reasoning_items, dlog=dlog,
                 session_id=session_id, user_id=user_id,
             )
             messages.extend(followup)
