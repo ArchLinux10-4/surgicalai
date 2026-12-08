@@ -1454,6 +1454,7 @@ def _live_web_guidance() -> str:
 
 def build_native_followup_messages(assistant_text, calls, results_by_id,
                                    context_call_id=None, context_result=None,
+                                   reasoning_items=None,
                                    dlog=None, session_id="", user_id=""):
     """Full native continuation block: [assistant(tool_calls)] + [tool results].
 
@@ -1462,6 +1463,8 @@ def build_native_followup_messages(assistant_text, calls, results_by_id,
     keeps its tool state across turns.
     """
     assistant_msg = build_assistant_tool_calls_message(assistant_text, calls)
+    if reasoning_items:
+        assistant_msg["reasoning_items"] = reasoning_items
     tool_msgs = build_tool_result_messages(
         calls, results_by_id, context_call_id=context_call_id,
         context_result=context_result)

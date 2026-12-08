@@ -255,21 +255,19 @@ def test_catalog_models_with_tools_use_the_endpoint_the_docs_allow(pipe):
                 assert call.get("reasoning_effort") in (None, "none"), mid
 
 
-def test_streaming_with_tools_never_sends_effort_on_effort_none_models(pipe):
-    p, _ = pipe
-    for mid, c in caps.CAPS.items():
-        if c.tools_chat != "effort_none" or mid not in p.NO_TEMPERATURE_MODELS:
+def test_streaming_with_tools_on_catalog_gpt_models_uses_responses(pipe):
+    p, state = pipe
+    state["effort"] = "low"
+    for mid in _catalog_openai_ids():
+        c = caps.CAPS[mid]
+        if c.tools_chat not in ("no", "effort_none"):
             continue
         client = _Client()
-        p._chat_create(client, mid, MSGS, tools=TOOLS, stream=True)
-        assert client.chat.completions.calls[0]["reasoning_effort"] == "none", mid
-
-
-def test_streaming_with_tools_on_a_responses_only_model_fails_clearly(pipe):
-    p, _ = pipe
-    for mid in ("gpt-6-astra", "gpt-6.1-terra", "gpt-6.2-astra"):
-        with pytest.raises(ValueError, match="Responses API"):
-            p._chat_create(_Client(), mid, MSGS, tools=TOOLS, stream=True)
+        stream = p._chat_create(client, mid, MSGS, tools=TOOLS, stream=True)
+        assert client.responses.calls and not client.chat.completions.calls, mid
+        sent = (client.responses.calls[0].get("reasoning") or {}).get("effort")
+        assert sent == "low", mid
+        list(stream)
 
 
 def test_responses_only_pro_model_without_tools_goes_to_responses(pipe):
