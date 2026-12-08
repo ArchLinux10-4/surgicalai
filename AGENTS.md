@@ -1,5 +1,7 @@
 # Notes for coding agents
 
+**Deploying or releasing anything? Read [DEPLOYMENT.md](DEPLOYMENT.md) first.** It covers hosted web (Vercel + Railway), the Mac app, Docker, and what must happen before a merge. The Mac release checklist below is the source of truth for Mac builds.
+
 ## Shipping changes to the native Mac app
 
 **Merging code to `main` does not update apps people already installed.** The packaged app runs Python and the frontend baked into its `.app` bundle. **Help → Check for Updates** only offers a build that is already on GitHub Releases.

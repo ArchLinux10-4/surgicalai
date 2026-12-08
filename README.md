@@ -47,6 +47,8 @@ Paste a personal API token in Settings for any of these — it's encrypted and s
 
 ---
 
+**Deploying?** See [DEPLOYMENT.md](DEPLOYMENT.md) for hosted web, Mac app releases, and Docker rebuilds.
+
 ## Requirements
 
 - Python 3 with `pip`
