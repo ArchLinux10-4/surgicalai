@@ -80,6 +80,7 @@ export function SettingsModal() {
   const [githubStatus, setGithubStatus] = useState<any>(null)
   const [githubStatusMsg, setGithubStatusMsg] = useState('')
   const [githubAppEnabled, setGithubAppEnabled] = useState(false)
+  const [githubReadinessKey, setGithubReadinessKey] = useState(0)
   // models now comes from the shared appStore (see stores/appStore.ts) so
   // that verifying a key here also updates ChatPanel's inline model picker
   // immediately, without needing a page reload.
@@ -383,6 +384,7 @@ export function SettingsModal() {
       setGithubStatus({ connected: true, username: res.username, avatar_url: res.avatar_url })
       setGithubStatusMsg('Connected successfully!')
       setGithubPat('')
+      setGithubReadinessKey(k => k + 1)
     } catch (e: any) {
       setGithubStatusMsg(e.message || 'Connection failed')
     } finally {
@@ -395,6 +397,7 @@ export function SettingsModal() {
       await (api as any).github.disconnect()
       setGithubStatus({ connected: false })
       setGithubStatusMsg('Disconnected')
+      setGithubReadinessKey(k => k + 1)
     } catch (e: any) {
       setGithubStatusMsg(e.message || 'Failed to disconnect')
     }
@@ -1088,7 +1091,7 @@ export function SettingsModal() {
 
                 <GitHubAppPanel />
 
-                <WriteAccessStatus />
+                <WriteAccessStatus refreshKey={githubReadinessKey} />
 
                 <div className="text-xs text-muted uppercase tracking-wide pt-2">
                   {githubAppEnabled ? 'Legacy: Personal Access Token' : 'Personal Access Token'}
