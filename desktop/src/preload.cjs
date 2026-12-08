@@ -12,4 +12,7 @@ contextBridge.exposeInMainWorld('surgicalDesktop', {
     ipcRenderer.on('shortcut', handler)
     return () => ipcRenderer.removeListener('shortcut', handler)
   },
+  bootOk: () => ipcRenderer.send('app:bootOk'),
+  bootFailed: (message) => ipcRenderer.send('app:bootFailed', message),
+  checkForUpdates: () => ipcRenderer.invoke('app:checkForUpdates'),
 })

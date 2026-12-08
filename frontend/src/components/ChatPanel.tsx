@@ -3623,6 +3623,7 @@ export function ChatPanel() {
           />
           <PickedElementsTray />
           <textarea
+            data-testid="chat-composer"
             ref={textareaRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}

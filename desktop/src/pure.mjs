@@ -155,8 +155,9 @@ export function buildTabsPayload(tabs, active) {
   }))
 }
 
-export function latestMacRelease(releases, current) {
+export function latestMacRelease(releases, current, { skipVersions = [] } = {}) {
   const list = Array.isArray(releases) ? releases : []
+  const skip = new Set((skipVersions || []).map(String))
   let best = null
   let bestVer = current
   for (const rel of list) {
@@ -165,6 +166,7 @@ export function latestMacRelease(releases, current) {
     const m = tag.match(/^mac-v(\d+\.\d+\.\d+)$/)
     if (!m) continue
     const version = m[1]
+    if (skip.has(version)) continue
     if (compareVersions(version, current) <= 0) continue
     if (compareVersions(version, bestVer) <= 0) continue
     const assets = rel.assets || []

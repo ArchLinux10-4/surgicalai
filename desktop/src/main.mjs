@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -30,11 +31,28 @@ import {
   stopBackend,
   waitForHealth,
 } from './server.mjs'
+import {
+  addSkippedVersion,
+  clearRolledBack,
+  readRolledBack,
+  recordBootFailed,
+  recordBootOk,
+} from './bootMarkers.mjs'
+import { createUpdateScheduler } from './updateScheduler.mjs'
 import { checkForUpdates } from './updates.mjs'
 import { installDownloadPolicy } from './downloads.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PACKAGED = app.isPackaged && !process.env.SURGICALAI_URL
+
+function smokeModeActive() {
+  if (process.env.SURGICALAI_SMOKE !== '1') return false
+  try {
+    return app.getPath('userData').startsWith(os.tmpdir())
+  } catch {
+    return false
+  }
+}
 const UI_URL = process.env.SURGICALAI_URL || (PACKAGED ? `http://127.0.0.1:${PORT}` : 'http://127.0.0.1:8000')
 const BACKEND = process.env.SURGICALAI_BACKEND || UI_URL
 
@@ -44,6 +62,8 @@ let bridge
 let loadUi = () => {}
 let logFile = ''
 let stateDir = ''
+let backendHealthy = false
+let updateScheduler
 
 function uiOrigin() {
   return new URL(UI_URL).origin
@@ -82,12 +102,20 @@ function createWindow({ deferLoad = false } = {}) {
   })
   const load = () => win.loadURL(UI_URL)
   loadUi = load
+  win.webContents.on('render-process-gone', (_e, details) => {
+    if (PACKAGED && stateDir) {
+      recordBootFailed(stateDir, app.getVersion(), details?.reason || 'render-process-gone')
+    }
+  })
   win.webContents.on('did-fail-load', (_e, code, _desc, _url, isMainFrame) => {
     if (!isMainFrame || code === -3) return
     if (PACKAGED) {
+      if (backendHealthy && stateDir) {
+        recordBootFailed(stateDir, app.getVersion(), `did-fail-load:${code}`)
+      }
       showDataPage(
         'SurgicalAI could not load',
-        `The built-in server may have stopped. Details: ${logFile || 'see Logs'}`,
+        `The built-in server may have stopped. Details: ${logFile || 'see Logs'}\n\nHelp → Check for Updates can install a fixed version.`,
       )
       return
     }
@@ -140,6 +168,19 @@ function createWindow({ deferLoad = false } = {}) {
     if (!gateSender(event)) return ''
     const data = await tabs.capture({ format: 'jpeg', quality: 90 })
     return data?.data ? `data:image/jpeg;base64,${data.data}` : ''
+  })
+
+  ipcMain.on('app:bootOk', (event) => {
+    if (!gateSender(event)) return
+    recordBootOk(stateDir, app.getVersion())
+  })
+  ipcMain.on('app:bootFailed', (event, message) => {
+    if (!gateSender(event)) return
+    recordBootFailed(stateDir, app.getVersion(), message)
+  })
+  ipcMain.handle('app:checkForUpdates', async (event) => {
+    if (!gateSender(event)) return
+    await checkForUpdates({ manual: true, getStateDir: () => stateDir })
   })
 
   const sendShortcut = (name) => {
@@ -195,7 +236,7 @@ function createWindow({ deferLoad = false } = {}) {
       submenu: [{
         label: 'Check for Updates...',
         enabled: PACKAGED,
-        click: () => checkForUpdates({ manual: true }),
+        click: () => checkForUpdates({ manual: true, getStateDir: () => stateDir }),
       }],
     },
   ]
@@ -224,7 +265,7 @@ async function bootPackaged() {
     }
   })
 
-  if (!app.isInApplicationsFolder()) {
+  if (!smokeModeActive() && !app.isInApplicationsFolder()) {
     const { response } = await dialog.showMessageBox({
       type: 'question',
       buttons: ['Move to Applications', 'Not now'],
@@ -244,11 +285,37 @@ async function bootPackaged() {
 
   stateDir = path.join(app.getPath('userData'), '.surgicalai')
   fs.mkdirSync(stateDir, { recursive: true })
+  const rolled = !smokeModeActive() && readRolledBack(stateDir)
+  if (rolled?.version) {
+    const logHint = path.join(os.homedir(), 'Library/Logs/SurgicalAI/update.log')
+    await dialog.showMessageBox({
+      type: 'warning',
+      message: `Update ${rolled.version} did not start and was undone.`,
+      detail: `You are on SurgicalAI ${app.getVersion()}.\n\nDetails: ${logHint}`,
+      buttons: ['OK'],
+    })
+    addSkippedVersion(stateDir, rolled.version)
+    clearRolledBack(stateDir)
+  }
   logFile = path.join(app.getPath('logs'), 'backend.log')
   const bridgeTokenFile = path.join(stateDir, 'browser-bridge-token')
   process.env.SURGICALAI_BRIDGE_TOKEN_FILE = bridgeTokenFile
 
   createWindow({ deferLoad: true })
+  if (!smokeModeActive()) {
+    updateScheduler = createUpdateScheduler({
+      check: async () => {
+        await checkForUpdates({
+          manual: false,
+          getStateDir: () => stateDir,
+          shouldDefer: (v) => updateScheduler?.shouldDefer(v),
+          onLater: (v) => updateScheduler?.noteLater(v),
+          onInstallStart: () => updateScheduler?.setInstalling(true),
+        })
+      },
+    })
+    updateScheduler.start()
+  }
   showDataPage(
     'Starting SurgicalAI',
     `Version ${app.getVersion()}. The built-in server is starting.`,
@@ -257,7 +324,10 @@ async function bootPackaged() {
 
   const stale = await killStale(stateDir)
   if (!stale.ok) {
-    showDataPage('Port in use', stale.error)
+    showDataPage(
+      'Port in use',
+      `${stale.error}\n\nHelp → Check for Updates can install a fixed version.`,
+    )
     return
   }
 
@@ -297,9 +367,14 @@ async function bootPackaged() {
     proc = startBackend({ resourcesPath, stateDir, logFile, bridgeTokenFile })
     await waitForHealth(proc)
   } catch (err) {
-    showDataPage('SurgicalAI could not start', `${String(err?.message || err)}\n\nLog: ${logFile}`)
+    recordBootFailed(stateDir, current, String(err?.message || err))
+    showDataPage(
+      'SurgicalAI could not start',
+      `${String(err?.message || err)}\n\nLog: ${logFile}\n\nHelp → Check for Updates can install a fixed version.`,
+    )
     return
   }
+  backendHealthy = true
 
   if (shouldClearWebCache({ current, last })) {
     try {
@@ -309,9 +384,7 @@ async function bootPackaged() {
     }
   }
 
-  fs.writeFileSync(path.join(stateDir, 'last-version'), current, 'utf8')
   loadUi()
-  setTimeout(() => checkForUpdates({ manual: false }), 5000)
 }
 
 app.on('before-quit', () => {

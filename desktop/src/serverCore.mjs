@@ -2,7 +2,15 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { compareVersions } from './pure.mjs'
 
-export const PORT = 47321
+function resolvePort() {
+  if (process.env.SURGICALAI_SMOKE === '1') {
+    const parsed = Number(process.env.SURGICALAI_PORT)
+    if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) return parsed
+  }
+  return 47321
+}
+
+export const PORT = resolvePort()
 
 export function buildBackendEnv(base, { stateDir, bridgeTokenFile, ollamaApp }) {
   const env = { ...base }
