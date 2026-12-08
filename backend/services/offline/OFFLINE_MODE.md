@@ -21,10 +21,11 @@ Overflow, community reports) shows these break down at the 7B scale:
    structurally gated: the task-planning branch in `chat.py` only fires for
    Claude (`_is_claude`), so non-Claude/offline models always fall through to
    single-pass regardless of this feature.
-2. **Tool-calling / function-calling** — none anywhere in this module.
-   `cline/cline#10843`: local models emit tool-call JSON as OpenAI-style
-   `{"name":...}` text instead of using the framework's expected format,
-   causing infinite retry loops that burn context until timeout.
+2. **Tool-calling / function-calling** — only for catalog models with
+   `tools=True` (currently Qwen3.8 27B). Smaller local models stay on plain
+   chat with no tools. The tool loop uses Ollama's native `/api/chat` API,
+   read-only exec/git where gated, and proposal cards for new files — not
+   in-place edits to existing files.
 3. **SEARCH/REPLACE diff-style edits** — not used. Aider's own leaderboard
    defaults small/local models to whole-file format rather than diffs;
    quantized 7B builds have been observed echoing SEARCH/REPLACE

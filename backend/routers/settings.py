@@ -1,7 +1,10 @@
 """Settings & API key management router — per-user encrypted key storage."""
 import json
+import os
+import shutil
 import httpx
 import threading
+from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from models.schemas import LocalAllowlistUpdate, SettingsUpdate, SettingsResponse
@@ -519,6 +522,28 @@ def _local_only() -> None:
         raise HTTPException(status_code=404, detail="Not available on hosted deployments.")
 
 
+def _in_docker() -> bool:
+    return os.environ.get("SURGICALAI_IN_DOCKER") == "1" or Path("/.dockerenv").is_file()
+
+
+def _host_ram_gb():
+    if _in_docker():
+        return None
+    try:
+        return round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1)
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+def _host_free_gb():
+    if _in_docker():
+        return None
+    try:
+        return round(shutil.disk_usage(Path.home()).free / 1e9, 1)
+    except OSError:
+        return None
+
+
 def _ollama_base(raw) -> str:
     """The saved Ollama URL. Not rewritten. Callers that open a connection use _ollama_call_base."""
     base = ((raw or get_setting("ollama_base_url", "http://localhost:11434")) or "").strip().rstrip("/")
@@ -565,12 +590,16 @@ def ollama_catalog(base_url: str = ""):
         "reachable": reachable,
         "base_url": saved,
         "detail": "" if reachable else OLLAMA_UNREACHABLE_DETAIL,
+        "system_ram_gb": _host_ram_gb(),
         "models": [
             {
                 "id": m.id,
                 "label": m.label,
                 "description": m.description,
                 "uncensored": m.uncensored,
+                "large": m.large,
+                "min_ram_gb": m.min_ram_gb,
+                "tools": m.tools,
                 "size_gb": m.size_gb,
                 "installed": m.id.lower() in installed,
             }
@@ -587,6 +616,20 @@ async def ollama_pull(body: dict):
     entry = lookup(str((body or {}).get("name", "")))
     if entry is None:
         raise HTTPException(status_code=400, detail="Unknown model.")
+    if entry.large:
+        ram = _host_ram_gb()
+        if ram is not None and ram < entry.min_ram_gb - 0.5:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Qwen3.8 27B needs a Mac with 32 GB of memory. This Mac has {ram} GB.",
+            )
+        free = _host_free_gb()
+        need = entry.size_gb + 5
+        if free is not None and free < need:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Not enough free disk space: needs about {need:.0f} GB, has {free} GB.",
+            )
     saved = _ollama_base((body or {}).get("base_url"))
     base = _ollama_call_base((body or {}).get("base_url"))
     if entry.id in _PULLS:

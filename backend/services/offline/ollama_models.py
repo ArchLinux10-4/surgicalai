@@ -8,6 +8,9 @@ class CatalogModel:
     description: str
     size_gb: float
     uncensored: bool = False
+    large: bool = False
+    min_ram_gb: int = 0
+    tools: bool = False
 
 
 CATALOG = (
@@ -24,6 +27,16 @@ CATALOG = (
         10.5,
         True,
     ),
+    CatalogModel(
+        "qwen3.8:27b",
+        "Qwen3.8 27B",
+        "Largest local model here. Reads your files and the open folder and can propose new files. "
+        "Needs a Mac with 32 GB of memory.",
+        18.0,
+        large=True,
+        min_ram_gb=32,
+        tools=True,
+    ),
 )
 _UNCENSORED_REPO = "hf.co/rootmonster/qwen3-14b-abliterated-gguf"
 
@@ -31,6 +44,14 @@ _UNCENSORED_REPO = "hf.co/rootmonster/qwen3-14b-abliterated-gguf"
 def lookup(name: str):
     n = (name or "").strip().lower()
     return next((m for m in CATALOG if m.id.lower() == n), None)
+
+
+def tools_supported(model: str) -> bool:
+    raw = (model or "").strip()
+    if raw.lower().startswith("ollama:"):
+        raw = raw[len("ollama:"):].strip()
+    entry = lookup(raw)
+    return bool(entry and entry.tools)
 
 
 def offline_model_choices(installed_names):
@@ -45,6 +66,8 @@ def offline_model_choices(installed_names):
     for entry in CATALOG:
         seen.add(entry.id.lower())
         ready = entry.id.lower() in installed
+        if entry.large and not ready:
+            continue
         models.append({
             "id": f"ollama:{entry.id}",
             "name": entry.label,

@@ -14,7 +14,7 @@ if str(_BACKEND) not in sys.path:
 from routers import settings as settings_router
 from services.offline import offline_client
 from services.offline.offline_client import ollama_connect_url, resolve_ollama_base_url
-from services.offline.ollama_models import lookup, offline_model_choices
+from services.offline.ollama_models import lookup, offline_model_choices, tools_supported
 
 
 def test_resolve_ollama_base_url_rewrites_loopback_only_inside_docker():
@@ -37,8 +37,23 @@ def test_offline_picker_lists_catalog_when_nothing_is_installed():
     choices = offline_model_choices([])
     ids = [m["id"] for m in choices]
     assert "ollama:qwen2.5-coder:7b" in ids
+    assert "ollama:qwen3.8:27b" not in ids
     assert any(not m["installed"] for m in choices)
     assert len(choices) >= 2
+
+
+def test_large_model_shown_only_when_installed():
+    hidden = offline_model_choices([])
+    assert "ollama:qwen3.8:27b" not in [m["id"] for m in hidden]
+    shown = offline_model_choices(["qwen3.8:27b"])
+    assert any(m["id"] == "ollama:qwen3.8:27b" and m["installed"] for m in shown)
+
+
+def test_tools_supported_only_for_large_catalog_entry():
+    assert tools_supported("qwen3.8:27b") is True
+    assert tools_supported("ollama:qwen3.8:27b") is True
+    assert tools_supported("qwen2.5-coder:7b") is False
+    assert lookup("qwen3.8:27b") is not None
 
 
 def test_offline_picker_marks_installed_and_keeps_extra_local_models():
@@ -67,13 +82,19 @@ def test_ollama_catalog_installed_and_unreachable(monkeypatch):
 
     monkeypatch.setattr(settings_router.httpx, "get", lambda url, timeout=3: TagsResp())
 
+    monkeypatch.setattr(settings_router, "_host_ram_gb", lambda: 32.0)
     out = settings_router.ollama_catalog("http://127.0.0.1:11434")
     assert out["reachable"] is True
     assert out["base_url"] == "http://127.0.0.1:11434"
     assert out["detail"] == ""
+    assert out["system_ram_gb"] == 32.0
     by_id = {m["id"]: m for m in out["models"]}
     assert by_id["qwen2.5-coder:7b"]["installed"] is True
     assert by_id["hf.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF:Q5_K_M"]["installed"] is False
+    large = by_id["qwen3.8:27b"]
+    assert large["large"] is True
+    assert large["min_ram_gb"] == 32
+    assert large["tools"] is True
 
     def fail_get(url, timeout=3):
         raise httpx.ConnectError("nope", request=httpx.Request("GET", url))
@@ -84,6 +105,23 @@ def test_ollama_catalog_installed_and_unreachable(monkeypatch):
     assert out2["base_url"] == "http://127.0.0.1:11434"
     assert "Open the Ollama app" in out2["detail"]
     assert "host.docker.internal" not in out2["detail"]
+
+
+def test_ollama_pull_large_ram_and_disk_guards(monkeypatch):
+    monkeypatch.setattr(settings_router, "USE_POSTGRES", False)
+    monkeypatch.setattr(settings_router, "_host_ram_gb", lambda: 16.0)
+    monkeypatch.setattr(settings_router, "_host_free_gb", lambda: 100.0)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(settings_router.ollama_pull({"name": "qwen3.8:27b"}))
+    assert exc.value.status_code == 400
+    assert "32 GB" in exc.value.detail
+
+    monkeypatch.setattr(settings_router, "_host_ram_gb", lambda: 32.0)
+    monkeypatch.setattr(settings_router, "_host_free_gb", lambda: 10.0)
+    with pytest.raises(HTTPException) as exc2:
+        asyncio.run(settings_router.ollama_pull({"name": "qwen3.8:27b"}))
+    assert exc2.value.status_code == 400
+    assert "disk" in exc2.value.detail.lower()
 
 
 def test_ollama_pull_unknown_400(monkeypatch):

@@ -87,11 +87,15 @@ export function SettingsModal() {
     reachable: boolean
     base_url: string
     detail?: string
+    system_ram_gb: number | null
     models: {
       id: string
       label: string
       description: string
       uncensored: boolean
+      large: boolean
+      min_ram_gb: number
+      tools: boolean
       size_gb: number
       installed: boolean
     }[]
@@ -889,7 +893,7 @@ export function SettingsModal() {
                     <div>
                       <div className="text-sm font-medium text-ink">Enable offline mode (local models via Ollama)</div>
                       <div className="text-xs text-muted mt-0.5">
-                        Plain chat and single-file edits. Hover the info icon for how to run a model, including the uncensored one.
+                        Local chat and edits (small models: plain chat; optional large model can use read tools). Hover the info icon for details.
                       </div>
                     </div>
                   </label>
@@ -921,57 +925,39 @@ export function SettingsModal() {
                             Closing Settings pauses the download. Download again to resume.
                           </div>
                           {pullError && <div className="text-xs text-red-500">{pullError}</div>}
-                          {(ollamaCatalog?.models ?? []).map((m) => {
-                            const pulling = pulls[m.id]
-                            return (
-                              <div
+                          {(ollamaCatalog?.models ?? [])
+                            .filter((m) => !m.large)
+                            .map((m) => (
+                              <OllamaCatalogCard
                                 key={m.id}
-                                className="bg-overlay border border-border rounded-lg p-3 space-y-2"
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <div>
-                                    <div className="text-sm font-medium text-ink flex items-center gap-2">
-                                      {m.label}
-                                      {m.uncensored && (
-                                        <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent">
-                                          Uncensored
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="text-xs text-muted mt-0.5">{m.description}</div>
-                                    <div className="text-xs text-faint mt-0.5">~{m.size_gb} GB</div>
-                                  </div>
-                                  <div className="shrink-0">
-                                    {m.installed && !pulling ? (
-                                      <span className="text-xs text-green-600">Installed</span>
-                                    ) : pulling ? (
-                                      <span className="text-xs text-muted">{pulling.pct}%</span>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        disabled={ollamaSettingsDirty}
-                                        onClick={() => startOllamaPull(m.id)}
-                                        className="btn-primary px-3 py-1 text-xs disabled:opacity-50"
-                                      >
-                                        Download
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                                {pulling && (
-                                  <div className="h-1.5 bg-border rounded overflow-hidden">
-                                    <div
-                                      className="h-full bg-accent transition-all"
-                                      style={{ width: `${pulling.pct}%` }}
-                                    />
-                                  </div>
-                                )}
-                                {pulling && (
-                                  <div className="text-[10px] text-faint truncate">{pulling.status}</div>
-                                )}
-                              </div>
-                            )
-                          })}
+                                m={m}
+                                pulling={pulls[m.id]}
+                                ollamaSettingsDirty={ollamaSettingsDirty}
+                                systemRamGb={ollamaCatalog?.system_ram_gb ?? null}
+                                onDownload={() => startOllamaPull(m.id)}
+                              />
+                            ))}
+                          {(ollamaCatalog?.models ?? []).some((m) => m.large) && (
+                            <div className="space-y-2 pt-2 border-t border-border">
+                              <div className="text-xs font-medium text-ink">Large models</div>
+                              <p className="text-xs text-muted">
+                                Needs a Mac with 32 GB of memory or more. About 18 GB to download. It appears in the
+                                chat model picker only after it is downloaded.
+                              </p>
+                              {(ollamaCatalog?.models ?? [])
+                                .filter((m) => m.large)
+                                .map((m) => (
+                                  <OllamaCatalogCard
+                                    key={m.id}
+                                    m={m}
+                                    pulling={pulls[m.id]}
+                                    ollamaSettingsDirty={ollamaSettingsDirty}
+                                    systemRamGb={ollamaCatalog?.system_ram_gb ?? null}
+                                    onDownload={() => startOllamaPull(m.id)}
+                                  />
+                                ))}
+                            </div>
+                          )}
                         </div>
                       )}
                       <div className="text-xs text-faint">
@@ -1494,6 +1480,85 @@ function SecurityPanel(props: SecurityPanelProps) {
   )
 }
 
+function OllamaCatalogCard({
+  m,
+  pulling,
+  ollamaSettingsDirty,
+  systemRamGb,
+  onDownload,
+}: {
+  m: {
+    id: string
+    label: string
+    description: string
+    uncensored: boolean
+    large: boolean
+    min_ram_gb: number
+    size_gb: number
+    installed: boolean
+  }
+  pulling?: { pct: number; status: string }
+  ollamaSettingsDirty: boolean
+  systemRamGb: number | null
+  onDownload: () => void
+}) {
+  const ramTooLow =
+    m.large &&
+    systemRamGb != null &&
+    m.min_ram_gb > 0 &&
+    systemRamGb < m.min_ram_gb - 0.5
+  return (
+    <div className="bg-overlay border border-border rounded-lg p-3 space-y-2">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="text-sm font-medium text-ink flex items-center gap-2">
+            {m.label}
+            {m.uncensored && (
+              <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent">
+                Uncensored
+              </span>
+            )}
+            {m.large && (
+              <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent">
+                Large
+              </span>
+            )}
+          </div>
+          <div className="text-xs text-muted mt-0.5">{m.description}</div>
+          <div className="text-xs text-faint mt-0.5">~{m.size_gb} GB</div>
+          {ramTooLow && (
+            <div className="text-xs text-red-500 mt-1">
+              This Mac has {systemRamGb} GB. This model needs {m.min_ram_gb} GB.
+            </div>
+          )}
+        </div>
+        <div className="shrink-0">
+          {m.installed && !pulling ? (
+            <span className="text-xs text-green-600">Installed</span>
+          ) : pulling ? (
+            <span className="text-xs text-muted">{pulling.pct}%</span>
+          ) : (
+            <button
+              type="button"
+              disabled={ollamaSettingsDirty || ramTooLow}
+              onClick={onDownload}
+              className="btn-primary px-3 py-1 text-xs disabled:opacity-50"
+            >
+              Download
+            </button>
+          )}
+        </div>
+      </div>
+      {pulling && (
+        <div className="h-1.5 bg-border rounded overflow-hidden">
+          <div className="h-full bg-accent transition-all" style={{ width: `${pulling.pct}%` }} />
+        </div>
+      )}
+      {pulling && <div className="text-[10px] text-faint truncate">{pulling.status}</div>}
+    </div>
+  )
+}
+
 function OfflineModeHelp() {
   return (
     <div className="group/help mb-1">
@@ -1533,7 +1598,15 @@ function OfflineModeHelp() {
           To use a cloud model again, turn offline mode off and pick that model in the chat picker.
         </p>
         <p>
-          Offline mode is plain chat and single-file edits. Agent mode and multi-step tasks are not available. Closing Settings pauses a download; press Download again to resume.
+          Qwen3.8 27B is optional. It is the strongest local model here and needs a Mac with 32 GB of memory. It can
+          read your attached files and the open folder and propose new files, which appear as cards you add yourself.
+          If the Mac helper is on and a folder is open, it can also run read-only shell and git commands. It cannot
+          change an existing file by itself, run commands that change things, or search the web. It replies slowly, and
+          stays loaded for 30 minutes after a reply, which keeps about 18 GB in use.
+        </p>
+        <p>
+          Smaller local models stay on plain chat and single-file rewrites. Agent mode and multi-step tasks are not
+          available offline. Closing Settings pauses a download; press Download again to resume.
         </p>
       </div>
     </div>

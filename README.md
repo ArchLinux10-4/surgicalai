@@ -107,7 +107,7 @@ The installed app starts its own server. It does not use Docker. Your existing D
 
 **Not included in the Mac app:** GitHub App sign-in (use a personal token), “Let agents use my computer”, bundled Git, or the AWS CLI. Git and AWS still work if those tools are already on your Mac.
 
-**Offline mode:** the Mac app includes the Ollama application. Turning offline mode on opens it. Models are not downloaded until you press Download in Settings → Models. Cloud chats are unchanged while offline mode is off.
+**Offline mode:** the Mac app includes the Ollama application. Turning offline mode on opens it. Models are not downloaded until you press Download in Settings → Models. An optional **Qwen3.8 27B** entry (32 GB Mac, ~18 GB download) adds read tools and new-file proposals; smaller local models behave as before. Cloud chats are unchanged while offline mode is off.
 
 **Build (maintainers, Apple Silicon Mac):** See [AGENTS.md](AGENTS.md) for the full checklist agents should follow after Mac-facing changes (merge alone does not update installed apps via **Help → Check for Updates**).
 

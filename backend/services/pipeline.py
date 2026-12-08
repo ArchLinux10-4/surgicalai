@@ -2639,11 +2639,12 @@ def _ollama_chat(messages: list, model: str, stream: bool = False):
     base_url = ollama_connect_url(get_setting("ollama_base_url", "http://localhost:11434"))
     ollama_model = model.replace("ollama:", "") if model.startswith("ollama:") else get_setting("ollama_model", "qwen2.5-coder:7b")
 
+    from services.offline.offline_client import ollama_request_options
     payload = {
         "model": ollama_model,
         "messages": messages,
         "stream": stream,
-        "options": {"temperature": 0.3}
+        **ollama_request_options(ollama_model, {"temperature": 0.3}),
     }
 
     resp = httpx.post(f"{base_url}/api/chat", json=payload, timeout=120)
@@ -5016,6 +5017,11 @@ async def run_chat_stream(
     _web_search_sources_final: list = []
     _ask_plan_has_files = bool(session_files)
     _ask_plan_is_ollama = _should_use_ollama(chat_model)
+    _local_tool_turn = False
+    if _ask_plan_is_ollama:
+        from services.offline.ollama_models import tools_supported
+        from services.offline.offline_client import resolve_offline_model
+        _local_tool_turn = tools_supported(resolve_offline_model())
 
     # ── GitHub read access for Ask/Plan (additive, flag-gated) ──────────
     # Checked BEFORE _ask_plan_tools_enabled is decided (not nested inside
@@ -5176,7 +5182,9 @@ async def run_chat_stream(
 
     symbol_maps_by_name: dict = {}
     file_content_lookup: dict = {}
-    if _ask_plan_has_files and _ask_plan_tools_enabled:
+    if (_ask_plan_has_files and _ask_plan_tools_enabled) or (
+        _local_tool_turn and _ask_plan_has_files
+    ):
         # Note: _ask_plan_tools_enabled is always True here when
         # _ask_plan_has_files is True, UNLESS Ollama is the resolved model
         # (Ollama has its own fully separate offline path below that never
@@ -5200,7 +5208,7 @@ async def run_chat_stream(
         system_parts.append(
             "\n## Session Files (index only)\n" + "\n".join(_idx_lines)
         )
-    elif not _ask_plan_tools_enabled and file_content:
+    elif not _ask_plan_tools_enabled and file_content and not _local_tool_turn:
         # Legacy single-file preview — only used when the tool loop is off
         # entirely (no session_files AND no GitHub access), so plain
         # /api/chat/stream callers with a lone active file keep seeing the
@@ -5306,7 +5314,18 @@ async def run_chat_stream(
         def sse(obj):
             return _sse_line(obj)
 
-        if _ask_plan_tools_enabled and (_is_grok_model(chat_model) or _is_gpt_model(chat_model)):
+        if _local_tool_turn:
+            from services.offline.offline_tools import run_local_tool_loop
+            async for _loc_chunk in run_local_tool_loop(
+                mode="ask",
+                messages=all_messages,
+                session_files=session_files or [],
+                session_id=session_id or "",
+                user_id=user_id or "",
+                dlog=_dlog,
+            ):
+                yield _loc_chunk
+        elif _ask_plan_tools_enabled and (_is_grok_model(chat_model) or _is_gpt_model(chat_model)):
             # Native tools for Grok and GPT. Both narrate an XML tag instead of
             # emitting one (session dff697c8: gpt-6-luna said "I can check" and
             # stopped). Gemini and Claude stay on the tag loop below.
@@ -5747,7 +5766,18 @@ async def run_chat_stream(
             ollama_model = chat_model.replace("ollama:", "") if chat_model.startswith("ollama:") else get_setting("ollama_model", "qwen2.5-coder:7b")
             in_thinking = False
             _last_ollama = None
-            with httpx.stream("POST", f"{base_url}/api/chat", json={"model": ollama_model, "messages": all_messages, "stream": True}, timeout=120) as resp:
+            from services.offline.offline_client import ollama_request_options
+            with httpx.stream(
+                "POST",
+                f"{base_url}/api/chat",
+                json={
+                    "model": ollama_model,
+                    "messages": all_messages,
+                    "stream": True,
+                    **ollama_request_options(ollama_model),
+                },
+                timeout=120,
+            ) as resp:
                 for line in resp.iter_lines():
                     if line:
                         try:
@@ -13094,9 +13124,18 @@ Be warm, friendly, and encouraging. You're helping a person build something real
                 ollama_model = chat_model.replace("ollama:", "") if chat_model.startswith("ollama:") else get_setting("ollama_model", "qwen2.5-coder:7b")
                 in_thinking = False
                 _last_ollama = None
-                with httpx.stream("POST", f"{base_url}/api/chat",
-                                  json={"model": ollama_model, "messages": msgs[-HISTORY_WINDOW:], "stream": True},
-                                  timeout=120) as resp:
+                from services.offline.offline_client import ollama_request_options
+                with httpx.stream(
+                    "POST",
+                    f"{base_url}/api/chat",
+                    json={
+                        "model": ollama_model,
+                        "messages": msgs[-HISTORY_WINDOW:],
+                        "stream": True,
+                        **ollama_request_options(ollama_model),
+                    },
+                    timeout=120,
+                ) as resp:
                     for line in resp.iter_lines():
                         if line:
                             try:
