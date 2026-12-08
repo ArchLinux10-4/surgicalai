@@ -274,13 +274,10 @@ if FRONTEND_DIST.exists():
         # the real file when it exists in the build output; only fall back
         # to index.html for actual SPA client routes. `.resolve()` + parent
         # check prevents a `../`-style full_path from escaping FRONTEND_DIST.
-        if full_path:
-            candidate = (FRONTEND_DIST / full_path).resolve()
-            dist_root = FRONTEND_DIST.resolve()
-            if candidate.is_file() and dist_root in candidate.parents:
-                return FileResponse(str(candidate))
-        index = FRONTEND_DIST / "index.html"
-        return FileResponse(str(index))
+        # Responses carry Cache-Control: no-cache so an app update shows the
+        # new screen at once (see services/frontend_files.py).
+        from services.frontend_files import frontend_response
+        return frontend_response(FRONTEND_DIST, full_path)
 
 
 if __name__ == "__main__":

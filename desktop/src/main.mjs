@@ -8,6 +8,7 @@ import {
   shell,
   ipcMain,
   dialog,
+  session,
 } from 'electron'
 import { BridgeClient } from './bridge.mjs'
 import { TabManager } from './tabs.mjs'
@@ -16,6 +17,7 @@ import { isAllowedUrl, splashPage } from './pure.mjs'
 import {
   PORT,
   pruneBackups,
+  shouldClearWebCache,
   snapshotDb,
   versionDecision,
 } from './serverCore.mjs'
@@ -294,6 +296,14 @@ async function bootPackaged() {
   } catch (err) {
     showDataPage('SurgicalAI could not start', `${String(err?.message || err)}\n\nLog: ${logFile}`)
     return
+  }
+
+  if (shouldClearWebCache({ current, last })) {
+    try {
+      await session.defaultSession.clearCache()
+    } catch (err) {
+      await appendLogLine(logFile, `web cache clear failed: ${String(err?.message || err)}`)
+    }
   }
 
   fs.writeFileSync(path.join(stateDir, 'last-version'), current, 'utf8')

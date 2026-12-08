@@ -9,6 +9,7 @@ import {
   buildBackendEnv,
   isOurServer,
   pruneBackups,
+  shouldClearWebCache,
   snapshotDb,
   versionDecision,
 } from '../src/serverCore.mjs'
@@ -49,6 +50,13 @@ test('versionDecision branches', () => {
   assert.equal(versionDecision({ current: '0.3.0', last: '0.3.0', dbExists: true, snapshotExists: false }), 'none')
   assert.equal(versionDecision({ current: '0.1.0', last: '', dbExists: true, snapshotExists: false }), 'snapshot')
   assert.equal(versionDecision({ current: '0.2.0', last: '0.1.0', dbExists: true, snapshotExists: true }), 'none')
+})
+
+test('shouldClearWebCache only on the first launch after an update', () => {
+  assert.equal(shouldClearWebCache({ current: '0.1.9', last: '0.1.8' }), true)
+  assert.equal(shouldClearWebCache({ current: '0.1.9', last: '0.1.9' }), false)
+  assert.equal(shouldClearWebCache({ current: '0.1.9', last: '' }), false)
+  assert.equal(shouldClearWebCache({ current: '0.1.9', last: ' 0.1.8\n' }), true)
 })
 
 test('snapshotDb copies once and prune keeps five', () => {

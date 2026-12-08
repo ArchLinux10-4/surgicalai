@@ -48,6 +48,16 @@ export function versionDecision({ current, last, dbExists, snapshotExists }) {
   return 'none'
 }
 
+/**
+ * True when this launch is the first one after an update. The app window then
+ * drops its saved web pages once, so it cannot show the previous version's
+ * screen from its cache. A first-ever launch has nothing cached.
+ */
+export function shouldClearWebCache({ current, last }) {
+  const lastTrim = String(last || '').trim()
+  return Boolean(lastTrim) && lastTrim !== String(current || '').trim()
+}
+
 export function snapshotDb(stateDir, version, fsImpl = fs) {
   const destDir = path.join(stateDir, 'backups', `pre-${version}`)
   if (fsImpl.existsSync(destDir)) return { ok: true, skipped: true }
