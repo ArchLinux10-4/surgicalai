@@ -1,0 +1,130 @@
+# Deploying SurgicalAI
+
+Read this before you merge, release, or tell anyone a change is "live". **Merging to `main` does not update every copy of the app.** There are four ways SurgicalAI runs, and each one picks up changes differently.
+
+| Target | What it is | How it gets new code |
+|---|---|---|
+| Hosted web | Frontend on **Vercel**, backend on **Railway**, Postgres | Deploy of `main` on each platform (see [Hosted web](#hosted-web-vercel--railway)) |
+| Mac app | Packaged `.app` with its own Python and frontend | **Only** a new GitHub Release (`mac-vX.Y.Z`) with a `.dmg` ([AGENTS.md](AGENTS.md)) |
+| Docker (local) | `docker-compose.yml` on the developer's Mac | `./docker-pull-github-and-rebuild.sh` or `./docker-rebuild-local.sh` |
+| Unpackaged local | `./start.sh`, `./start-dev.sh`, `./desktop.sh` | Pull `main` and restart |
+
+Pick the row that matches the change. A backend fix usually needs the hosted deploy **and** a Mac release.
+
+## The hosted/local split (read first)
+
+`DATABASE_URL` decides the mode. In `backend/database.py`, `USE_POSTGRES = DATABASE_URL.startswith("postgres")`.
+
+- **Hosted (Postgres):** Open Folder, `run_local`, and agent terminal processes are all off. Their routes return 404.
+- **Local (SQLite):** those features are available.
+
+Never set `DATABASE_URL` or `JWT_SECRET` in a local Docker or Mac setup. `DATABASE_URL` switches the app to hosted mode. Saved API keys decrypt with the secret stored in the database, so a different `JWT_SECRET` locks users out of their keys (see comments in `docker-compose.yml`).
+
+## Before you merge (all targets)
+
+1. Work on a branch and open a PR. Do not push to `main`.
+2. Run only the tests that match the change. Do not run the whole suite by default. `scripts/refactor_gate.sh` runs everything, so use it only for pipeline refactors.
+3. Compare failures to the frozen lists in `backend/tests/data/known_failures_*.txt`. Do not "fix" known baseline failures in an unrelated PR.
+4. If you edited any top-level function in `backend/services/pipeline/`, regenerate the frozen manifests **with Python 3.13** and review the diff:
+   ```bash
+   cd backend && .venv/bin/python ../scripts/refactor/make_manifests.py
+   git diff backend/tests/data
+   ```
+   Expect only changed hashes. No entries should be added or removed. Layout rules are in [AGENTS.md](AGENTS.md#pipeline-package-layout).
+5. Tests that touch the database must patch `database.DB_PATH` and `database.DB_DIR` to a temp path. They are fixed when `database` is imported, so setting `SURGICALAI_STATE_DIR` inside a test is too late and writes to the real `~/.surgicalai`.
+6. Frontend changes: run `npx tsc --noEmit` from `frontend/`.
+7. Wait for PR checks. A Vercel preview deployment runs on every PR. Merge when it passes.
+8. Never commit `.env`, `.env.local`, tokens, or keys.
+
+## Hosted web (Vercel + Railway)
+
+**Frontend (Vercel).** `vercel.json` rewrites every path to `/index.html` and disables caching for `/` and `/index.html`. Vercel builds a preview on each PR. The frontend reaches the backend through `VITE_API_URL` (see `frontend/.env.example`). Leave it empty for local dev, which uses relative `/api` paths.
+
+**Backend (Railway).** `backend/railway.json` configures the service:
+- builder: NIXPACKS
+- start: `uvicorn main:app --host 0.0.0.0 --port $PORT`
+- health check: `/api/health`
+- restart: on failure
+
+The root `Dockerfile` is the **local** image. Railway does not build it. Do not add local-only dependencies (Playwright, `requirements-local.txt`) to `backend/requirements.txt`.
+
+**Cross-origin.** The backend allows the origins in the `ALLOWED_ORIGINS` env var (comma separated). When you add or change a frontend domain, update it on Railway, or the browser will block API calls.
+
+**Not verifiable from the repo.** These live in the Vercel and Railway dashboards. Check them there instead of assuming:
+- which branch auto-deploys (expected: `main`)
+- the Railway service root directory (expected: `backend/`, since `railway.json` lives there)
+- the values of `DATABASE_URL`, `JWT_SECRET`, `ALLOWED_ORIGINS`, and the GitHub App keys
+
+If a change needs a new env var, say so in the PR description. Do not assume it exists.
+
+**Verify after deploy:**
+```bash
+curl -fsS https://<railway-host>/api/health   # expect {"status":"ok",...}
+```
+Then load the Vercel site and confirm the new feature works against the hosted backend.
+
+## Mac app
+
+The full checklist is in [AGENTS.md](AGENTS.md#shipping-changes-to-the-native-mac-app). That file is the source of truth. This section is the short version.
+
+1. Bump `"version"` in `desktop/package.json`. It must be **strictly higher** than the newest `mac-v*` tag. Check with `gh release list`. Re-using a version does not help installed apps.
+2. Merge that bump to `main`.
+3. On an Apple Silicon Mac with Node 22.12+, from a clean tree whose `HEAD` is on `origin/main`:
+   ```bash
+   ./scripts/build-mac-app.sh --release
+   ```
+   It builds in a temp copy and takes several minutes (it re-signs every bundled `.so`). Output: `desktop/dist/SurgicalAI-X.Y.Z-arm64.dmg`. Do not run `npm ci` in the live repo tree.
+4. Publish. The tag must match the version, and keep `--latest=false`:
+   ```bash
+   gh release create mac-vX.Y.Z desktop/dist/SurgicalAI-X.Y.Z-arm64.dmg \
+     --target "$(git rev-parse HEAD)" --latest=false \
+     --title "SurgicalAI X.Y.Z" --notes "What changed"
+   ```
+5. Verify from an older installed build: **Help → Check for Updates** must offer X.Y.Z with your notes.
+
+Notes:
+- The updater only offers releases tagged `mac-vX.Y.Z` that include a `*-arm64.dmg` asset and are not draft or prerelease.
+- Never send the dmg through a browser. It gets the quarantine flag and macOS blocks the unsigned app. The in-app updater downloads it itself.
+- After a good ship, pin a rollback baseline: a `release/X.Y.Z` branch and the `stable` tag and release on the same commit. Steps are in [AGENTS.md](AGENTS.md#pin-a-stable-baseline-rollbacks).
+- Mac state lives in `~/Library/Application Support/SurgicalAI/.surgicalai`. An update keeps it and takes automatic DB backups under `backups/`. Schema changes must be additive (`CREATE TABLE IF NOT EXISTS`). `backend/tests/test_update_preserves_data.py` guards this.
+- The Mac app does not ship the "Let agents use my computer" helper, bundled Git, or the AWS CLI.
+
+## Docker (local)
+
+```bash
+./docker-pull-github-and-rebuild.sh   # git pull --ff-only origin main, then rebuild
+./docker-rebuild-local.sh             # rebuild from the working tree, no pull
+```
+
+- The pull script refuses to run off `main` or with uncommitted changes.
+- Both back up the live database from the `surgicalai-data` volume to `~/.surgicalai/docker-backups` (the last 5 are kept), rebuild with `docker compose up -d --build`, wait for the health check, and then **compare users, saved keys, and settings against the backup**. If anything changed, the script restores the backup.
+- The app serves on `127.0.0.1:${SURGICALAI_PORT:-8000}`. Ports opened by agent processes inside the container are container ports. They are not reachable from the host unless forwarded.
+- On macOS, `docker-rebuild-local.sh` also installs the folder helper (`com.surgicalai.folder-helper`, `127.0.0.1:18765`).
+
+## Unpackaged local
+
+```bash
+./install.sh     # first time: venv, deps, frontend build
+./start.sh       # production mode, uses the built frontend
+./start-dev.sh   # hot reload for backend and frontend
+./desktop.sh     # Electron shell against http://127.0.0.1:8000
+```
+
+These pick up `main` after a pull and restart. No release is needed.
+
+## Quick decision guide
+
+- Changed only `backend/` or `frontend/` for the web app: merge, then confirm the Vercel and Railway deploys and check `/api/health`.
+- Changed anything a packaged user should get (backend, frontend, or `desktop/`): also do the Mac release.
+- Added a DB table or column: make it additive in both `_init_sqlite` and `_init_postgres`, and run `tests/test_update_preserves_data.py`.
+- Added a new SSE event name: add it to both `backend/services/stream_events.py` and `frontend/src/api/streamEvents.ts` (a parity test compares them).
+- Added or changed a tool: update the wiring parity tests (`test_agent_tool_spec.py`) and the pipeline manifests.
+
+## Do not
+
+- Say a feature is deployed because a PR merged.
+- Re-use a `mac-v` tag or a version number that already has a release.
+- Set `DATABASE_URL` or `JWT_SECRET` for local installs.
+- Run `scripts/refactor_gate.sh` or the full test suite for a small change.
+- Point tests at the real `~/.surgicalai` directory.
+- Skip the Mac release when the change should reach packaged users.
