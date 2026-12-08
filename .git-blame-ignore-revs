@@ -1,4 +1,4 @@
 # Commits that only reshape history for blame (pipeline package split).
 # Enable with: git config blame.ignoreRevsFile .git-blame-ignore-revs
-#
-# Filled after the git-mv + generated-module commits land on this branch.
+
+21c6486c91e03b7164d5e3d8667da12d27818b40
