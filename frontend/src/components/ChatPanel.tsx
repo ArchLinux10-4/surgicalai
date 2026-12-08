@@ -34,7 +34,7 @@ import { BuildLiveStack, BuildRunHeader, useBuildRun } from '../buildux'
 import { normalizeQuestions } from '../lib/planQuestions'
 import { useTaskPolling } from '../hooks/useTaskPolling'
 import type { SessionFile, SmartResult } from '../types'
-import { AccountTree, Add, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Biotech, Bolt, BugReport, Close, Delete, Description, FolderOpen, LightbulbOutlined, Lock, Psychology, Search, Security, Send, Warning } from '@mui/icons-material';
+import { AccountTree, Add, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Biotech, Bolt, BugReport, Close, Delete, Description, FolderOpen, LightbulbOutlined, Lock, Psychology, Search, Security, Send, Visibility, VisibilityOff, Warning } from '@mui/icons-material';
 import { ChatEmptyState } from './ChatEmptyState'
 import { isLocalInstall, openFolderChat } from '../lib/openFolder'
 import { VoiceButton } from './VoiceButton'
@@ -53,6 +53,13 @@ import { thinkingPreview } from '../lib/thinkingPreview'
 import { useStickToBottom } from '../lib/useStickToBottom'
 import { ScrollToLatestButton } from './ScrollToLatestButton'
 import { filterModels } from '../lib/modelSearch'
+import {
+  applyHidden,
+  hideModel,
+  readHiddenModels,
+  showModel,
+  writeHiddenModels,
+} from '../lib/hiddenModels'
 import type { AvailableModel } from '../stores/appStore'
 
 function snapshotTools(sessionId: string): ToolRow[] | undefined {
@@ -1114,6 +1121,8 @@ export function ChatPanel() {
   // picker immediately, without needing a page reload.
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [modelQuery, setModelQuery] = useState('')
+  const [hiddenModelIds, setHiddenModelIds] = useState<string[]>(() => readHiddenModels())
+  const [showHiddenModels, setShowHiddenModels] = useState(false)
   const [modelHighlightId, setModelHighlightId] = useState('')
   const modelRowRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const { scrollRef, contentRef, showJump, repin } = useStickToBottom()
@@ -1211,14 +1220,6 @@ export function ChatPanel() {
     () => availableModels.filter((m) => m.role === 'architect'),
     [availableModels],
   )
-  const modelPickerRows = useMemo(
-    () => filterModels(architectModels, modelQuery),
-    [architectModels, modelQuery],
-  )
-  const isModelPickerLocked = useCallback(
-    (m: AvailableModel) => m.provider === 'openai' && effectiveMode === 'agent',
-    [effectiveMode],
-  )
   const pickerSelectedModelId = useMemo(() => {
     if (settings?.ollama_enabled) {
       return settings.architect_model?.startsWith('ollama:')
@@ -1227,9 +1228,30 @@ export function ChatPanel() {
     }
     return settings?.architect_model || ''
   }, [settings?.ollama_enabled, settings?.architect_model, settings?.ollama_model])
+  const modelSearchRows = useMemo(
+    () => filterModels(architectModels, modelQuery),
+    [architectModels, modelQuery],
+  )
+  const modelPickerRows = useMemo(
+    () => applyHidden(modelSearchRows, hiddenModelIds, pickerSelectedModelId, showHiddenModels),
+    [modelSearchRows, hiddenModelIds, pickerSelectedModelId, showHiddenModels],
+  )
+  const hasHiddenInCatalog = useMemo(
+    () => architectModels.some((m) => hiddenModelIds.includes(m.id)),
+    [architectModels, hiddenModelIds],
+  )
+  const persistHidden = useCallback((next: string[]) => {
+    setHiddenModelIds(next)
+    try { writeHiddenModels(next) } catch { /* session-only */ }
+  }, [])
+  const isModelPickerLocked = useCallback(
+    (m: AvailableModel) => m.provider === 'openai' && effectiveMode === 'agent',
+    [effectiveMode],
+  )
   const closeModelPicker = useCallback(() => {
     setModelPickerOpen(false)
     setModelQuery('')
+    setShowHiddenModels(false)
   }, [])
   useEffect(() => {
     if (!modelPickerOpen) return
@@ -3106,7 +3128,10 @@ export function ChatPanel() {
               type="button"
               onClick={() => {
                 setModelPickerOpen((v) => {
-                  if (v) setModelQuery('')
+                  if (v) {
+                    setModelQuery('')
+                    setShowHiddenModels(false)
+                  }
                   return !v
                 })
               }}
@@ -3143,28 +3168,45 @@ export function ChatPanel() {
                       Agent Mode (multi-agent task breakdown) works with Claude models only.
                     </div>
                   )}
-                  <div className="relative shrink-0 px-2 py-1.5 border-b border-border">
-                    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted pointer-events-none">
-                      <Search sx={{ fontSize: 13 }} className="opacity-60" />
-                    </span>
-                    <input
-                      type="text"
-                      autoFocus
-                      placeholder="Search models"
-                      aria-label="Search models"
-                      value={modelQuery}
-                      onChange={(e) => setModelQuery(e.target.value)}
-                      onKeyDown={onModelPickerKeyDown}
-                      className="w-full pl-8 pr-7 py-1 text-[12px] rounded border bg-background border-border focus:outline-none focus:border-accent/50"
-                    />
-                    {modelQuery && (
+                  <div className="shrink-0 flex items-center gap-1 px-2 py-1.5 border-b border-border">
+                    <div className="relative flex-1 min-w-0">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none">
+                        <Search sx={{ fontSize: 13 }} className="opacity-60" />
+                      </span>
+                      <input
+                        type="text"
+                        autoFocus
+                        placeholder="Search models"
+                        aria-label="Search models"
+                        value={modelQuery}
+                        onChange={(e) => setModelQuery(e.target.value)}
+                        onKeyDown={onModelPickerKeyDown}
+                        className="w-full pl-8 pr-7 py-1 text-[12px] rounded border bg-background border-border focus:outline-none focus:border-accent/50"
+                      />
+                      {modelQuery && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                          onClick={() => setModelQuery('')}
+                        >
+                          <Close sx={{ fontSize: 13 }} />
+                        </button>
+                      )}
+                    </div>
+                    {hasHiddenInCatalog && (
                       <button
                         type="button"
                         tabIndex={-1}
-                        className="absolute right-4 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
-                        onClick={() => setModelQuery('')}
+                        aria-pressed={showHiddenModels}
+                        title="Show hidden models"
+                        className={`shrink-0 flex items-center gap-0.5 px-1.5 py-1 rounded text-[11px] text-muted hover:text-ink hover:bg-overlay transition-colors ${
+                          showHiddenModels ? 'bg-overlay text-ink' : ''
+                        }`}
+                        onClick={() => setShowHiddenModels((v) => !v)}
                       >
-                        <Close sx={{ fontSize: 13 }} />
+                        <VisibilityOff sx={{ fontSize: 14 }} />
+                        <span className="tabular-nums">{hiddenModelIds.length}</span>
                       </button>
                     )}
                   </div>
@@ -3177,43 +3219,75 @@ export function ChatPanel() {
                       const lockTitle = `Agent Mode requires a Claude model. Selecting ${m.id} would silently run as a normal single-pass edit instead of multi-agent tasks.`
                       const offlineSelected = pickerSelectedModelId === m.id
                       const highlighted = modelHighlightId === m.id
+                      const isHidden = hiddenModelIds.includes(m.id)
+                      const dimHiddenRow = isHidden && m.id !== pickerSelectedModelId
+                      const hideBlocked = hideModel(hiddenModelIds, m.id, architectModels).length === hiddenModelIds.length
                       return (
-                        <button
+                        <div
                           key={m.id}
-                          type="button"
-                          ref={(el) => { modelRowRefs.current[m.id] = el }}
+                          className={`group flex items-center ${highlighted ? 'bg-overlay' : ''} ${dimHiddenRow ? 'opacity-60' : ''}`}
                           onMouseEnter={() => { if (!locked) setModelHighlightId(m.id) }}
-                          onClick={() => {
-                            if (locked) return
-                            void handleModelChange(m.id)
-                            if (settings?.ollama_enabled && m.installed === false) {
-                              setSettingsInitialTab('models')
-                              setSettingsOpen(true)
-                            }
-                          }}
-                          disabled={locked}
-                          title={locked ? lockTitle : undefined}
-                          className={`w-full text-left px-3 py-1.5 text-[12px] transition-colors ${
-                            locked
-                              ? 'opacity-45 cursor-not-allowed select-none'
-                              : 'hover:bg-overlay'
-                          } ${highlighted ? 'bg-overlay' : ''} ${offlineSelected ? 'text-accent font-medium' : 'text-ink'}`}
                         >
-                          <div className="font-mono flex items-center gap-1">
-                            {m.provider === 'ollama' ? m.name : m.id}
-                            {m.provider === 'ollama' && m.installed === false && (
-                              <span className="ml-auto text-[9px] uppercase tracking-wide text-muted shrink-0">Not downloaded</span>
+                          <button
+                            type="button"
+                            ref={(el) => { modelRowRefs.current[m.id] = el }}
+                            onClick={() => {
+                              if (locked) return
+                              void handleModelChange(m.id)
+                              if (settings?.ollama_enabled && m.installed === false) {
+                                setSettingsInitialTab('models')
+                                setSettingsOpen(true)
+                              }
+                            }}
+                            disabled={locked}
+                            title={locked ? lockTitle : undefined}
+                            className={`min-w-0 flex-1 text-left px-3 py-1.5 text-[12px] transition-colors ${
+                              locked
+                                ? 'opacity-45 cursor-not-allowed select-none'
+                                : 'hover:bg-overlay'
+                            } ${offlineSelected ? 'text-accent font-medium' : 'text-ink'}`}
+                          >
+                            <div className="font-mono flex items-center gap-1">
+                              {m.provider === 'ollama' ? m.name : m.id}
+                              {m.provider === 'ollama' && m.installed === false && (
+                                <span className="ml-auto text-[9px] uppercase tracking-wide text-muted shrink-0">Not downloaded</span>
+                              )}
+                              <ModelCostIndicator cost={m.cost} />
+                              {locked && (
+                                <span className="ml-auto flex items-center gap-0.5 text-[9px] uppercase tracking-wide text-muted shrink-0">
+                                  <Lock sx={{ fontSize: 11 }} className="text-muted" />
+                                  {lockLabel}
+                                </span>
+                              )}
+                            </div>
+                            {m.description && <div className="text-[10px] text-muted/70 mt-0.5 truncate">{m.description}</div>}
+                          </button>
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            title={isHidden ? 'Show model' : 'Hide model'}
+                            disabled={!isHidden && hideBlocked}
+                            className={`shrink-0 p-1.5 mr-1 rounded text-muted hover:text-ink hover:bg-overlay/80 transition-opacity ${
+                              highlighted ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'
+                            } disabled:opacity-25 disabled:cursor-not-allowed`}
+                            onMouseDown={(e) => { e.preventDefault(); e.stopPropagation() }}
+                            onClick={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              if (isHidden) {
+                                persistHidden(showModel(hiddenModelIds, m.id))
+                              } else {
+                                persistHidden(hideModel(hiddenModelIds, m.id, architectModels))
+                              }
+                            }}
+                          >
+                            {isHidden ? (
+                              <Visibility sx={{ fontSize: 14 }} />
+                            ) : (
+                              <VisibilityOff sx={{ fontSize: 14 }} />
                             )}
-                            <ModelCostIndicator cost={m.cost} />
-                            {locked && (
-                              <span className="ml-auto flex items-center gap-0.5 text-[9px] uppercase tracking-wide text-muted shrink-0">
-                                <Lock sx={{ fontSize: 11 }} className="text-muted" />
-                                {lockLabel}
-                              </span>
-                            )}
-                          </div>
-                          {m.description && <div className="text-[10px] text-muted/70 mt-0.5 truncate">{m.description}</div>}
-                        </button>
+                          </button>
+                        </div>
                       )
                     })}
                   </div>
