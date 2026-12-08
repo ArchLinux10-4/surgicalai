@@ -2,12 +2,12 @@ import { useEffect, useState } from 'react'
 import { Terminal } from '@mui/icons-material'
 import { api } from '../api/client'
 import { parseAnsi, stripAnsi } from '../lib/ansi'
-import { buildProcessQuestion, processChipTone, processStatusLabel, type AgentProcessRow } from '../lib/processes'
+import { buildProcessQuestion, processChipTone, processStatusLabel, selectSessionRows, type AgentProcessRow } from '../lib/processes'
 import { useAppStore } from '../stores/appStore'
 import { useProcessStore } from '../stores/processStore'
 
 export function ProcessesChip({ sessionId, variant }: { sessionId: string | null; variant: 'desktop' | 'mobile' }) {
-  const rows = useProcessStore(s => (sessionId ? s.bySession[sessionId] || [] : []))
+  const rows = useProcessStore(s => selectSessionRows(s.bySession, sessionId))
   const approval = useProcessStore(s => s.approval)
   const refresh = useProcessStore(s => s.refresh)
   const stop = useProcessStore(s => s.stop)

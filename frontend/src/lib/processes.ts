@@ -12,6 +12,18 @@ export type AgentProcessRow = {
   urls?: string[]
 }
 
+/** Shared empty list. Selectors must return a stable reference: zustand 5
+ *  re-renders on every new reference, so a fresh `[]` loops forever
+ *  (React error #185). */
+export const NO_ROWS: AgentProcessRow[] = []
+
+export function selectSessionRows(
+  bySession: Record<string, AgentProcessRow[]>,
+  sessionId: string | null,
+): AgentProcessRow[] {
+  return (sessionId ? bySession[sessionId] : undefined) ?? NO_ROWS
+}
+
 export function applyProcessUpdate(
   rows: AgentProcessRow[],
   patch: Partial<AgentProcessRow> & { process_id?: string },
