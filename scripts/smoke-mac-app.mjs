@@ -50,18 +50,22 @@ async function waitHealth(base, timeoutMs = 120_000) {
   throw new Error('Backend health timed out')
 }
 
+function wsPayload(event) {
+  return event?.data ?? event
+}
+
 function cdpSend(ws, method, params = {}) {
   const id = Math.floor(Math.random() * 1e9)
   return new Promise((resolve, reject) => {
-    const onMessage = (raw) => {
-      const msg = JSON.parse(String(raw))
+    const onMessage = (event) => {
+      const msg = JSON.parse(String(wsPayload(event)))
       if (msg.id === id) {
-        ws.off('message', onMessage)
+        ws.removeEventListener('message', onMessage)
         if (msg.error) reject(new Error(JSON.stringify(msg.error)))
         else resolve(msg.result)
       }
     }
-    ws.on('message', onMessage)
+    ws.addEventListener('message', onMessage)
     ws.send(JSON.stringify({ id, method, params }))
   })
 }
@@ -179,8 +183,8 @@ async function main() {
 
     ws = new WebSocket(page.webSocketDebuggerUrl)
     await new Promise((resolve, reject) => {
-      ws.on('open', resolve)
-      ws.on('error', reject)
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
     })
     await cdpSend(ws, 'Runtime.enable')
     await cdpSend(ws, 'Page.enable')
@@ -196,8 +200,8 @@ async function main() {
     let composerSeen = false
     const exceptions = []
 
-    ws.on('message', (raw) => {
-      const msg = JSON.parse(String(raw))
+    ws.addEventListener('message', (event) => {
+      const msg = JSON.parse(String(wsPayload(event)))
       if (msg.method === 'Runtime.exceptionThrown') {
         const desc = msg.params?.exceptionDetails?.text
           || msg.params?.exceptionDetails?.exception?.description
