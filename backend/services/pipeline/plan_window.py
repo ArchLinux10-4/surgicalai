@@ -1,0 +1,332 @@
+"""services.pipeline.plan_window: moved verbatim from services/pipeline.py (see scripts/refactor/split_pipeline.py)."""
+
+import re
+
+# Plan→Execute: never dump a mega-component (session 3a6150e9 FilterSidebar
+# 689L / MongoRecordManager 819L) as the full edit context — that produced
+# duplicated signatures and truncated bodies. Cap focused windows to this size
+# and center on the change-description terms inside the symbol.
+PLAN_EXECUTE_MAX_WINDOW = 300
+
+
+# Extra lines a mega-window may grow by to pull in a declaration that sits
+# just outside the term-focused slice (session 3d9da3fd_round7: researchDeep
+# at L1804, send() window 1811–2110 — miss by 7 lines → ReferenceError).
+PLAN_EXECUTE_DECL_EXPAND_BUDGET = 200
+
+
+def compute_plan_execute_window(
+    file_lines: list,
+    symbol_start: int,
+    symbol_end: int,
+    change_description: str = "",
+    max_window: int = PLAN_EXECUTE_MAX_WINDOW,
+    edge_padding: int = 50,
+) -> dict:
+    """Compute a plan-execute display window for one symbol.
+
+    Returns ``{ws, we, reason, capped, symbol_lines, center_line, terms,
+    term_hit}`` where ``ws``/``we`` are 0-indexed inclusive start / exclusive
+    end into ``file_lines``.
+
+    Small symbols (≤ max_window lines): full symbol + edge_padding (legacy).
+    Mega symbols: ≤ max_window lines centered on the densest match of
+    ``change_description`` terms inside the symbol span.
+    """
+    total = len(file_lines or [])
+    try:
+        ss = max(1, int(symbol_start))
+        se = max(ss, int(symbol_end))
+    except (TypeError, ValueError):
+        ss, se = 1, max(1, total)
+    symbol_lines = se - ss + 1
+    out = {
+        "ws": 0,
+        "we": total,
+        "reason": "full_file_fallback",
+        "capped": False,
+        "symbol_lines": symbol_lines,
+        "center_line": ss + symbol_lines // 2,
+        "terms": [],
+        "term_hit": False,
+    }
+    if total <= 0:
+        return out
+
+    # Legacy small-symbol path: whole symbol + pad.
+    if symbol_lines <= max_window:
+        ws = max(0, ss - 1 - edge_padding)
+        we = min(total, se + edge_padding)
+        out.update(
+            ws=ws, we=we, reason="full_symbol", capped=False,
+            center_line=ss + symbol_lines // 2,
+        )
+        return out
+
+    # Mega-symbol: score lines inside the symbol by description terms.
+    terms = []
+    for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", change_description or ""):
+        tl = tok.lower()
+        if tl not in {
+            "the", "and", "for", "add", "with", "from", "into", "that", "this",
+            "file", "code", "edit", "change", "update", "function", "const",
+            "return", "true", "false", "null", "undefined", "async", "await",
+        } and tl not in terms:
+            terms.append(tl)
+
+    best_line = ss + symbol_lines // 2  # 1-indexed default: middle of symbol
+    term_hit = False
+    if terms:
+        # Prefer densest local cluster via a sliding 40-line score inside symbol.
+        span = min(40, max(1, symbol_lines))
+        scores = [0] * symbol_lines
+        for i, abs_i in enumerate(range(ss - 1, min(se, total))):
+            if i >= symbol_lines:
+                break
+            ll = (file_lines[abs_i] if abs_i < total else "").lower()
+            scores[i] = sum(1 for t in terms if t in ll)
+        if any(scores):
+            term_hit = True
+            cur = sum(scores[:span])
+            best_score = cur
+            best_off = 0
+            for i in range(1, symbol_lines - span + 1):
+                cur = cur - scores[i - 1] + scores[i + span - 1]
+                if cur > best_score:
+                    best_score = cur
+                    best_off = i
+            best_line = ss + best_off + span // 2
+
+    half = max_window // 2
+    center0 = best_line - 1  # 0-indexed
+    ws = max(0, center0 - half)
+    we = min(total, ws + max_window)
+    # Re-anchor if we hit EOF early
+    if we - ws < max_window:
+        ws = max(0, we - max_window)
+    # Prefer staying near the symbol when possible
+    sym_ws = max(0, ss - 1)
+    sym_we = min(total, se)
+    if we <= sym_ws or ws >= sym_we:
+        # Center fell outside (shouldn't) — clamp to symbol start
+        ws = sym_ws
+        we = min(total, ws + max_window)
+    out.update(
+        ws=ws, we=we, reason="mega_symbol_term_focus", capped=True,
+        center_line=best_line, terms=terms[:12], term_hit=term_hit,
+    )
+    return out
+
+
+def _description_idents(change_description: str) -> list[str]:
+    """Camel/snake identifiers from a plan-item description (preserve case)."""
+    skip = {
+        "the", "and", "for", "add", "with", "from", "into", "that", "this",
+        "file", "code", "edit", "change", "update", "function", "const",
+        "return", "true", "false", "null", "undefined", "async", "await",
+        "when", "then", "after", "before", "near", "other", "existing",
+        "extend", "accept", "param", "forward", "request", "body", "state",
+        "alongside", "reset", "pass", "through", "flag", "array", "avoid",
+        "stale", "closure", "signature", "compute", "explicit", "value",
+        "survives", "wizard", "race", "mirroring", "pattern", "toggle",
+        "switch", "info", "tooltip", "using", "classes", "standard", "mode",
+    }
+    out: list[str] = []
+    seen = set()
+    for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", change_description or ""):
+        if tok.lower() in skip:
+            continue
+        # Prefer real identifiers (camelCase / snake / Pascal), not prose.
+        if not re.search(r"[A-Z_]", tok[1:]) and tok[0].islower() and "_" not in tok:
+            # all-lowercase single word like "send" — keep short known API names
+            if tok.lower() not in {"send", "fetch", "map", "set"}:
+                continue
+        key = tok.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(tok)
+    return out
+
+
+def _camel_token_permutations(ident: str) -> list[str]:
+    """Reorder camelCase tokens: deepResearch → researchDeep (round7 mismatch)."""
+    if not ident or "_" in ident:
+        return []
+    parts = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+", ident)
+    if len(parts) < 2 or len(parts) > 4:
+        return []
+    from itertools import permutations
+    out: list[str] = []
+    seen = {ident}
+    for perm in permutations(parts):
+        cand = "".join(
+            (p.lower() if i == 0 else (p[:1].upper() + p[1:].lower()))
+            for i, p in enumerate(perm)
+        )
+        if cand in seen:
+            continue
+        seen.add(cand)
+        out.append(cand)
+    return out
+
+
+def _find_decl_lines_in_symbol(
+    file_lines: list,
+    symbol_start: int,
+    symbol_end: int,
+    ident: str,
+) -> list[int]:
+    """1-indexed file lines inside the symbol that declare ``ident``.
+
+    Matches React/JS declaration shapes proven in round7:
+      const [researchDeep, setResearchDeep] = useState(...)
+      const researchDeep = ...
+      function researchDeep(...)
+    """
+    if not ident or not file_lines:
+        return []
+    ss = max(1, int(symbol_start))
+    se = min(len(file_lines), max(ss, int(symbol_end)))
+    # word-bound declaration patterns
+    pats = [
+        re.compile(rf"\bconst\s*\[\s*{re.escape(ident)}\s*,"),
+        re.compile(rf"\b(?:const|let|var)\s+{re.escape(ident)}\s*="),
+        re.compile(rf"\bfunction\s+{re.escape(ident)}\s*\("),
+        re.compile(rf"\b{re.escape(ident)}\s*=\s*useCallback\b"),
+        re.compile(rf"\b{re.escape(ident)}\s*=\s*useMemo\b"),
+        re.compile(rf"\b{re.escape(ident)}\s*=\s*useState\b"),
+    ]
+    hits = []
+    for abs_i in range(ss - 1, se):
+        line = file_lines[abs_i]
+        if any(p.search(line) for p in pats):
+            hits.append(abs_i + 1)  # 1-indexed
+    return hits
+
+
+def expand_plan_execute_window_for_declarations(
+    file_lines: list,
+    window: dict,
+    symbol_start: int,
+    symbol_end: int,
+    change_description: str = "",
+    expand_budget: int = PLAN_EXECUTE_DECL_EXPAND_BUDGET,
+) -> dict:
+    """Expand a capped mega-window so declaration sites stay reachable.
+
+    Proven failure (surgical_debug_3d9da3fd_round7.jsonl + Desktop/New files):
+      * Plan item 1 added ``const [researchDeep, ...] = useState(false)`` at
+        file L1804 (right after ``researchSourceInput``).
+      * Plan item "Extend send() … forward deepResearch in the request body"
+        opened a 300-line mega-window at L1811–2110 — **7 lines below** the
+        new declaration.
+      * Description named the API field ``deepResearch`` while state was
+        ``researchDeep``; without fuzzy token reorder the decl was invisible.
+      * The model invented undeclared ``deepResearch`` → QA score 2
+        (ReferenceError). Auto-correction then failed to heal.
+
+    Only expands when the window is already capped. Grows toward each missing
+    declaration by at most ``expand_budget`` total extra lines (never a full
+    symbol dump). Returns a new dict; never mutates ``window``.
+    """
+    if not window or not window.get("capped"):
+        return dict(window or {})
+    total = len(file_lines or [])
+    if total <= 0:
+        return dict(window)
+
+    ws = int(window["ws"])
+    we = int(window["we"])
+    try:
+        ss = max(1, int(symbol_start))
+        se = max(ss, int(symbol_end))
+    except (TypeError, ValueError):
+        return dict(window)
+
+    sym_ws = max(0, ss - 1)
+    sym_we = min(total, se)
+    idents = _description_idents(change_description)
+    # setResearchDeep → researchDeep
+    extra: list[str] = []
+    for tok in re.findall(r"\bset([A-Z][A-Za-z0-9_]*)\b", change_description or ""):
+        cand = tok[0].lower() + tok[1:] if tok else ""
+        if cand and cand.lower() not in {i.lower() for i in idents}:
+            extra.append(cand)
+    # deepResearch → also try researchDeep (exact round7 name mismatch)
+    for ident in list(idents) + list(extra):
+        for alt in _camel_token_permutations(ident):
+            if alt.lower() not in {i.lower() for i in idents} and alt.lower() not in {
+                e.lower() for e in extra
+            }:
+                extra.append(alt)
+    idents = idents + extra
+
+    pulled: list[dict] = []
+    seen_lines: set[int] = set()
+    for ident in idents:
+        for decl_1 in _find_decl_lines_in_symbol(file_lines, ss, se, ident):
+            if decl_1 in seen_lines:
+                continue
+            decl0 = decl_1 - 1
+            if ws <= decl0 < we:
+                continue  # already visible
+            if not (sym_ws <= decl0 < sym_we):
+                continue
+            seen_lines.add(decl_1)
+            pulled.append({"ident": ident, "line": decl_1})
+            # Expand toward the declaration with a small pad.
+            pad = 5
+            if decl0 < ws:
+                ws = max(sym_ws, decl0 - pad)
+            else:
+                we = min(sym_we, decl0 + 1 + pad)
+
+    if not pulled:
+        return dict(window)
+
+    # Enforce expand budget: if we grew too far, shrink from the side opposite
+    # the primary (first) pulled declaration while keeping all pulled lines.
+    base_size = int(window["we"]) - int(window["ws"])
+    new_size = we - ws
+    max_size = base_size + max(0, int(expand_budget))
+    if new_size > max_size:
+        # Keep every pulled decl; trim from the far edge.
+        must_lo = min(p["line"] - 1 for p in pulled)
+        must_hi = max(p["line"] - 1 for p in pulled) + 1
+        # Prefer keeping original center when possible.
+        center0 = int(window.get("center_line", (ws + we) // 2 + 1)) - 1
+        # Start from must-range, grow toward center up to max_size.
+        ws = must_lo
+        we = must_hi
+        # Expand toward center / original window until budget filled.
+        while (we - ws) < max_size and (ws > sym_ws or we < sym_we):
+            grew = False
+            if center0 < ws and ws > sym_ws and (we - ws) < max_size:
+                ws -= 1
+                grew = True
+            if center0 >= we and we < sym_we and (we - ws) < max_size:
+                we += 1
+                grew = True
+            if not grew:
+                # Fill remaining budget from either edge.
+                if ws > sym_ws and (we - ws) < max_size:
+                    ws -= 1
+                    grew = True
+                if we < sym_we and (we - ws) < max_size:
+                    we += 1
+                    grew = True
+            if not grew:
+                break
+        ws = max(sym_ws, ws)
+        we = min(sym_we, we)
+
+    out = dict(window)
+    out.update(
+        ws=ws,
+        we=we,
+        reason="mega_symbol_term_focus_decl_expanded",
+        decl_expand_pulled=pulled,
+        decl_expand_lines=we - ws,
+    )
+    return out

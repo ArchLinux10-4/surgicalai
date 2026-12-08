@@ -1,0 +1,1759 @@
+"""services.pipeline.chat_stream: moved verbatim from services/pipeline.py (see scripts/refactor/split_pipeline.py)."""
+
+import os as _os
+import asyncio
+import httpx
+import json
+import re
+import time
+from database import get_setting
+from services.claude_web_search import (
+    ClaudeWebSearchStreamTracker as _ClaudeWebSearchStreamTracker,
+    build_web_search_tool as _build_claude_web_search_tool,
+)
+from services.grok_ask_plan_native import run_grok_ask_plan_native_stream as _grok_run_ask_plan_native_stream
+from services.grok_provider import (
+    _is_grok_model,
+    get_grok_client,
+)
+from services.grok_retry import (
+    grok_api_error_fields as _grok_api_error_fields,
+    grok_chat_create_with_billing_guard as _grok_chat_create_with_billing_guard,
+)
+from services.prompt_cache import (
+    claude_cache_control,
+    claude_system_blocks,
+)
+from typing import Optional
+from .common import (
+    AsyncAnthropic,
+    HAS_GOOGLE_GENAI,
+    _DEFAULT_ARCH_MODEL,
+    _dlog,
+    _google_genai,
+    _google_types,
+    _sse_line,
+    parser,
+)
+from .file_context import (
+    _resolve_search_multifile,
+)
+from .file_requests import (
+    _parse_filereq_content,
+    _parse_history_content,
+    _parse_search_content,
+    file_not_found_message,
+    resolve_chat_file,
+)
+from .llm_calls import (
+    _chat_create,
+    _friendly_error,
+    _gemini_metered,
+    _get_anthropic_key,
+    _get_client,
+    _get_client_for_model,
+    _get_gemini_key,
+    _iter_openai_stream_chunks,
+    _ollama_chat,
+    _record_ollama_stream_usage,
+    _should_use_ollama,
+)
+from .model_caps import (
+    _get_effort_kwargs,
+    _get_thinking_kwargs,
+    _is_claude_model,
+    _is_gemini_model,
+    _is_gpt_model,
+    _max_output_tokens,
+    _supports_thinking,
+)
+from .prompts import (
+    CHAT_PERSONA,
+)
+
+# DEPRECATED: Use run_chat_stream() instead. This sync version is kept for backward compat only.
+def run_chat(
+    messages: list,
+    file_content: Optional[str] = None,
+    symbol_context: Optional[str] = None,
+    model: Optional[str] = None,
+    pinned_context: Optional[list] = None,
+    project_memory: Optional[str] = None,
+    user_id: str = ""
+) -> str:
+    """
+    Standard chat (non-surgical). Uses configured model.
+    Streams response and returns full text.
+    DEPRECATED: prefer run_chat_stream() for all new callers.
+    """
+    chat_model = model or get_setting("architect_model", _DEFAULT_ARCH_MODEL)
+
+    system_parts = [CHAT_PERSONA]
+
+    # Inject project memory
+    if project_memory:
+        system_parts.append(f"\n## Project Conventions & Memory\n{project_memory}")
+
+    # Inject pinned context
+    if pinned_context:
+        for pin in pinned_context:
+            system_parts.append(f"\n## Pinned Context: {pin.get('label', pin.get('file_path', ''))}\n```\n{pin.get('content', '')}\n```")
+
+    if file_content:
+        lines = file_content.splitlines()
+        preview = "\n".join(lines[:300])
+        if len(lines) > 300:
+            preview += f"\n... [{len(lines) - 300} more lines not shown]"
+        system_parts.append(f"\nActive file content (first 300 lines):\n```\n{preview}\n```")
+
+    if symbol_context:
+        system_parts.append(f"\nFocused symbol context:\n```\n{symbol_context}\n```")
+
+    system_prompt = "\n".join(system_parts)
+    all_messages = [{"role": "system", "content": system_prompt}] + messages
+
+    if _should_use_ollama(chat_model):
+        return _ollama_chat(all_messages, chat_model)
+
+    # NOTE (Grok): `chat_model` is user-selectable (`model or
+    # get_setting("architect_model", ...)`), so an unguarded
+    # `_get_client(user_id)` here would send a `grok-*` selection to
+    # api.openai.com with the wrong key/model. Route Grok to xAI's endpoint;
+    # GPT behaviour is byte-identical (same client, same call, same kwargs).
+    if _is_grok_model(chat_model):
+        _dlog("run_chat_grok_client", model=chat_model, user_id=user_id)
+        client = get_grok_client(user_id, dlog=_dlog)
+    else:
+        client = _get_client(user_id)
+    response = _chat_create(client,
+        model=chat_model,
+        messages=all_messages,
+        temperature=float(get_setting("temperature_architect", "0.0")),
+        stream=False
+    )
+
+    return response.choices[0].message.content
+
+
+# Ask/Plan is READ-ONLY by design — it can look at the connected GitHub
+# repo the same way Edit mode can, but it must never write. push_files and
+# push_session_file are deliberately left OFF the tool list; even if the
+# model ignores that and emits one anyway, run_chat_stream blocks it in
+# code before execute_github_request is ever called (belt-and-suspenders,
+# not just a prompt request).
+_ASK_PLAN_GH_WRITE_TOOLS = frozenset({"push_files", "push_session_file"})
+
+
+def _gh_prompt_bits(known_repos, working_branch=None) -> str:
+    """Ask/Plan GitHub instructions, generated from the shared tool catalogue."""
+    from services.github_tool_spec import render_selection_table, render_tool_list
+    repos = [r for r in (known_repos or []) if isinstance(r, str) and "/" in r]
+    if repos:
+        owner, repo = repos[0].split("/", 1)
+        known = (
+            "KNOWN REPOS (use these exactly as owner/repo, most recent first): "
+            + ", ".join(repos)
+            + "\n"
+        )
+        if len(repos) == 1:
+            known += f"Default repo: {repos[0]} (you may omit owner and repo).\n"
+    else:
+        owner, repo = "OWNER", "<repo name>"
+        from services.github_natural_tag import LOOKUP_BEFORE_ANSWER
+        known = LOOKUP_BEFORE_ANSWER + "\n"
+    example = (
+        '{"tool": "list_prs", "args": {"owner": "%s", "repo": "%s", "state": "all", "limit": 5}}'
+        % (owner, repo)
+    )
+    branch_line = ""
+    if working_branch:
+        from services.github_natural_tag import working_branch_line as _working_branch_line
+        branch_line = _working_branch_line(working_branch)
+    prefix = (branch_line + "\n") if branch_line else ""
+    return (
+        prefix
+        + known
+        + "Which tool:\n"
+        + render_selection_table()
+        + "\n\nTools:\n"
+        + render_tool_list(known_repo=repos[0] if len(repos) == 1 else None, include_write=False)
+        + "\n\n<github_request>"
+        + example
+        + "</github_request>\n"
+        + "ONE tag, then stop. If the result says TRUNCATED, call read_file again "
+        + "with the start_line it gives you. If a result is an error, follow it "
+        + "instead of repeating the call.\n"
+    )
+
+
+def _ask_plan_build_tool_instructions(
+    *, has_files: bool, gh_enabled: bool, gh_known_repos: list, max_rounds: int,
+    aws_enabled: bool = False, websearch_enabled: bool = False,
+    mcp_guidance: str = "",
+    working_branch=None,
+    repo_enabled: bool = False,
+    git_enabled: bool = False,
+    local_enabled: bool = False,
+) -> str:
+    """
+    Composes the Ask/Plan tool-instructions system-prompt block from
+    whichever tags are actually usable this turn: <search_request>/
+    <file_request>/<history_request> require attached session_files,
+    <github_request> requires a connected + verified GitHub installation.
+    Built dynamically (rather than one fixed string covering both) so the
+    model is only ever told about tags it can actually use — including the
+    has_files=False, gh_enabled=True combination (GitHub connected, no file
+    attached) that the previous fixed-string version could never describe
+    correctly, since it was only ever reached when has_files was True.
+    Only called when at least one of has_files/gh_enabled is True (see
+    _ask_plan_tools_enabled gate in run_chat_stream) — never emits an
+    empty/no-op tools block.
+
+    <history_request> (all-modes rollout, additive): gated on has_files —
+    `session_files` is loaded as ALL files ever attached to this session
+    (see chat.py: `SELECT ... FROM session_files WHERE session_id = ?`), so
+    has_files=True is already the correct signal that this session may have
+    file-version history worth offering the tool for. Reuses
+    search_file_version_history() verbatim (same function Agent mode's
+    handler calls) — degrades gracefully when a file has no history yet, so
+    advertising it unconditionally whenever has_files is True carries no new
+    failure mode.
+    """
+    parts = ["## Tools available in this conversation"]
+    tag_blocks: list = []
+
+    if has_files:
+        from services.agent_tool_spec import (
+            file_blurb as _file_blurb,
+            history_text as _history_text,
+            limits_block as _limits_block,
+            search_blurb as _search_blurb,
+        )
+        parts.append(
+            "The file index above is names/sizes only — you have NOT been "
+            "shown file contents. Do NOT guess about code you have not seen."
+        )
+        parts.append(_limits_block("tag", max_rounds))
+        tag_blocks.append(_search_blurb("tag"))
+        tag_blocks.append(_file_blurb("tag"))
+        tag_blocks.append(_history_text("tag"))
+
+    if gh_enabled:
+        tag_blocks.append(
+            "You can read the connected GitHub repository (read-only in "
+            "this mode — you cannot push, commit, or edit files here).\n\n"
+            + _gh_prompt_bits(gh_known_repos, working_branch)
+            + "\nIf the user wants an actual code change made or pushed, tell "
+            "them to switch to Agent/Edit mode — this mode can only look, "
+            "not write."
+        )
+
+    if aws_enabled:
+        from services.aws_cli import aws_agent_guidance
+        tag_blocks.append(aws_agent_guidance())
+
+    if git_enabled:
+        from services.agent_tool_spec import git_cli_text as _git_cli_text
+        tag_blocks.append(_git_cli_text("tag"))
+
+    if local_enabled:
+        from services.agent_tool_spec import local_text as _local_text
+        tag_blocks.append(_local_text("tag"))
+
+    if websearch_enabled:
+        tag_blocks.append(
+            '<web_search_request>{"query": "what to look up", "reason": "why"}'
+            "</web_search_request>\n"
+            "Live web search is available. This tag searches the public internet. "
+            "It is not a code edit. <search_request> only searches attached files. "
+            "Put only the question in query. Do not include code, file names, or secrets."
+        )
+
+    if mcp_guidance:
+        tag_blocks.append(mcp_guidance)
+
+    if repo_enabled:
+        from services.agent_tool_spec import repo_text as _repo_text
+        tag_blocks.append(_repo_text("tag"))
+
+    from services.agent_tool_spec import scope_block as _scope_block
+    _scope = _scope_block(
+        session_files=has_files, repo=repo_enabled, github=gh_enabled,
+        web=websearch_enabled, git=git_enabled, local=local_enabled, form="tag",
+    )
+    if _scope:
+        parts.append(_scope)
+    parts.append("\n\n".join(tag_blocks))
+    parts.append(
+        "Emit ONLY ONE tag at a time, then STOP your response immediately — "
+        "the results will be returned to you and you may continue. You may "
+        f"use these tags across multiple turns of this exchange (up to "
+        f"{max_rounds} rounds) before giving your final answer in plain "
+        "prose (no tags in your final answer)."
+    )
+    if gh_enabled or repo_enabled:
+        from services.github_natural_tag import LOOKUP_BEFORE_ANSWER
+        parts.append(LOOKUP_BEFORE_ANSWER)
+    return "\n" + "\n\n".join(parts) + "\n"
+
+
+def _ask_plan_strip_tool_tags(text: str) -> str:
+    """Scrub raw <search_request>/<file_request>/<github_request>/
+    <history_request> markup before it can ever reach the user — shared by
+    every model backend."""
+    text = re.sub(r'<search_request>.*?</search_request>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<file_request>.*?</file_request>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<github_request>.*?</github_request>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<history_request>.*?</history_request>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<aws_cli>.*?</aws_cli>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<git_cli>.*?</git_cli>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<local_cli>.*?</local_cli>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<web_search_request>.*?</web_search_request>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<mcp_request>.*?</mcp_request>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<repo_request>.*?</repo_request>', '', text, flags=re.DOTALL)
+    return text.strip()
+
+
+def _ask_plan_execute_tool_round(
+    *, sr_match, fr_match, gr_match, hr_match=None, aws_match=None, rr_match=None,
+    symbol_maps_by_name, file_content_lookup, user_id, session_id, tool_round,
+    known_repos=None, gh_seen=None, activity=None,
+):
+    """
+    Executes whichever tag(s) the model emitted this round, reusing the
+    exact same _resolve_search_multifile / _parse_filereq_content /
+    _parse_search_content / execute_github_request / _parse_history_content /
+    search_file_version_history helpers Edit/Agent mode's agent loop already
+    relies on. Shared by the Claude native loop and the OpenAI-compatible
+    (GPT/Gemini) loop so a future fix to search/file/GitHub/history tool
+    behavior only has to be made once.
+    `hr_match` (all-modes rollout, additive, default None so every existing
+    caller/test that omits it is unaffected) mirrors sr_match/fr_match/
+    gr_match's `.group(1)`-bearing contract — including grok_ask_plan_native.py's
+    duck-typed `_FakeMatch`, so the Grok native path can reuse this
+    unmodified too.
+    Returns the list of result strings to feed back to the model.
+    """
+    from services.github_natural_tag import (
+        parse_github_request, execute_github_request, shape_github_result,
+    )
+    from services.github_context_tools import gh_error
+    from services.repo_tools import session_repo as _session_repo_for_filereq
+
+    tool_parts = []
+    try:
+        _repo_open_ask_plan = _session_repo_for_filereq(session_id) is not None
+    except Exception:
+        _repo_open_ask_plan = False
+
+    def _finish(kind, before):
+        if activity is None:
+            return
+        activity.finish(kind, "\n\n".join(tool_parts[before:]))
+
+    if sr_match:
+        _before = len(tool_parts)
+        sr_data = _parse_search_content(sr_match.group(1))
+        sr_terms = sr_data.get("terms", []) if isinstance(sr_data, dict) else []
+        if sr_terms:
+            sr_result = _resolve_search_multifile(sr_terms, symbol_maps_by_name, file_content_lookup)
+            tool_parts.append(f"Search results for {sr_terms}:\n{sr_result}")
+            _dlog("ask_plan_search_executed", session_id=session_id, user_id=user_id,
+                  tool_round=tool_round, terms=sr_terms, result_chars=len(sr_result))
+        _finish("search", _before)
+    if fr_match:
+        _before = len(tool_parts)
+        fr_names = _parse_filereq_content(fr_match.group(1))
+        for fr_fn in fr_names[:5]:
+            fr_fn, fr_content, fr_cands = resolve_chat_file(fr_fn, file_content_lookup)
+            if fr_content:
+                tool_parts.append(f"FILE: {fr_fn} ({len(fr_content.splitlines())} lines)\n```\n{fr_content}\n```")
+            else:
+                tool_parts.append(
+                    file_not_found_message(fr_fn, fr_cands, _repo_open_ask_plan))
+        _dlog("ask_plan_file_fetched", session_id=session_id, user_id=user_id,
+              tool_round=tool_round, requested=fr_names[:5])
+        _finish("file", _before)
+    if gr_match:
+        _before = len(tool_parts)
+        gr_parsed = parse_github_request(
+            gr_match.group(1), dlog=_dlog, known_repos=known_repos)
+        if not gr_parsed:
+            tool_parts.append(gh_error(
+                "bad_json",
+                reason="the body was not valid JSON",
+                example=json.dumps(
+                    {"tool": "list_prs", "args": {"owner": "acme", "repo": "app", "state": "all"}},
+                    separators=(",", ":"),
+                ),
+            ))
+        elif gr_parsed.get("_error"):
+            tool_parts.append(gr_parsed["_error"])
+        elif gr_parsed.get("tool") in _ASK_PLAN_GH_WRITE_TOOLS:
+            _dlog("ask_plan_github_write_blocked", session_id=session_id,
+                  user_id=user_id, tool_round=tool_round,
+                  tool=gr_parsed.get("tool"))
+            tool_parts.append(
+                f"'{gr_parsed.get('tool')}' is not available in this mode — "
+                "Ask/Plan is read-only. Tell the user to switch to Agent/Edit "
+                "mode to make and push that change.")
+        else:
+            _gh_args = gr_parsed.get("args") if isinstance(gr_parsed.get("args"), dict) else {}
+            _gh_sig = (
+                gr_parsed.get("tool"),
+                json.dumps(_gh_args, sort_keys=True, default=str),
+            )
+            _seen = gh_seen if isinstance(gh_seen, dict) else None
+            if _seen is not None and _gh_sig in _seen:
+                tool_parts.append(
+                    f"You already have this result above (round {_seen[_gh_sig]}). "
+                    "Use it to answer, or request something different."
+                )
+                _dlog("ask_plan_github_repeat_skipped", session_id=session_id,
+                      user_id=user_id, tool_round=tool_round, tool=gr_parsed.get("tool"))
+            else:
+                gr_result = execute_github_request(
+                    gr_parsed, user_id, dlog=_dlog, session_id=session_id,
+                    known_repos=known_repos,
+                )
+                if _seen is not None:
+                    _seen[_gh_sig] = tool_round
+                from services.limits import GITHUB_READ_MAX_CHARS as _gh_read_cap
+                tool_parts.append(
+                    f"GitHub {gr_parsed.get('tool')} result:\n"
+                    f"{shape_github_result(str(gr_result), _gh_read_cap)}"
+                )
+                _dlog("ask_plan_github_executed", session_id=session_id, user_id=user_id,
+                      tool_round=tool_round, tool=gr_parsed.get("tool"),
+                      result_chars=len(gr_result))
+        _finish("github", _before)
+    if hr_match:
+        _before = len(tool_parts)
+        # All-modes rollout: same handler shape as Agent mode's <history_request>
+        # branch in natural_conversation_pipeline (agent_history_* dlog names
+        # mirrored here as ask_plan_history_* so both paths are distinguishable
+        # in an exported log, but easy to find via the shared "history" substring).
+        from routers.session_files import search_file_version_history
+        _hd = _parse_history_content(hr_match.group(1))
+        if not _hd:
+            _dlog("ask_plan_history_parse_failed", session_id=session_id,
+                  user_id=user_id, tool_round=tool_round,
+                  raw_preview=hr_match.group(1)[:200])
+            tool_parts.append(
+                "Your <history_request> was not valid JSON (needs at least "
+                '{"filename": "..."}). Optional: "view" (list or diff), '
+                '"version" (a number, first, or last), "compare_to" (a version '
+                "number), and \"query\". Emit a corrected <history_request>, "
+                "or answer with what you already know.")
+        else:
+            _hr_fn = _hd.get("filename", "")
+            _hr_query = _hd.get("query")
+            _dlog("ask_plan_history_requested", session_id=session_id,
+                  user_id=user_id, tool_round=tool_round,
+                  filename=_hr_fn, query=_hr_query, view=_hd.get("view"),
+                  version=_hd.get("version"))
+            try:
+                _hr_result = search_file_version_history(
+                    session_id, _hr_fn, query=_hr_query, dlog=_dlog,
+                    view=_hd.get("view"), version=_hd.get("version"),
+                    compare_to=_hd.get("compare_to"))
+                if _hr_result.get("found"):
+                    _hr_body = ("\n\n".join(_hr_result["matches"])
+                                if "matches" in _hr_result
+                                else _hr_result.get("content", ""))
+                else:
+                    _hr_body = _hr_result.get("message", "No history found.")
+                tool_parts.append(_hr_body)
+                _dlog("ask_plan_history_executed", session_id=session_id,
+                      user_id=user_id, tool_round=tool_round,
+                      filename=_hr_fn, found=bool(_hr_result.get("found")),
+                      result_chars=len(_hr_body))
+            except Exception as _hr_err:
+                _dlog("ask_plan_history_error", session_id=session_id,
+                      user_id=user_id, tool_round=tool_round,
+                      filename=_hr_fn, error=str(_hr_err)[:300])
+                tool_parts.append(
+                    f"Could not search file history for '{_hr_fn}': "
+                    f"{str(_hr_err)[:150]}")
+        _finish("history", _before)
+    if rr_match:
+        _before = len(tool_parts)
+        from services.repo_tools import parse_repo_request, execute_repo_tool
+        parsed = parse_repo_request(rr_match.group(1))
+        if not parsed:
+            tool_parts.append(
+                'The <repo_request> body was not valid JSON. Use {"tool":"git_status"}.'
+            )
+        else:
+            tool_parts.append(execute_repo_tool(
+                session_id, user_id, parsed, content_lookup=file_content_lookup,
+            ))
+            _dlog("ask_plan_repo_executed", session_id=session_id, user_id=user_id,
+                  tool_round=tool_round, tool=(parsed.get("tool") if isinstance(parsed, dict) else ""))
+        _finish("repo", _before)
+    # AWS is not run here. Ask/Plan loops call resolve_aws_call, which
+    # applies the read-only gate, the three-command stop, and file capture.
+    # Git is not run here. Ask/Plan loops call resolve_git_call, which
+    # applies the read-only gate and the three-command stop.
+    # The local Mac tool is not run here. Ask/Plan loops call resolve_local_call,
+    # which applies the read-only gate and the three-command stop.
+    return tool_parts
+
+
+async def run_chat_stream(
+    messages: list,
+    file_content: Optional[str] = None,
+    symbol_context: Optional[str] = None,
+    model: Optional[str] = None,
+    pinned_context: Optional[list] = None,
+    project_memory: Optional[str] = None,
+    user_id: str = "",
+    session_id: Optional[str] = None,
+    session_files: Optional[list] = None,
+    mode: Optional[str] = None,
+    web_search_enabled: bool = False,
+    client_inbox=None,
+    steer_inbox=None,
+):
+    """
+    Streaming version of run_chat. Yields SSE chunks.
+
+    ``mode`` (optional, additive): "ask" or "plan" when this call originates
+    from the chat.py Ask/Plan branch; None for plain /api/chat/stream calls.
+    Purely a label — every existing caller that omits it keeps working
+    unchanged. Only consumed by the Grok-native Ask/Plan tool loop below (to
+    pick the right ASK/PLAN wording in its reinforcement text); Claude/GPT/
+    Gemini behavior does not depend on it at all.
+    Used by the /api/chat/stream endpoint and by the Ask/Plan mode branch.
+
+    ``web_search_enabled`` (optional, additive): per-message opt-in for
+    Claude's native web-search tool, mirroring the Edit/Agent "Research"
+    checkbox (`run_natural_pipeline_stream`'s ``web_search_enabled`` param —
+    see chat.py's `web_search_research_session_{session_id}` setting, read
+    fresh per turn). Only consumed when ``mode in ("ask", "plan")`` — see the
+    Claude branch below. Kept OR'd with the legacy global `web_search_enabled`
+    Settings toggle (not replaced) so any user who already turned that on
+    keeps working exactly as before; this param only ADDS a second, per-
+    message way to opt in, matching the nicer Edit/Agent UX. Defaults to
+    False so every existing caller that omits it (the plain /api/chat/stream
+    endpoint, and any test that doesn't pass it) is byte-for-byte unaffected.
+
+    `session_files` (optional): when provided, this enables the
+    <search_request>/<file_request> tag tools the Edit pipeline already has
+    (proven pattern, reused verbatim) so Ask/Plan can inspect real code
+    instead of only seeing a 300-line preview of one file.
+
+    GitHub read access (<github_request>, same as Edit mode) is enabled
+    independently of `session_files` — a user asking "what's in my repo?"
+    in Ask/Plan mode should not need to attach a file first. This mirrors
+    Edit mode, where GitHub access never depended on file attachments.
+    FIX (2026-08-01): previously the entire tool loop — including GitHub —
+    was gated on `bool(session_files)`, so Ask/Plan got zero search/GitHub
+    tools whenever no file was attached, for every model (Grok, GPT,
+    Claude alike). Confirmed via production debug log
+    surgical_debug_05b9699e.jsonl: `ask_plan_tools_enabled` never fired for
+    mode=ask/mode=plan turns with no attached files, while mode=edit turns
+    in the same session showed full `gh_known_repos` /
+    `natural_github_tag_registered` / `agent_loop_start(github_enabled=True)`
+    activity. When neither files nor GitHub are available, the loop stays
+    off so legacy live-token streaming (byte-identical to before) is kept —
+    zero regression risk to existing working paths.
+    """
+    chat_model = model or get_setting("architect_model", _DEFAULT_ARCH_MODEL)
+    _model_used = chat_model
+    # Claude-only web research sources for this turn (empty for every other
+    # provider/path — see the `_is_claude_model` branch below). Surfaced on
+    # the final `done` event so chat.py can persist a Sources list next to
+    # the message, the same way it already persists the `model` tag.
+    _web_search_sources_final: list = []
+    _ask_plan_has_files = bool(session_files)
+    _ask_plan_is_ollama = _should_use_ollama(chat_model)
+    _local_tool_turn = False
+    if _ask_plan_is_ollama:
+        from services.offline.ollama_models import tools_supported
+        from services.offline.offline_client import resolve_offline_model
+        _local_tool_turn = tools_supported(resolve_offline_model())
+
+    # ── GitHub read access for Ask/Plan (additive, flag-gated) ──────────
+    # Checked BEFORE _ask_plan_tools_enabled is decided (not nested inside
+    # it) so GitHub availability alone can turn the tool loop on, even with
+    # zero session_files attached. Reuses the exact same
+    # natural_github_availability/get_known_repos/execute_github_request
+    # helpers the Edit pipeline already relies on — no new GitHub logic.
+    # Read-only in this mode: push_files and push_session_file are blocked
+    # in code below even if requested.
+    _gh_nat_enabled = False
+    _gh_nat_installs: list = []
+    _gh_known_repos: list = []
+    _gh_session_target = None
+    _ask_plan_gh_seen: dict = {}
+    if not _ask_plan_is_ollama:
+        try:
+            from services.github_natural_tag import (
+                natural_github_availability, parse_github_request,
+                execute_github_request, get_known_repos,
+                get_session_target, merge_target_first,
+            )
+            _gh_nat_enabled, _gh_nat_installs = natural_github_availability(
+                user_id, dlog=_dlog)
+            if _gh_nat_enabled:
+                _gh_known_repos = get_known_repos(user_id, session_id, dlog=_dlog)
+                _gh_session_target = get_session_target(session_id)
+                _gh_known_repos = merge_target_first(_gh_known_repos, _gh_session_target)
+        except Exception as _gh_nat_err:
+            _gh_nat_enabled = False
+            _dlog("ask_plan_github_setup_error", session_id=session_id,
+                  user_id=user_id, error=str(_gh_nat_err))
+
+    _aws_connected = False
+    try:
+        from services.aws_cli import aws_connected as _aws_connected_fn
+        _aws_connected = _aws_connected_fn(user_id)
+    except Exception:
+        _aws_connected = False
+
+    # Tools (search/file tag loop) are enabled for every cloud backend
+    # (Claude native tool-round loop below, GPT/Gemini share one
+    # OpenAI-compatible tool-round loop) as soon as EITHER attached files
+    # OR a connected GitHub repo give the model something real to look at.
+    # Ollama is the only hard exclusion — it runs a fully separate offline
+    # streaming path (see _should_use_ollama branch below) that never
+    # reaches this tag protocol either way, in Edit mode or here. If
+    # neither files nor GitHub are available, the loop stays off so the
+    # legacy live-token streaming path (byte-identical to before this fix)
+    # still runs for plain chat with nothing to search.
+    # GPT and Grok can search the web when Research is on. This alone is
+    # enough to enter the tool loop, so a question with no files still searches.
+    # Gemini and Ollama are excluded by model_uses_openai_web_search.
+    _oa_search_enabled = False
+    _oa_search_client = None
+    try:
+        from services.openai_web_search import (
+            model_uses_openai_web_search as _oa_model_ok,
+            search_available as _oa_search_available,
+        )
+        if web_search_enabled and _oa_model_ok(chat_model) and not _ask_plan_is_ollama:
+            _oa_search_enabled = bool(_oa_search_available(user_id))
+        if _oa_search_enabled:
+            _oa_search_client = _get_client(user_id)
+    except Exception as _oa_gate_err:
+        _oa_search_enabled = False
+        _oa_search_client = None
+        _dlog("openai_web_search_gate_error", session_id=session_id,
+              user_id=user_id, error=str(_oa_gate_err)[:200])
+    _ask_plan_websearch = _oa_search_enabled and not _is_grok_model(chat_model)
+    _dlog("openai_web_search_gate", session_id=session_id, user_id=user_id,
+          model=chat_model, requested=web_search_enabled,
+          enabled=_oa_search_enabled, tag_tool=_ask_plan_websearch)
+    _ask_plan_mcp = False
+    _ask_plan_mcp_guidance = ""
+    try:
+        from services.mcp_client import (
+            mcp_offered as _mcp_offered,
+            prompt_catalog as _mcp_catalog,
+        )
+        if not _ask_plan_is_ollama and _mcp_offered(user_id):
+            _ask_plan_mcp = True
+            if not _is_grok_model(chat_model):
+                _ask_plan_mcp_guidance = _mcp_catalog(user_id, native=False)
+    except Exception as _mcp_gate_err:
+        _ask_plan_mcp = False
+        _ask_plan_mcp_guidance = ""
+        _dlog("mcp_gate_error", session_id=session_id, user_id=user_id,
+              error=str(_mcp_gate_err)[:200])
+    _repo_ctx = None
+    if not _ask_plan_is_ollama:
+        try:
+            from services.repo_tools import session_repo as _session_repo
+            _repo_ctx = _session_repo(session_id)
+        except Exception as _repo_gate_err:
+            _repo_ctx = None
+            _dlog("ask_plan_repo_gate_error", session_id=session_id, user_id=user_id,
+                  error=str(_repo_gate_err)[:200])
+    _repo_tools = _repo_ctx is not None
+    _git_tools = False
+    if _repo_tools:
+        try:
+            from services.git_cli import git_agent_tools_enabled as _git_on
+            _git_tools = bool(_git_on())
+        except Exception as _git_gate_err:
+            _git_tools = False
+            _dlog("ask_plan_git_gate_error", session_id=session_id, user_id=user_id,
+                  error=str(_git_gate_err)[:200])
+    _local_tools = False
+    if not _ask_plan_is_ollama:
+        try:
+            from services.local_exec import local_available as _local_on
+            _local_tools = bool(_local_on(user_id))
+        except Exception as _local_gate_err:
+            _local_tools = False
+            _dlog("ask_plan_local_gate_error", session_id=session_id, user_id=user_id,
+                  error=str(_local_gate_err)[:200])
+    _ask_plan_tools_enabled = (
+        (_ask_plan_has_files or _gh_nat_enabled or _aws_connected
+         or _oa_search_enabled or _ask_plan_mcp or _repo_tools or _local_tools)
+        and not _ask_plan_is_ollama
+    )
+    _dlog("ask_plan_tools_gate_evaluated", session_id=session_id, user_id=user_id,
+          model=chat_model, has_files=_ask_plan_has_files,
+          github_enabled=_gh_nat_enabled, is_ollama=_ask_plan_is_ollama,
+          tools_enabled=_ask_plan_tools_enabled, repo_enabled=_repo_tools)
+    # Same knob Edit mode's agent_loop reads (services/pipeline.py ~14904),
+    # so Ask/Plan and Edit share one source of truth instead of two
+    # independently-hardcoded budgets.
+    # UPDATED (2026-08-06): raised 24->60 for ALL models (Grok, Claude, GPT,
+    # Gemini) per explicit user direction, while PR #134's search_code
+    # zero-hit fallback root cause on new/private un-indexed repos is still
+    # being investigated. This was previously Grok-only via a separate
+    # AGENT_MAX_TURNS_GROK env var; now every model reads the same
+    # AGENT_MAX_TURNS knob (default 60) so Ask/Plan and Edit stay in sync
+    # across all providers. Explicitly logged below so future sessions can
+    # see which model + round cap was actually in effect.
+    _ASK_PLAN_MAX_ROUNDS = int(_os.getenv("AGENT_MAX_TURNS", "60"))
+    _dlog("ask_plan_max_rounds_configured", session_id=session_id, user_id=user_id,
+          model=chat_model, max_rounds=_ASK_PLAN_MAX_ROUNDS,
+          note="universal_60_cap_all_models_pending_pr134_root_cause_fix")
+    # Wall-clock backstop, same purpose/value as Edit mode's
+    # STREAMING_PHASE_DEADLINE_S (services/pipeline.py ~14430/14898). Separate
+    # local constant — does NOT touch or share state with Edit mode's
+    # PIPELINE_DEADLINE_S / STREAMING_PHASE_DEADLINE_S governors.
+    _ASK_PLAN_DEADLINE_S = 480  # 8 min max for the whole search/file/github loop
+    _ask_plan_t0 = time.time()
+
+    system_parts = [CHAT_PERSONA]
+
+    # Inject project memory
+    if project_memory:
+        system_parts.append(f"\n## Project Conventions & Memory\n{project_memory}")
+
+    # Inject pinned context
+    if pinned_context:
+        for pin in pinned_context:
+            system_parts.append(f"\n## Pinned Context: {pin.get('label', pin.get('file_path', ''))}\n```\n{pin.get('content', '')}\n```")
+
+    symbol_maps_by_name: dict = {}
+    file_content_lookup: dict = {}
+    if (_ask_plan_has_files and _ask_plan_tools_enabled) or (
+        _local_tool_turn and _ask_plan_has_files
+    ):
+        # Note: _ask_plan_tools_enabled is always True here when
+        # _ask_plan_has_files is True, UNLESS Ollama is the resolved model
+        # (Ollama has its own fully separate offline path below that never
+        # reaches this tag protocol) — so this guard exists purely to keep
+        # the Ollama exclusion airtight even if that invariant ever
+        # changes upstream.
+        for sf in session_files:
+            fname = sf.get("filename", "") or ""
+            content = sf.get("content", "") or ""
+            if not fname:
+                continue
+            file_content_lookup[fname] = content
+            try:
+                symbol_maps_by_name[fname] = (parser.parse(content, fname), sf)
+            except Exception:
+                symbol_maps_by_name[fname] = (None, sf)
+        _idx_lines = [
+            f"- {fn} ({len((c or '').splitlines())} lines)"
+            for fn, c in file_content_lookup.items()
+        ]
+        system_parts.append(
+            "\n## Session Files (index only)\n" + "\n".join(_idx_lines)
+        )
+    elif not _ask_plan_tools_enabled and file_content and not _local_tool_turn:
+        # Legacy single-file preview — only used when the tool loop is off
+        # entirely (no session_files AND no GitHub access), so plain
+        # /api/chat/stream callers with a lone active file keep seeing the
+        # exact byte-identical behavior they had before this fix.
+        lines = file_content.splitlines()
+        preview = "\n".join(lines[:300])
+        if len(lines) > 300:
+            preview += f"\n... [{len(lines) - 300} more lines not shown]"
+        system_parts.append(f"\nActive file content (first 300 lines):\n```\n{preview}\n```")
+
+    if _ask_plan_tools_enabled:
+        # Reached whenever session_files were attached OR GitHub is
+        # connected (see gate above) — describes only the tags that are
+        # actually usable this turn (see _ask_plan_build_tool_instructions
+        # docstring for why this must be composed dynamically rather than
+        # a single fixed string).
+        system_parts.append(_ask_plan_build_tool_instructions(
+            has_files=_ask_plan_has_files, gh_enabled=_gh_nat_enabled,
+            gh_known_repos=_gh_known_repos, max_rounds=_ASK_PLAN_MAX_ROUNDS,
+            aws_enabled=_aws_connected, websearch_enabled=_ask_plan_websearch,
+            mcp_guidance=_ask_plan_mcp_guidance,
+            working_branch=_gh_session_target,
+            repo_enabled=_repo_tools,
+            git_enabled=_git_tools,
+            local_enabled=_local_tools))
+        _dlog("ask_plan_tools_enabled", session_id=session_id, user_id=user_id,
+              model=chat_model, num_files=len(file_content_lookup),
+              github_enabled=_gh_nat_enabled, known_repos=_gh_known_repos)
+
+    # Research is off, but the user clearly asked for a web search. Tell the
+    # model to say so. Appended here, not inside the tool-instruction builder,
+    # so a turn with no hint is unchanged. Ask/Plan also honors the legacy
+    # global web_search_enabled toggle, so that counts as "on".
+    try:
+        from services.research_intent import (
+            message_requests_web_research as _asks_research,
+            research_off_hint as _research_off_hint,
+        )
+        _ask_plan_research_on = bool(web_search_enabled) or (
+            str(get_setting("web_search_enabled", "false")).lower() == "true"
+        )
+        _ask_user_text = ""
+        for _um in reversed(messages or []):
+            if isinstance(_um, dict) and _um.get("role") == "user":
+                _uc = _um.get("content")
+                if isinstance(_uc, str):
+                    _ask_user_text = _uc
+                elif isinstance(_uc, list):
+                    _ask_user_text = " ".join(
+                        p.get("text", "") for p in _uc
+                        if isinstance(p, dict) and isinstance(p.get("text"), str)
+                    )
+                break
+        _research_hint = ""
+        # Key lookup only when a hint is possible. Ordinary messages skip it.
+        if not _ask_plan_research_on and _asks_research(_ask_user_text):
+            from services.openai_web_search import research_offered as _research_offered
+            _research_hint = _research_off_hint(
+                _ask_user_text,
+                flag_on=False,
+                offered=_research_offered(chat_model, user_id),
+                is_agent_task=False,
+            )
+    except Exception as _hint_err:
+        _research_hint = ""
+        _dlog("research_off_hint_error", session_id=session_id, user_id=user_id,
+              error=str(_hint_err)[:200])
+    if _research_hint:
+        system_parts.append("\n" + _research_hint)
+
+    # Live web search is on for this turn. Say so in plain language. Off,
+    # Gemini, and Ollama add nothing, so those prompts stay unchanged.
+    _ws_on_block = ""
+    try:
+        from services.openai_web_search import web_search_on_block as _ws_on_block_fn
+        _legacy_ws = str(get_setting("web_search_enabled", "false")).lower() == "true"
+        if _is_claude_model(chat_model) and (bool(web_search_enabled) or _legacy_ws):
+            _ws_provider = "claude"
+        elif _is_grok_model(chat_model) and _oa_search_enabled:
+            _ws_provider = "grok"
+        elif _ask_plan_websearch:
+            _ws_provider = "gpt"
+        else:
+            _ws_provider = ""
+        _ws_on_block = _ws_on_block_fn(_ws_provider)
+        if _ws_on_block:
+            _dlog("web_search_block_added", session_id=session_id, user_id=user_id,
+                  provider=_ws_provider, mode="ask_plan")
+    except Exception as _ws_on_err:
+        _ws_on_block = ""
+        _dlog("web_search_block_error", session_id=session_id, user_id=user_id,
+              error=str(_ws_on_err)[:200])
+    if _ws_on_block:
+        system_parts.append("\n" + _ws_on_block)
+
+    if symbol_context:
+        system_parts.append(f"\nFocused symbol context:\n```\n{symbol_context}\n```")
+
+    system_prompt = "\n".join(system_parts)
+    all_messages = [{"role": "system", "content": system_prompt}] + messages
+
+    try:
+        def sse(obj):
+            return _sse_line(obj)
+
+        if _local_tool_turn:
+            from services.offline.offline_tools import run_local_tool_loop
+            async for _loc_chunk in run_local_tool_loop(
+                mode="ask",
+                messages=all_messages,
+                session_files=session_files or [],
+                session_id=session_id or "",
+                user_id=user_id or "",
+                dlog=_dlog,
+            ):
+                yield _loc_chunk
+        elif _ask_plan_tools_enabled and (_is_grok_model(chat_model) or _is_gpt_model(chat_model)):
+            # Native tools for Grok and GPT. Both narrate an XML tag instead of
+            # emitting one (session dff697c8: gpt-6-luna said "I can check" and
+            # stopped). Gemini and Claude stay on the tag loop below.
+            _grok_ask_plan_effective_mode = (mode or "ask").strip().lower()
+            if _grok_ask_plan_effective_mode not in ("ask", "plan"):
+                _grok_ask_plan_effective_mode = "ask"
+            _dlog(
+                "run_chat_stream_grok_ask_plan_native" if _is_grok_model(chat_model)
+                else "run_chat_stream_gpt_ask_plan_native",
+                session_id=session_id, model=chat_model, user_id=user_id,
+                mode=_grok_ask_plan_effective_mode,
+            )
+            _grok_client = _get_client_for_model(chat_model, user_id, session_id=session_id)
+
+            if _is_gpt_model(chat_model):
+                def _plan_chat_create(_client, model, messages, **_kwargs):
+                    return _chat_create(
+                        _client, model, messages,
+                        session_id=session_id or "", **_kwargs,
+                    )
+            else:
+                def _plan_chat_create(_client, model, messages, **_kwargs):
+                    return _grok_chat_create_with_billing_guard(
+                        _client, model=model, messages=messages,
+                        dlog=_dlog, session_id=session_id or "", user_id=user_id or "",
+                        **_kwargs,
+                    )
+
+            async for _gchunk in _grok_run_ask_plan_native_stream(
+                client=_grok_client,
+                chat_model=chat_model,
+                all_messages=all_messages,
+                mode=_grok_ask_plan_effective_mode,
+                gh_nat_enabled=_gh_nat_enabled,
+                gh_known_repos=_gh_known_repos,
+                # All-modes rollout: same has_files gate as the Claude/GPT/
+                # Gemini tag loop above (_ask_plan_build_tool_instructions) —
+                # not is_agent_task, this is Ask/Plan, not Edit/Agent.
+                history_enabled=_ask_plan_has_files,
+                aws_enabled=_aws_connected,
+                websearch_enabled=_oa_search_enabled,
+                mcp_enabled=_ask_plan_mcp,
+                repo_enabled=_repo_tools,
+                git_enabled=_git_tools,
+                local_enabled=_local_tools,
+                openai_client=_oa_search_client,
+                web_search_sources=_web_search_sources_final,
+                client_inbox=client_inbox,
+                steer_inbox=steer_inbox,
+                symbol_maps_by_name=symbol_maps_by_name,
+                file_content_lookup=file_content_lookup,
+                execute_tool_round_fn=_ask_plan_execute_tool_round,
+                chat_create_fn=_plan_chat_create,
+                iter_chunks_fn=_iter_openai_stream_chunks,
+                max_rounds=_ASK_PLAN_MAX_ROUNDS,
+                deadline_s=_ASK_PLAN_DEADLINE_S,
+                session_id=session_id, user_id=user_id, dlog=_dlog,
+            ):
+                yield _gchunk
+        elif _ask_plan_tools_enabled and not _is_claude_model(chat_model):
+            # ── GPT / Gemini shared tool loop ──
+            # Same <search_request>/<file_request>/<github_request> tag
+            # protocol as the Claude branch below, routed through the one
+            # OpenAI-compatible client Edit mode already uses for both
+            # GPT and Gemini (_get_client_for_model). Buffered per round
+            # (never streamed live) because a tag can split across
+            # chunks and must never leak raw markup to the user.
+            _oai_client = _get_client_for_model(chat_model, user_id, session_id=session_id)
+            _oai_msgs = list(all_messages)
+            _tool_round = 0
+            _aws_calls = 0
+            _git_calls = 0
+            _local_calls = 0
+            _mcp_calls = 0
+            _oa_budget = None
+            if _ask_plan_websearch:
+                from services.openai_web_search import SearchBudget as _OaSearchBudget
+                _oa_budget = _OaSearchBudget()
+            if steer_inbox is not None:
+                yield sse({"type": "steer_ready"})
+            from services.tool_activity import ToolTracker as _ToolTracker
+            _ask_tracker = _ToolTracker(agent=chat_model, dlog=_dlog)
+            while True:
+                if _tool_round > 0 and steer_inbox is not None:
+                    from services.steering import apply_steer_at_boundary as _apply_steer
+                    _oai_msgs, _steer_evs = _apply_steer(
+                        _oai_msgs, steer_inbox, session_id or "")
+                    for _sev in _steer_evs:
+                        yield sse(_sev)
+                _dlog("run_chat_stream_openai_compat", model=chat_model, user_id=user_id,
+                      session_id=session_id, tool_round=_tool_round,
+                      tools_enabled=_ask_plan_tools_enabled)
+                _oai_stream = _chat_create(
+                    _oai_client, model=chat_model, messages=_oai_msgs,
+                    temperature=float(get_setting("temperature_architect", "0.0")),
+                    stream=True,
+                    session_id=session_id or "",
+                )
+                _round_text = ""
+                for _chunk in _iter_openai_stream_chunks(_oai_stream, model=chat_model,
+                                                          session_id=session_id, user_id=user_id):
+                    _delta = _chunk.choices[0].delta
+                    if _delta.content:
+                        _round_text += _delta.content
+
+                _sr_match = re.search(r'<search_request>\s*(.*?)\s*</search_request>', _round_text, re.DOTALL)
+                _fr_match = re.search(r'<file_request>\s*(.*?)\s*</file_request>', _round_text, re.DOTALL)
+                _gr_match = (
+                    re.search(r'<github_request>\s*(.*?)\s*</github_request>', _round_text, re.DOTALL)
+                    if _gh_nat_enabled else None
+                )
+                _rr_match = (
+                    re.search(r'<repo_request>\s*(.*?)\s*</repo_request>', _round_text, re.DOTALL)
+                    if _repo_tools else None
+                )
+                # All-modes rollout: gated on _ask_plan_has_files, same condition
+                # search/file use above — see _ask_plan_build_tool_instructions.
+                _hr_match = (
+                    re.search(r'<history_request>\s*(.*?)\s*</history_request>', _round_text, re.DOTALL)
+                    if _ask_plan_has_files else None
+                )
+                _aws_match = (
+                    re.search(r'<aws_cli>\s*(.*?)\s*</aws_cli>', _round_text, re.DOTALL)
+                    if _aws_connected else None
+                )
+                _git_match = (
+                    re.search(r'<git_cli>\s*(.*?)\s*</git_cli>', _round_text, re.DOTALL)
+                    if _git_tools else None
+                )
+                _local_match = (
+                    re.search(r'<local_cli>\s*(.*?)\s*</local_cli>', _round_text, re.DOTALL)
+                    if _local_tools else None
+                )
+                _wr_match = (
+                    re.search(
+                        r'<web_search_request>\s*(.*?)\s*</web_search_request>',
+                        _round_text, re.DOTALL)
+                    if _ask_plan_websearch else None
+                )
+                _mcp_match = (
+                    re.search(
+                        r'<mcp_request>\s*(.*?)\s*</mcp_request>',
+                        _round_text, re.DOTALL)
+                    if _ask_plan_mcp else None
+                )
+
+                _ask_plan_elapsed = time.time() - _ask_plan_t0
+                _ask_plan_no_more_tools = (
+                    not _sr_match and not _fr_match and not _gr_match and not _rr_match
+                    and not _hr_match and not _aws_match and not _git_match and not _local_match and not _wr_match
+                    and not _mcp_match
+                )
+                _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
+                _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
+                if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _wr_match or _mcp_match) else _round_text
+                    if not _clean_text.strip():
+                        _clean_text = ("I looked at the available code but couldn't fully answer within "
+                                       "my lookup budget — try asking about a more specific file or function.")
+                    yield sse({"type": "token", "content": _clean_text})
+                    _ask_plan_reason = (
+                        "model_finished" if _ask_plan_no_more_tools
+                        else "budget_exhausted_deadline" if _ask_plan_deadline_hit
+                        else "budget_exhausted_rounds"
+                    )
+                    _dlog("ask_plan_tool_final_answer", session_id=session_id, user_id=user_id,
+                          tool_round=_tool_round, chars=len(_clean_text), reason=_ask_plan_reason,
+                          elapsed_s=round(_ask_plan_elapsed, 1))
+                    break
+
+                _tool_parts = None
+                if _git_match:
+                    from services.git_cli import resolve_git_call as _resolve_git
+                    _git_done = {"note": "", "counted": False, "run": False}
+                    _ev = _ask_tracker.start("git", (_git_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _git_ev in _resolve_git(
+                        (_git_match.group(1) or "").strip(),
+                        mode or "ask",
+                        _git_calls,
+                        client_inbox,
+                        user_id=user_id,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                    ):
+                        if _git_ev.get("type") == "git_done":
+                            _git_done = _git_ev
+                        else:
+                            _o = _ask_tracker.observe(_git_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_git_ev)
+                    if _git_done.get("counted"):
+                        _git_calls += 1
+                    _git_note = _git_done.get("note") or ""
+                    _end = _ask_tracker.end(_git_note)
+                    if _end:
+                        yield sse(_end)
+                    if _git_done.get("stop"):
+                        from services.git_cli import render_git_outcome as _render_git_outcome
+                        _git_block = _render_git_outcome([_git_done])
+                        if _git_block:
+                            yield sse({"type": "token", "content": "\n\n" + _git_block})
+                        break
+                    _tool_parts = [_git_note]
+                elif _aws_match:
+                    from services.aws_cli import resolve_aws_call as _resolve_aws, split_intent as _split_aws_intent
+                    _aws_intent, _proposed = _split_aws_intent((_aws_match.group(1) or "").strip())
+                    _aws_done = {"note": "", "counted": False, "run": False}
+                    _ev = _ask_tracker.start("aws", (_aws_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _aws_ev in _resolve_aws(
+                        _proposed,
+                        _aws_intent,
+                        mode or "ask",
+                        _aws_calls,
+                        client_inbox,
+                        user_id=user_id,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                    ):
+                        if _aws_ev.get("type") == "aws_done":
+                            _aws_done = _aws_ev
+                        else:
+                            _o = _ask_tracker.observe(_aws_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_aws_ev)
+                    if _aws_done.get("counted"):
+                        _aws_calls += 1
+                    _tool_parts = [_aws_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                elif _local_match:
+                    from services.local_exec import resolve_local_call as _resolve_local
+                    _local_done = {"note": "", "counted": False, "run": False}
+                    _ev = _ask_tracker.start("local", (_local_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _local_ev in _resolve_local(
+                        (_local_match.group(1) or "").strip(),
+                        mode or "ask",
+                        _local_calls,
+                        client_inbox,
+                        user_id=user_id,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                        root=((_repo_ctx or {}).get("root_path") or ""),
+                    ):
+                        if _local_ev.get("type") == "local_done":
+                            _local_done = _local_ev
+                        else:
+                            _o = _ask_tracker.observe(_local_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_local_ev)
+                    if _local_done.get("counted"):
+                        _local_calls += 1
+                    _tool_parts = [_local_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                elif _wr_match:
+                    import asyncio as _ws_asyncio
+                    from services.openai_web_search import (
+                        INVALID_NOTE as _ws_invalid,
+                        feedback_text as _ws_feedback,
+                        merge_sources as _ws_merge,
+                        parse_web_search_request as _parse_ws,
+                        perform_search as _ws_perform,
+                        sse_events as _ws_events,
+                    )
+                    _ev = _ask_tracker.start("web", (_wr_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    _ws_parsed = _parse_ws(_wr_match.group(1) or "")
+                    if not _ws_parsed:
+                        _tool_parts = [_ws_invalid]
+                    else:
+                        _ws_query = _ws_parsed["query"]
+                        if _oa_budget is None:
+                            _ws_status, _ws_note = ("disabled", "Web search is not available.")
+                        else:
+                            _ws_status, _ws_note = _oa_budget.check(_ws_query)
+                        if _ws_status != "ok":
+                            _dlog("ask_plan_web_search_skipped",
+                                  session_id=session_id, user_id=user_id,
+                                  status=_ws_status, query=_ws_query[:200])
+                            _tool_parts = [_ws_note or "Web search was not run."]
+                        else:
+                            _dlog("ask_plan_web_search_requested",
+                                  session_id=session_id, user_id=user_id,
+                                  query=_ws_query[:200])
+                            _dlog("web_search_emitted", session_id=session_id,
+                                  user_id=user_id, provider="gpt", mode="ask_plan")
+                            for _ws_ev in _ws_events(_ws_query, {"sources": [], "error": None})[:2]:
+                                yield sse(_ws_ev)
+                            try:
+                                _ws_result = await _ws_asyncio.to_thread(
+                                    _ws_perform, _oai_client, _ws_query, _oa_budget)
+                            except Exception as _ws_err:
+                                _ws_result = {
+                                    "text": "", "queries": [], "sources": [],
+                                    "error": str(_ws_err)[:200],
+                                }
+                                if _oa_budget is not None:
+                                    _oa_budget.record(False, _ws_query)
+                                _dlog("ask_plan_web_search_error",
+                                      session_id=session_id, user_id=user_id,
+                                      error=str(_ws_err)[:200])
+                            for _ws_ev in _ws_events(_ws_query, _ws_result)[2:]:
+                                yield sse(_ws_ev)
+                            _web_search_sources_final = _ws_merge(
+                                _web_search_sources_final, _ws_result.get("sources") or [])
+                            _dlog("ask_plan_web_search_done",
+                                  session_id=session_id, user_id=user_id,
+                                  query=_ws_query[:200],
+                                  source_count=len(_ws_result.get("sources") or []),
+                                  error=(_ws_result.get("error") or "")[:200])
+                            _tool_parts = [_ws_feedback(_ws_query, _ws_result)]
+                    _end = _ask_tracker.end("\n".join(_tool_parts or []))
+                    if _end:
+                        yield sse(_end)
+                elif _mcp_match:
+                    from services.mcp_client import resolve_mcp_call as _resolve_mcp
+                    _mcp_done = {"note": "", "counted": False}
+                    _ev = _ask_tracker.start("mcp", (_mcp_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _mcp_ev in _resolve_mcp(
+                        (_mcp_match.group(1) or "").strip(),
+                        user_id=user_id,
+                        client_inbox=client_inbox,
+                        calls_so_far=_mcp_calls,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                    ):
+                        if _mcp_ev.get("type") == "mcp_done":
+                            _mcp_done = _mcp_ev
+                        else:
+                            _o = _ask_tracker.observe(_mcp_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_mcp_ev)
+                    if _mcp_done.get("counted"):
+                        _mcp_calls += 1
+                    _tool_parts = [_mcp_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                else:
+                    yield sse({"type": "progress", "content": "🔍 Looking at the code…"})
+                if _tool_parts is None:
+                    for _ev in _ask_tracker.begin_tags(
+                        sr=_sr_match, fr=_fr_match, gr=_gr_match,
+                        hr=_hr_match, rr=_rr_match,
+                    ):
+                        yield sse(_ev)
+                    _tool_parts = await asyncio.to_thread(
+                        _ask_plan_execute_tool_round,
+                        sr_match=_sr_match, fr_match=_fr_match, gr_match=_gr_match,
+                        hr_match=_hr_match, aws_match=None, rr_match=_rr_match,
+                        symbol_maps_by_name=symbol_maps_by_name,
+                        file_content_lookup=file_content_lookup,
+                        user_id=user_id, session_id=session_id, tool_round=_tool_round,
+                        known_repos=_gh_known_repos, gh_seen=_ask_plan_gh_seen,
+                        activity=_ask_tracker,
+                    )
+                    for _ev in _ask_tracker.drain_ends():
+                        yield sse(_ev)
+
+                if not _tool_parts:
+                    yield sse({"type": "token", "content": _round_text})
+                    break
+
+                _oai_msgs.append({"role": "assistant", "content": _round_text})
+                _oai_msgs.append({"role": "user", "content": "\n\n".join(_tool_parts)})
+                _tool_round += 1
+            for _ev in _ask_tracker.close_all():
+                yield sse(_ev)
+            if steer_inbox is not None:
+                yield sse({"type": "steer_closed"})
+                from services.steering import flush_unapplied as _flush_steer
+                for _uev in _flush_steer(steer_inbox):
+                    yield sse(_uev)
+        elif _is_gemini_model(chat_model) and HAS_GOOGLE_GENAI:
+            # ── Gemini streaming with native thinking blocks ──
+            gemini_key = _get_gemini_key(user_id)
+            gclient = _google_genai.Client(api_key=gemini_key)
+            system_text = next((m["content"] for m in all_messages if m["role"] == "system"), "")
+            gemini_contents = [
+                {"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
+                for m in all_messages if m["role"] != "system"
+            ]
+            thinking_cfg = None
+            if _supports_thinking(chat_model):
+                thinking_cfg = _google_types.ThinkingConfig(thinking_budget=10000)
+            gcfg = _google_types.GenerateContentConfig(
+                system_instruction=system_text or None,
+                thinking_config=thinking_cfg,
+            )
+            in_thinking = False
+            async for gchunk in _gemini_metered(await gclient.aio.models.generate_content_stream(
+                model=chat_model, contents=gemini_contents, config=gcfg
+            ), chat_model):
+                for gpart in (gchunk.candidates or [{}])[0].content.parts if (gchunk.candidates and gchunk.candidates[0].content) else []:
+                    is_thought = getattr(gpart, "thought", False)
+                    if is_thought:
+                        if not in_thinking:
+                            yield sse({"type": "thinking_start", "content": ""})
+                            in_thinking = True
+                        if gpart.text:
+                            yield sse({"type": "thinking", "content": gpart.text})
+                    else:
+                        if in_thinking:
+                            yield sse({"type": "thinking_end", "content": ""})
+                            in_thinking = False
+                        if gpart.text:
+                            yield f"data: {json.dumps({'type': 'token', 'content': gpart.text})}\n\n"
+            if in_thinking:
+                yield sse({"type": "thinking_end", "content": ""})
+        elif _is_gemini_model(chat_model):
+            # Fallback: Gemini via OpenAI-compat (no native thinking)
+            gclient_oai = _get_client_for_model(chat_model, user_id, session_id=session_id)
+            stream = _chat_create(gclient_oai, model=chat_model, messages=all_messages,
+                                  temperature=float(get_setting("temperature_architect", "0.0")), stream=True)
+            for chunk in stream:
+                delta = chunk.choices[0].delta
+                if delta.content:
+                    yield f"data: {json.dumps({'type': 'token', 'content': delta.content})}\n\n"
+        elif _should_use_ollama(chat_model):
+            # ── Ollama streaming with <think> tag parsing for reasoning models ──
+            from services.offline.offline_client import ollama_connect_url
+            base_url = ollama_connect_url(get_setting("ollama_base_url", "http://localhost:11434"))
+            ollama_model = chat_model.replace("ollama:", "") if chat_model.startswith("ollama:") else get_setting("ollama_model", "qwen2.5-coder:7b")
+            in_thinking = False
+            _last_ollama = None
+            from services.offline.offline_client import ollama_request_options
+            with httpx.stream(
+                "POST",
+                f"{base_url}/api/chat",
+                json={
+                    "model": ollama_model,
+                    "messages": all_messages,
+                    "stream": True,
+                    **ollama_request_options(ollama_model),
+                },
+                timeout=120,
+            ) as resp:
+                for line in resp.iter_lines():
+                    if line:
+                        try:
+                            data = json.loads(line)
+                            _last_ollama = data
+                            token = data.get("message", {}).get("content", "")
+                            while token:
+                                if not in_thinking:
+                                    ts = token.find("<think>")
+                                    if ts != -1:
+                                        before = token[:ts]
+                                        if before:
+                                            yield f"data: {json.dumps({'type': 'token', 'content': before})}\n\n"
+                                        yield sse({"type": "thinking_start", "content": ""})
+                                        in_thinking = True
+                                        token = token[ts + 7:]
+                                    else:
+                                        yield f"data: {json.dumps({'type': 'token', 'content': token})}\n\n"
+                                        token = ""
+                                else:
+                                    te = token.find("</think>")
+                                    if te != -1:
+                                        tc = token[:te]
+                                        if tc:
+                                            yield sse({"type": "thinking", "content": tc})
+                                        yield sse({"type": "thinking_end", "content": ""})
+                                        in_thinking = False
+                                        token = token[te + 8:]
+                                    else:
+                                        yield sse({"type": "thinking", "content": token})
+                                        token = ""
+                        except Exception:
+                            pass
+            if in_thinking:
+                yield sse({"type": "thinking_end", "content": ""})
+            _record_ollama_stream_usage(_last_ollama, chat_model)
+        elif _is_claude_model(chat_model):
+            # ── Claude/Anthropic native streaming with thinking blocks ──
+            anthropic_key = _get_anthropic_key(user_id)
+            aclient = AsyncAnthropic(api_key=anthropic_key)
+            # Anthropic API: system is a separate param, messages must not contain role=system
+            _sys_text = next((m["content"] for m in all_messages if m["role"] == "system"), "")
+            _claude_msgs = [m for m in all_messages if m["role"] != "system"]
+
+            # ── Claude-only web research (Ask/Plan mode) ──────────────────
+            # New, additive, opt-in via the `web_search_enabled` setting.
+            # Anthropic's web_search tool is server-executed: Claude decides
+            # when to search, Anthropic runs it, and results/citations stream
+            # back as ordinary content blocks in this same `messages.stream()`
+            # call — no extra round trip needed from us. See
+            # services/claude_web_search.py for the full rationale.
+            # FIX (Research checkbox parity): Ask/Plan previously could ONLY
+            # get web search via the global, always-on `web_search_enabled`
+            # Settings toggle -- there was no per-message way to turn it on
+            # for a single turn, unlike Edit/Agent's "Research" checkbox
+            # (run_natural_pipeline_stream's web_search_enabled param). OR'd
+            # (not replaced) with the legacy global toggle so nobody who
+            # already relies on that loses it -- this only adds the second,
+            # per-message path the caller (chat.py) now also offers.
+            _web_search_enabled = (
+                mode in ("ask", "plan")
+                and (
+                    web_search_enabled
+                    or get_setting("web_search_enabled", "false").lower() == "true"
+                )
+            )
+            _ws_tracker = (
+                _ClaudeWebSearchStreamTracker(session_id=session_id, user_id=user_id)
+                if _web_search_enabled else None
+            )
+            if _web_search_enabled:
+                _dlog("claude_web_search_enabled_for_turn", session_id=session_id,
+                      user_id=user_id, model=chat_model, mode=mode,
+                      via_per_message_checkbox=bool(web_search_enabled))
+
+            _tool_round = 0
+            _aws_calls = 0
+            _git_calls = 0
+            _local_calls = 0
+            _mcp_calls = 0
+            if steer_inbox is not None:
+                yield sse({"type": "steer_ready"})
+            from services.tool_activity import ToolTracker as _ToolTracker
+            _ask_tracker = _ToolTracker(agent=chat_model, dlog=_dlog)
+            while True:
+                if _tool_round > 0 and steer_inbox is not None:
+                    from services.steering import apply_steer_at_boundary as _apply_steer
+                    _claude_msgs, _steer_evs = _apply_steer(
+                        _claude_msgs, steer_inbox, session_id or "")
+                    for _sev in _steer_evs:
+                        yield sse(_sev)
+                _claude_kwargs = {
+                    "model": chat_model,
+                    "max_tokens": _max_output_tokens(chat_model),
+                    "system": claude_system_blocks(
+                        _sys_text or "You are a helpful assistant."
+                    ),
+                    "messages": _claude_msgs,
+                    "cache_control": claude_cache_control(),
+                }
+                _claude_kwargs.update(_get_thinking_kwargs(chat_model, 8000))
+                _claude_kwargs.update(_get_effort_kwargs(chat_model))
+                if _web_search_enabled:
+                    _claude_kwargs["tools"] = [_build_claude_web_search_tool()]
+                _dlog("run_chat_stream_claude", model=chat_model, user_id=user_id,
+                      session_id=session_id, tool_round=_tool_round,
+                      tools_enabled=_ask_plan_tools_enabled,
+                      web_search_enabled=_web_search_enabled)
+                in_thinking = False
+                _round_text = ""
+                async with aclient.messages.stream(**_claude_kwargs) as _cstream:
+                    async for event in _cstream:
+                        if _ws_tracker is not None:
+                            for _ws_sse_event in _ws_tracker.on_event(event):
+                                _ws_type = _ws_sse_event.get("type")
+                                if _ws_type == "web_search_start":
+                                    _ev = _ask_tracker.start("web", "", turn=_tool_round)
+                                    if _ev:
+                                        yield sse(_ev)
+                                elif _ws_type == "web_search_query":
+                                    _ev = _ask_tracker.retarget(_ws_sse_event.get("content") or "")
+                                    if _ev:
+                                        yield sse(_ev)
+                                elif _ws_type == "web_search_results":
+                                    _n = len(_ws_sse_event.get("results") or [])
+                                    _err = _ws_sse_event.get("error")
+                                    _end = _ask_tracker.end(
+                                        _err or f"{_n} result{'s' if _n != 1 else ''}",
+                                        ok=False if _err else True,
+                                    )
+                                    if _end:
+                                        yield sse(_end)
+                                yield sse(_ws_sse_event)
+                        event_type = getattr(event, "type", None)
+                        if event_type == "content_block_start":
+                            block = getattr(event, "content_block", None)
+                            if block and getattr(block, "type", "") == "thinking":
+                                in_thinking = True
+                                yield sse({"type": "thinking_start", "content": ""})
+                        elif event_type == "content_block_delta":
+                            delta = getattr(event, "delta", None)
+                            if delta:
+                                thinking_chunk = getattr(delta, "thinking", None)
+                                text_chunk = getattr(delta, "text", None)
+                                if thinking_chunk:
+                                    yield sse({"type": "thinking", "content": thinking_chunk})
+                                elif text_chunk:
+                                    _round_text += text_chunk
+                                    if not _ask_plan_tools_enabled:
+                                        # Legacy behavior: stream tokens live as they arrive.
+                                        yield sse({"type": "token", "content": text_chunk})
+                        elif event_type == "content_block_stop":
+                            if in_thinking:
+                                yield sse({"type": "thinking_end", "content": ""})
+                                in_thinking = False
+                if in_thinking:
+                    yield sse({"type": "thinking_end", "content": ""})
+
+                if _ws_tracker is not None:
+                    _web_search_sources_final = _ws_tracker.get_sources()
+
+                if not _ask_plan_tools_enabled:
+                    break  # legacy path already streamed live above — done.
+
+                # ── Tool round: did Claude ask for search/file/github context? ──
+                _sr_match = re.search(r'<search_request>\s*(.*?)\s*</search_request>', _round_text, re.DOTALL)
+                _fr_match = re.search(r'<file_request>\s*(.*?)\s*</file_request>', _round_text, re.DOTALL)
+                _gr_match = (
+                    re.search(r'<github_request>\s*(.*?)\s*</github_request>', _round_text, re.DOTALL)
+                    if _gh_nat_enabled else None
+                )
+                _rr_match = (
+                    re.search(r'<repo_request>\s*(.*?)\s*</repo_request>', _round_text, re.DOTALL)
+                    if _repo_tools else None
+                )
+                # All-modes rollout: gated on _ask_plan_has_files, same condition
+                # search/file use above — see _ask_plan_build_tool_instructions.
+                _hr_match = (
+                    re.search(r'<history_request>\s*(.*?)\s*</history_request>', _round_text, re.DOTALL)
+                    if _ask_plan_has_files else None
+                )
+                _aws_match = (
+                    re.search(r'<aws_cli>\s*(.*?)\s*</aws_cli>', _round_text, re.DOTALL)
+                    if _aws_connected else None
+                )
+                _git_match = (
+                    re.search(r'<git_cli>\s*(.*?)\s*</git_cli>', _round_text, re.DOTALL)
+                    if _git_tools else None
+                )
+                _local_match = (
+                    re.search(r'<local_cli>\s*(.*?)\s*</local_cli>', _round_text, re.DOTALL)
+                    if _local_tools else None
+                )
+                _mcp_match = (
+                    re.search(
+                        r'<mcp_request>\s*(.*?)\s*</mcp_request>',
+                        _round_text, re.DOTALL)
+                    if _ask_plan_mcp else None
+                )
+
+                _ask_plan_elapsed = time.time() - _ask_plan_t0
+                _ask_plan_no_more_tools = (
+                    not _sr_match and not _fr_match and not _gr_match and not _rr_match
+                    and not _hr_match and not _aws_match and not _git_match and not _local_match and not _mcp_match
+                )
+                _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
+                _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
+                if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _mcp_match) else _round_text
+                    if not _clean_text.strip():
+                        _clean_text = ("I looked at the available code but couldn't fully answer within "
+                                       "my lookup budget — try asking about a more specific file or function.")
+                    yield sse({"type": "token", "content": _clean_text})
+                    _ask_plan_reason = (
+                        "model_finished" if _ask_plan_no_more_tools
+                        else "budget_exhausted_deadline" if _ask_plan_deadline_hit
+                        else "budget_exhausted_rounds"
+                    )
+                    _dlog("ask_plan_tool_final_answer", session_id=session_id, user_id=user_id,
+                          tool_round=_tool_round, chars=len(_clean_text), reason=_ask_plan_reason,
+                          elapsed_s=round(_ask_plan_elapsed, 1))
+                    break
+
+                _tool_parts = None
+                if _git_match:
+                    from services.git_cli import resolve_git_call as _resolve_git
+                    _git_done = {"note": "", "counted": False, "run": False}
+                    _ev = _ask_tracker.start("git", (_git_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _git_ev in _resolve_git(
+                        (_git_match.group(1) or "").strip(),
+                        mode or "ask",
+                        _git_calls,
+                        client_inbox,
+                        user_id=user_id,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                    ):
+                        if _git_ev.get("type") == "git_done":
+                            _git_done = _git_ev
+                        else:
+                            _o = _ask_tracker.observe(_git_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_git_ev)
+                    if _git_done.get("counted"):
+                        _git_calls += 1
+                    _git_note = _git_done.get("note") or ""
+                    _end = _ask_tracker.end(_git_note)
+                    if _end:
+                        yield sse(_end)
+                    if _git_done.get("stop"):
+                        from services.git_cli import render_git_outcome as _render_git_outcome
+                        _git_block = _render_git_outcome([_git_done])
+                        if _git_block:
+                            yield sse({"type": "token", "content": "\n\n" + _git_block})
+                        break
+                    _tool_parts = [_git_note]
+                elif _aws_match:
+                    from services.aws_cli import resolve_aws_call as _resolve_aws, split_intent as _split_aws_intent
+                    _aws_intent, _proposed = _split_aws_intent((_aws_match.group(1) or "").strip())
+                    _aws_done = {"note": "", "counted": False, "run": False}
+                    _ev = _ask_tracker.start("aws", (_aws_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _aws_ev in _resolve_aws(
+                        _proposed,
+                        _aws_intent,
+                        mode or "ask",
+                        _aws_calls,
+                        client_inbox,
+                        user_id=user_id,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                    ):
+                        if _aws_ev.get("type") == "aws_done":
+                            _aws_done = _aws_ev
+                        else:
+                            _o = _ask_tracker.observe(_aws_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_aws_ev)
+                    if _aws_done.get("counted"):
+                        _aws_calls += 1
+                    _tool_parts = [_aws_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                elif _local_match:
+                    from services.local_exec import resolve_local_call as _resolve_local
+                    _local_done = {"note": "", "counted": False, "run": False}
+                    _ev = _ask_tracker.start("local", (_local_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _local_ev in _resolve_local(
+                        (_local_match.group(1) or "").strip(),
+                        mode or "ask",
+                        _local_calls,
+                        client_inbox,
+                        user_id=user_id,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                        root=((_repo_ctx or {}).get("root_path") or ""),
+                    ):
+                        if _local_ev.get("type") == "local_done":
+                            _local_done = _local_ev
+                        else:
+                            _o = _ask_tracker.observe(_local_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_local_ev)
+                    if _local_done.get("counted"):
+                        _local_calls += 1
+                    _tool_parts = [_local_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                elif _mcp_match:
+                    from services.mcp_client import resolve_mcp_call as _resolve_mcp
+                    _mcp_done = {"note": "", "counted": False}
+                    _ev = _ask_tracker.start("mcp", (_mcp_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _mcp_ev in _resolve_mcp(
+                        (_mcp_match.group(1) or "").strip(),
+                        user_id=user_id,
+                        client_inbox=client_inbox,
+                        calls_so_far=_mcp_calls,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                    ):
+                        if _mcp_ev.get("type") == "mcp_done":
+                            _mcp_done = _mcp_ev
+                        else:
+                            _o = _ask_tracker.observe(_mcp_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_mcp_ev)
+                    if _mcp_done.get("counted"):
+                        _mcp_calls += 1
+                    _tool_parts = [_mcp_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                else:
+                    yield sse({"type": "progress", "content": "🔍 Looking at the code…"})
+                if _tool_parts is None:
+                    for _ev in _ask_tracker.begin_tags(
+                        sr=_sr_match, fr=_fr_match, gr=_gr_match,
+                        hr=_hr_match, rr=_rr_match,
+                    ):
+                        yield sse(_ev)
+                    _tool_parts = await asyncio.to_thread(
+                        _ask_plan_execute_tool_round,
+                        sr_match=_sr_match, fr_match=_fr_match, gr_match=_gr_match,
+                        hr_match=_hr_match, aws_match=None, rr_match=_rr_match,
+                        symbol_maps_by_name=symbol_maps_by_name,
+                        file_content_lookup=file_content_lookup,
+                        user_id=user_id, session_id=session_id, tool_round=_tool_round,
+                        known_repos=_gh_known_repos, gh_seen=_ask_plan_gh_seen,
+                        activity=_ask_tracker,
+                    )
+                    for _ev in _ask_tracker.drain_ends():
+                        yield sse(_ev)
+
+                if not _tool_parts:
+                    yield sse({"type": "token", "content": _round_text})
+                    break
+
+                _claude_msgs.append({"role": "assistant", "content": _round_text})
+                _claude_msgs.append({"role": "user", "content": "\n\n".join(_tool_parts)})
+                _tool_round += 1
+            for _ev in _ask_tracker.close_all():
+                yield sse(_ev)
+            if steer_inbox is not None:
+                yield sse({"type": "steer_closed"})
+                from services.steering import flush_unapplied as _flush_steer
+                for _uev in _flush_steer(steer_inbox):
+                    yield sse(_uev)
+        else:
+            # ── OpenAI / GPT / Grok streaming ──
+            # NOTE (Grok): this non-Claude branch fires for any GPT- or Grok-
+            # selected `chat_model`; an unguarded `_get_client(user_id)` would
+            # misroute Grok to api.openai.com. Route Grok to xAI; GPT path is
+            # byte-identical.
+            if _is_grok_model(chat_model):
+                _dlog("run_chat_stream_grok_client", session_id=session_id,
+                      model=chat_model, user_id=user_id)
+                client = get_grok_client(user_id, dlog=_dlog, session_id=session_id)
+            else:
+                client = _get_client(user_id)
+            stream = _chat_create(client,
+                model=chat_model,
+                messages=all_messages,
+                temperature=float(get_setting("temperature_architect", "0.0")),
+                stream=True,
+                session_id=session_id or "",
+            )
+            for chunk in _iter_openai_stream_chunks(stream, model=chat_model,
+                                                     session_id=session_id, user_id=user_id):
+                delta = chunk.choices[0].delta
+                if delta.content:
+                    yield f"data: {json.dumps({'type': 'token', 'content': delta.content})}\n\n"
+    except Exception as e:
+        _stream_err = {
+            "error_type": type(e).__name__,
+            "error": str(e)[:300],
+            "phase": "run_chat_stream",
+        }
+        try:
+            _stream_err.update(_grok_api_error_fields(e))
+            _stream_err["phase"] = "run_chat_stream"
+        except Exception:
+            pass
+        _dlog("streaming_error",
+              user_id=user_id, session_id=session_id, **_stream_err)
+        yield sse({"type": "error", "content": _friendly_error(e)})
+
+    _done_payload = {"type": "done", "content": "", "model": _model_used}
+    if _web_search_sources_final:
+        # Claude-only (Ask/Plan mode with the setting on) — empty list for
+        # every other provider/path, so this key is simply absent-in-effect
+        # elsewhere. See services/claude_web_search.py.
+        _done_payload["web_search_sources"] = _web_search_sources_final
+        _dlog("claude_web_search_done", session_id=session_id, user_id=user_id,
+              source_count=len(_web_search_sources_final))
+    yield f"data: {json.dumps(_done_payload)}\n\n"
