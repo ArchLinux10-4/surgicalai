@@ -1401,6 +1401,10 @@ export const api = {
     setTier: (installation_id: string, tier: string) =>
       request<any>('/github-app/permission-tier', { method: 'POST', body: JSON.stringify({ installation_id, tier }) }),
     disconnect: (installation_id: string) => request<any>(`/github-app/${installation_id}`, { method: 'DELETE' }),
+    deviceStart: () => request<any>('/github-app/device/start', { method: 'POST' }),
+    devicePoll: () => request<any>('/github-app/device/poll', { method: 'POST' }),
+    deviceSync: () => request<any>('/github-app/device/sync', { method: 'POST' }),
+    deviceDisconnect: () => request<any>('/github-app/device', { method: 'DELETE' }),
     repos: () => request<any>('/github-app/repos'),
     branches: (owner: string, repo: string) => request<any>(`/github-app/repos/${owner}/${repo}/branches`),
     tree: (owner: string, repo: string, branch: string, path: string) =>
