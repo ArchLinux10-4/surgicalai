@@ -1,6 +1,7 @@
 import { dialog, shell, app, BrowserWindow } from 'electron'
 import { installMacUpdate } from './macUpdateInstall.mjs'
-import { latestMacRelease, splashPage } from './pure.mjs'
+import { latestMacRelease } from './pure.mjs'
+import { openUpdateStatusWindow } from './updateStatusWindow.mjs'
 
 const DEFAULT_FEED = 'https://api.github.com/repos/ArchLinux10-4/surgicalai/releases?per_page=30'
 
@@ -53,12 +54,11 @@ export async function checkForUpdates({ manual = false } = {}) {
     if (hit.page) shell.openExternal(hit.page)
     return
   }
-  const status = openStatusWindow()
+  const status = openUpdateStatusWindow(BrowserWindow)
   try {
     await installMacUpdate({
       url: hit.url,
-      version: hit.version,
-      onStatus: (text) => status.set(text),
+      onStatus: status.set,
       quit: () => app.quit(),
     })
   } catch (err) {
@@ -68,31 +68,5 @@ export async function checkForUpdates({ manual = false } = {}) {
       message: 'Could not install the update.',
       detail: String(err?.message || err),
     })
-  }
-}
-
-function openStatusWindow() {
-  const win = new BrowserWindow({
-    width: 440,
-    height: 220,
-    title: 'Updating SurgicalAI',
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    backgroundColor: '#0d1117',
-    webPreferences: { nodeIntegration: false, contextIsolation: true },
-  })
-  const show = (text) => {
-    if (win.isDestroyed()) return
-    const html = splashPage('Updating SurgicalAI', text, { busy: true })
-    win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
-  }
-  show('Preparing the update.')
-  return {
-    set: show,
-    close() {
-      if (!win.isDestroyed()) win.close()
-    },
   }
 }

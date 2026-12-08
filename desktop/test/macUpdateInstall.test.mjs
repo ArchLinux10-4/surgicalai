@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFile, rm } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import {
   INSTALL_DEST,
   assertDownloadUrl,
+  installMacUpdate,
   mountPointFromHdiutil,
   swapScript,
 } from '../src/macUpdateInstall.mjs'
@@ -38,4 +41,28 @@ test('swapScript installs only Applications and clears quarantine', () => {
   assert.match(script, /^open /m)
   assert.throws(() => swapScript({ pid: '42; rm -rf /', dest: INSTALL_DEST, src: '/tmp/SurgicalAI.app' }))
   assert.throws(() => swapScript({ pid: 1, dest: '/tmp/SurgicalAI.app', src: '/tmp/SurgicalAI.app' }))
+})
+
+test('update status switches to installing only after the download is written', async (t) => {
+  const stages = []
+  const url = 'https://github.com/ArchLinux10-4/surgicalai/releases/download/mac-v0.1.5/SurgicalAI-0.1.5-arm64.dmg'
+  await installMacUpdate({ url, onStatus: (stage) => stages.push(stage), quit: () => stages.push('quit') }, {
+    fetchImpl: async () => {
+      assert.deepEqual(stages, ['downloading'])
+      return new Response('mock dmg')
+    },
+    execFile: async (command, args) => {
+      if (command === 'hdiutil' && args[0] === 'attach') {
+        const dmg = args.at(-1)
+        t.after(() => rm(dirname(dmg), { recursive: true, force: true }))
+        assert.equal(await readFile(dmg, 'utf8'), 'mock dmg')
+        assert.deepEqual(stages, ['downloading', 'installing'])
+        return { stdout: '/dev/disk9 /Volumes/SurgicalAI' }
+      }
+      if (command === 'find') return { stdout: '/Volumes/SurgicalAI/SurgicalAI.app' }
+      return {}
+    },
+    spawn: () => ({ unref() {} }),
+  })
+  assert.deepEqual(stages, ['downloading', 'installing', 'quit'])
 })

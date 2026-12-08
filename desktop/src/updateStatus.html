@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'">
+  <title>Surgical AI — Software Update</title>
+  <style>
+    :root { color-scheme: dark; background: #151e29; color: #edf2f7; font: 14px system-ui, sans-serif; }
+    *, *::before, *::after { box-sizing: border-box; }
+    body, h1, p, ol { margin: 0; }
+    header, main, footer { padding-inline: clamp(20px, 4.45vw, 24px); }
+    header { height: 49px; display: flex; gap: 12px; align-items: center; justify-content: space-between; border-bottom: 1px solid #2b3746; }
+    .eyebrow { color: #a6b6c8; font-size: 11px; font-weight: 700; letter-spacing: .13em; }
+    .badge { border: 1px solid #324357; border-radius: 999px; background: #1e2b39; color: #bbcad9; padding: 4px 12px; white-space: nowrap; font-size: 10px; font-weight: 700; }
+    main { padding-top: 23px; }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    /* Crop to the cube in the existing packaged logo; don't duplicate the artwork. */
+    .cube { width: 45px; height: 44px; flex: none; overflow: hidden; }
+    .cube img { display: block; height: 44px; }
+    .brand strong { display: block; font-size: 18px; }
+    .brand small { color: #9aaabd; font-size: 12px; }
+    .status { margin-top: 20px; }
+    h1 { font-size: clamp(25px, 6vw, 31px); line-height: 1.16; letter-spacing: -.028em; font-weight: 700; }
+    .status p { margin-top: 8px; color: #9aaabd; line-height: 1.4; }
+    .track { position: relative; height: 6px; overflow: hidden; background: #303e4e; border-radius: 3px; margin-top: 21px; }
+    .track::after { content: ''; position: absolute; height: 100%; width: 20%; inset-inline-start: 0; border-radius: inherit; background: #9bbad9; animation: sweep 1.55s ease-in-out infinite alternate; }
+    @keyframes sweep { to { inset-inline-start: 80%; } }
+    @media (prefers-reduced-motion: reduce) { .track::after { animation: none; inset-inline-start: 40%; } }
+    .steps { display: flex; align-items: center; margin-top: 21px; gap: 12px; color: #9aaabd; font-size: 13px; }
+    ol { display: flex; align-items: center; gap: 12px; padding: 0; list-style: none; }
+    li { display: flex; gap: 8px; align-items: center; }
+    li + li::before { content: ''; display: block; width: 22px; height: 1px; margin-inline-end: 4px; background: #3a4b5c; }
+    .dot { display: grid; place-items: center; border-radius: 50%; width: 20px; height: 20px; border: 1px solid #3a4b5c; background: #1a2532; font-size: 10px; font-weight: 700; }
+    [aria-current="step"] { color: #edf2f7; font-weight: 700; }
+    [aria-current="step"] .dot { background: #25384e; border-color: #577696; color: #a8c5e4; }
+    .tick, [data-stage="installing"] .one { display: none; }
+    [data-stage="installing"] .tick { display: inline; color: #a8c5e4; }
+    [data-stage="installing"] [data-step="1"] .dot { background: #25333d; }
+    #step-count { margin-inline-start: auto; white-space: nowrap; font-size: 12px; }
+    footer { margin-inline: clamp(20px, 4.45vw, 24px); padding: 20px 0; margin-top: 22px; border-top: 1px solid #2b3746; display: flex; align-items: center; gap: 10px; color: #9aaabd; font-size: 13px; }
+    footer svg { flex: none; color: #9aaabd; }
+    .sr-only:not([hidden]) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  </style>
+</head>
+<body data-stage="preparing">
+  <header><span class="eyebrow">SURGICAL AI / SOFTWARE UPDATE</span><span class="badge">FOR MAC</span></header>
+  <main>
+    <div class="brand"><div class="cube"><img src="./surgical-ai-logo.svg" alt=""></div><div><strong>Surgical AI</strong><small>Desktop app</small></div></div>
+    <div class="status" role="status" aria-atomic="true">
+      <h1 id="stage-title">Preparing update</h1>
+      <p id="stage-detail">Getting the download ready.</p>
+    </div>
+    <div class="track" role="progressbar" aria-label="Update in progress"></div>
+    <div class="steps">
+      <ol aria-label="Update steps" role="list">
+        <li data-step="1"><span class="dot" aria-hidden="true"><span class="one">1</span><span class="tick">✓</span></span>Download<span class="sr-only" id="download-complete" hidden> complete</span></li>
+        <li data-step="2"><span class="dot" aria-hidden="true">2</span>Install</li>
+      </ol>
+      <span id="step-count"></span>
+    </div>
+  </main>
+  <footer>
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M13 6a5.4 5.4 0 1 0 .1 3.8M13 2.8V6H9.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span>Surgical AI will reopen automatically.</span>
+  </footer>
+</body>
+</html>
