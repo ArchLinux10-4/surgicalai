@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  buildTabsPayload,
+  clampBounds,
   cleanUserAgent,
   isAllowedUrl,
+  normalizeRect,
   nextBackoff,
   nextPhase,
+  pickExpression,
   rectsIntersect,
   shouldShowFirstTab,
   splashPage,
@@ -58,4 +62,37 @@ test('shouldShowFirstTab and rectsIntersect', () => {
 test('nextPhase', () => {
   assert.equal(nextPhase('covered', false), 'live')
   assert.equal(nextPhase('live', true), 'covering')
+})
+
+test('pickExpression arms __surgicalSetPick', () => {
+  const on = pickExpression(true)
+  assert.match(on, /__surgicalSetPick\(true\)/)
+  assert.doesNotMatch(on, /__surgicalPickState/)
+})
+
+test('clampBounds', () => {
+  assert.deepEqual(clampBounds({ x: 1.2, y: 2.7, width: 10.1, height: 0.4 }), {
+    x: 1, y: 3, width: 10, height: 1,
+  })
+  assert.equal(clampBounds({ x: NaN, y: 0, width: 1, height: 1 }), null)
+  assert.equal(clampBounds({ x: 0, y: 0, width: Infinity, height: 1 }), null)
+})
+
+test('normalizeRect', () => {
+  assert.deepEqual(normalizeRect({ x: -2, y: 5, width: 10, height: 8 }, 1), {
+    x: 0, y: 4, width: 9, height: 10,
+  })
+  assert.equal(normalizeRect({ x: 0, y: 0, width: 0, height: 0 }), undefined)
+})
+
+test('buildTabsPayload', () => {
+  const tabs = [{
+    url: 'https://x', title: 'T', faviconData: 'data:image/png;base64,abc',
+    loading: false, canGoBack: true, canGoForward: false,
+  }]
+  const payload = buildTabsPayload(tabs, 0)
+  assert.equal(payload[0].favicon, 'data:image/png;base64,abc')
+  assert.equal(payload[0].display_url, 'https://x')
+  assert.equal(payload[0].can_go_back, true)
+  assert.equal(payload[0].active, true)
 })

@@ -23,6 +23,8 @@ export const browserStrings = {
   previewHint: 'Native preview for localhost. Back/Forward use streamed mode. AI tools sync on demand.',
   previewBackDisabled: 'Back is not available in Preview',
   stream: 'Stream',
+  live: 'Live',
+  liveHint: 'Showing the page in the built-in browser.',
   desktopElsewhereTitle: 'Browser is open in the desktop app',
   desktopElsewhereBody: 'Use ./desktop.sh to show pages here, or quit the desktop app to use streamed mode in this window.',
   desktopConnecting: 'Connecting to the desktop browser…',

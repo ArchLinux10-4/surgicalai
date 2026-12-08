@@ -119,7 +119,7 @@ export async function captureView(tab, { rect, format = 'jpeg', quality = 80, cs
     tab.view.setVisible(true)
     tab.view.setVisible(false)
   }
-  const opts = { stayHidden: true }
+  const opts = { stayHidden: true, stayAwake: true }
   let image
   for (let i = 0; i < 5; i++) {
     try {

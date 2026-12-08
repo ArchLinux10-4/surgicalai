@@ -141,6 +141,134 @@ def test_console_and_pick_state_events():
     asyncio.run(_run())
 
 
+def test_tabs_event_fills_status():
+    async def _run():
+        nb = NativeBrowser()
+        nb.bridge.bind(nb)
+        await nb.on_bridge_event({
+            "event": "tabs",
+            "active": 0,
+            "tabs": [{
+                "url": "https://example.com",
+                "display_url": "https://example.com",
+                "title": "Ex",
+                "loading": False,
+                "can_go_back": False,
+                "can_go_forward": False,
+            }],
+        })
+        st = nb.status()
+        assert len(st["tabs"]) == 1
+        assert st["display_url"] == "https://example.com"
+        assert st["title"] == "Ex"
+
+    asyncio.run(_run())
+
+
+def test_state_url_title_loading_updates_tabs_broadcast():
+    async def _run():
+        nb = NativeBrowser()
+        nb.bridge.bind(nb)
+        await nb.on_bridge_event({
+            "event": "tabs",
+            "active": 0,
+            "tabs": [{"url": "https://a", "display_url": "https://a", "title": "", "loading": True}],
+        })
+        q = nb.subscribe()
+        await nb.on_bridge_event({
+            "event": "state",
+            "kind": "title",
+            "title": "Done",
+            "tab": 0,
+        })
+        ev = await asyncio.wait_for(q.get(), timeout=1)
+        while ev.get("type") != "tabs":
+            ev = await asyncio.wait_for(q.get(), timeout=1)
+        assert ev["tabs"][0]["title"] == "Done"
+        assert nb.status()["title"] == "Done"
+
+    asyncio.run(_run())
+
+
+def test_data_url_state_ignored():
+    async def _run():
+        nb = NativeBrowser()
+        await nb.on_bridge_event({
+            "event": "tabs",
+            "active": 0,
+            "tabs": [{"url": "https://a", "display_url": "https://a", "title": "A"}],
+        })
+        await nb.on_bridge_event({
+            "event": "state",
+            "kind": "url",
+            "url": "data:text/html,err",
+            "tab": 0,
+        })
+        assert nb.status()["display_url"] == "https://a"
+
+    asyncio.run(_run())
+
+
+def test_about_blank_empty_display():
+    async def _run():
+        nb = NativeBrowser()
+        await nb.on_bridge_event({
+            "event": "tabs",
+            "active": 0,
+            "tabs": [{"url": "about:blank", "display_url": "about:blank", "title": ""}],
+        })
+        assert nb.status()["display_url"] == ""
+
+    asyncio.run(_run())
+
+
+def test_navigate_updates_active_tab():
+    async def _run():
+        nb = NativeBrowser()
+        nb.bridge._ws = _FakeWS()
+        await nb.on_bridge_event({
+            "event": "tabs",
+            "active": 0,
+            "tabs": [{"url": "about:blank", "display_url": "", "title": ""}],
+        })
+
+        async def _fake_call(cmd, timeout=10.0, **args):
+            return {}
+
+        nb.bridge.call = _fake_call
+        await nb.navigate("https://example.com")
+        tab = nb._tabs[0]
+        assert tab["url"] == "https://example.com"
+        assert tab["display_url"] == "https://example.com"
+        assert tab["loading"] is True
+
+    asyncio.run(_run())
+
+
+def test_read_for_model_after_tabs():
+    async def _run():
+        nb = NativeBrowser()
+        nb.bridge._ws = _FakeWS()
+
+        async def _fake_call(cmd, timeout=10.0, **args):
+            if cmd == "evaluate":
+                return {"value": "hello"}
+            if cmd == "capture":
+                return {"data": "img"}
+            return {}
+
+        nb.bridge.call = _fake_call
+        await nb.on_bridge_event({
+            "event": "tabs",
+            "active": 0,
+            "tabs": [{"url": "https://x", "display_url": "https://x", "title": "X"}],
+        })
+        out = await nb.read_for_model()
+        assert "https://x" in out["text"]
+
+    asyncio.run(_run())
+
+
 def test_active_picks_native_only_when_connected():
     from services import inapp_browser as mod
     native.bridge._ws = None

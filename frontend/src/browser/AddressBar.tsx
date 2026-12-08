@@ -104,16 +104,20 @@ export function AddressBar({ onNavigate, onReload, previewActive = false }: Prop
             className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-muted/60"
           />
         </form>
-        <div className="flex items-center rounded-md border border-border p-0.5 text-[10px]">
-          <button
-            type="button"
-            title={browserStrings.stream}
-            onClick={() => setViewMode('stream')}
-            className={`rounded px-1.5 py-0.5 ${!previewActive ? 'bg-overlay text-ink' : 'text-muted'}`}
-          >
-            {browserStrings.stream}
-          </button>
-          {mode !== 'native' && (
+        {mode === 'native' ? (
+          <span title={browserStrings.liveHint} className="rounded-md border border-border px-1.5 py-0.5 text-[10px] text-muted">
+            {browserStrings.live}
+          </span>
+        ) : (
+          <div className="flex items-center rounded-md border border-border p-0.5 text-[10px]">
+            <button
+              type="button"
+              title={browserStrings.stream}
+              onClick={() => setViewMode('stream')}
+              className={`rounded px-1.5 py-0.5 ${!previewActive ? 'bg-overlay text-ink' : 'text-muted'}`}
+            >
+              {browserStrings.stream}
+            </button>
             <button
               type="button"
               title={browserStrings.preview}
@@ -123,8 +127,8 @@ export function AddressBar({ onNavigate, onReload, previewActive = false }: Prop
             >
               {browserStrings.preview}
             </button>
-          )}
-        </div>
+          </div>
+        )}
         <button
           type="button"
           title={browserStrings.pickHint}

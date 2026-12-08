@@ -43,9 +43,9 @@ function ToastItem({ id, type, title, message }: { id: string; type: string; tit
 export function Toaster() {
   const toasts = useToastStore((s) => s.toasts)
   return (
-    <div data-native-occluder className="fixed bottom-5 right-5 z-[9999] flex flex-col gap-2 items-end pointer-events-none">
+    <div className="fixed bottom-5 right-5 z-[9999] flex flex-col gap-2 items-end pointer-events-none">
       {toasts.map((t) => (
-        <div key={t.id} className="pointer-events-auto">
+        <div key={t.id} data-native-occluder className="pointer-events-auto">
           <ToastItem {...t} />
         </div>
       ))}

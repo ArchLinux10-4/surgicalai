@@ -29,6 +29,11 @@ from services.inapp_browser import (
 _BRIDGE_TOKEN_NAME = "browser-bridge-token"
 
 
+def _shown(url: str) -> str:
+    u = str(url or "")
+    return "" if u.startswith(("about:", "data:")) else u
+
+
 def bridge_token() -> str:
     override = (os.environ.get("SURGICALAI_BRIDGE_TOKEN_FILE") or "").strip()
     if override:
@@ -196,7 +201,7 @@ class NativeBrowser:
             {
                 "index": i,
                 "title": t.get("title") or "",
-                "display_url": t.get("display_url") or t.get("url") or "",
+                "display_url": _shown(t.get("display_url") or t.get("url") or ""),
                 "loading": bool(t.get("loading")),
                 "favicon": t.get("favicon") or "",
                 "active": i == self._active,
@@ -204,11 +209,27 @@ class NativeBrowser:
             for i, t in enumerate(self._tabs)
         ]
 
+    async def _set_tabs(self, tabs, active) -> None:
+        self._tabs = [dict(t) for t in (tabs or [])]
+        for t in self._tabs:
+            raw = t.get("display_url") or t.get("url") or ""
+            t["display_url"] = _shown(raw)
+        try:
+            self._active = int(active if active is not None else 0)
+        except (TypeError, ValueError):
+            self._active = 0
+        if self._tabs:
+            self._active = min(max(self._active, 0), len(self._tabs) - 1)
+        else:
+            self._active = 0
+        await self._broadcast_nav()
+        await self._broadcast({"type": "tabs", "tabs": self._tabs_payload()})
+
     def status(self) -> dict:
         tab = self._active_tab()
         if tab:
             self._url = str(tab.get("url") or "")
-            self._display_url = str(tab.get("display_url") or tab.get("url") or "")
+            self._display_url = _shown(str(tab.get("display_url") or tab.get("url") or ""))
             self._title = str(tab.get("title") or "")
             self._favicon = str(tab.get("favicon") or "")
             self._loading = bool(tab.get("loading"))
@@ -246,38 +267,47 @@ class NativeBrowser:
 
     async def on_bridge_event(self, msg: dict) -> None:
         event = msg.get("event")
+        if event == "tabs":
+            await self._set_tabs(msg.get("tabs"), msg.get("active"))
+            return
         if event == "state":
             if msg.get("tabs") is not None:
-                self._tabs = list(msg.get("tabs") or [])
-                try:
-                    self._active = int(msg.get("active") or 0)
-                except (TypeError, ValueError):
-                    self._active = 0
-                await self._broadcast_nav()
-                await self._broadcast({"type": "tabs", "tabs": self._tabs_payload()})
+                await self._set_tabs(msg.get("tabs"), msg.get("active"))
                 return
             kind = str(msg.get("kind") or "")
-            tab = self._active_tab()
-            idx = int(msg.get("tab") if msg.get("tab") is not None else self._active)
-            if tab and idx == self._active:
-                if kind == "url" and msg.get("url") is not None:
-                    self._url = str(msg["url"])
-                    self._display_url = str(msg["url"])
-                elif kind == "title" and msg.get("title") is not None:
-                    self._title = str(msg["title"])
-                elif kind == "favicon" and msg.get("favicon") is not None:
-                    self._favicon = str(msg["favicon"])
-                elif kind == "loading" and msg.get("loading") is not None:
-                    self._loading = bool(msg["loading"])
-                elif kind == "nav":
-                    if msg.get("canGoBack") is not None:
-                        self._can_go_back = bool(msg["canGoBack"])
-                    if msg.get("canGoForward") is not None:
-                        self._can_go_forward = bool(msg["canGoForward"])
-                elif kind == "cursor" and msg.get("cursor"):
+            try:
+                idx = int(msg.get("tab") if msg.get("tab") is not None else self._active)
+            except (TypeError, ValueError):
+                return
+            if idx < 0 or idx >= len(self._tabs):
+                return
+            entry = self._tabs[idx]
+            if kind == "url" and msg.get("url") is not None:
+                u = str(msg["url"])
+                if not u.startswith("data:"):
+                    entry["url"] = u
+                    entry["display_url"] = _shown(u)
+            elif kind == "title" and msg.get("title") is not None:
+                entry["title"] = str(msg["title"])
+            elif kind == "favicon" and msg.get("favicon") is not None:
+                entry["favicon"] = str(msg["favicon"])
+            elif kind == "loading" and msg.get("loading") is not None:
+                entry["loading"] = bool(msg["loading"])
+            elif kind == "nav":
+                if msg.get("canGoBack") is not None:
+                    entry["can_go_back"] = bool(msg["canGoBack"])
+                if msg.get("canGoForward") is not None:
+                    entry["can_go_forward"] = bool(msg["canGoForward"])
+            elif kind == "cursor" and msg.get("cursor"):
+                if idx == self._active:
                     await self._broadcast({"type": "cursor", "value": str(msg["cursor"])})
-                    return
+                return
+            else:
+                return
+            if idx == self._active:
                 await self._broadcast_nav()
+            if kind in ("url", "title", "favicon", "loading"):
+                await self._broadcast({"type": "tabs", "tabs": self._tabs_payload()})
             return
         if event == "console":
             entry = dict(msg.get("entry") or {})
@@ -332,7 +362,13 @@ class NativeBrowser:
         await self.bridge.call("navigate", url=display)
         self._loading = True
         self._display_url = display
+        tab = self._active_tab()
+        if tab is not None:
+            tab["url"] = display
+            tab["display_url"] = display
+            tab["loading"] = True
         await self._broadcast_nav()
+        await self._broadcast({"type": "tabs", "tabs": self._tabs_payload()})
         return self.status()
 
     async def back(self) -> dict:

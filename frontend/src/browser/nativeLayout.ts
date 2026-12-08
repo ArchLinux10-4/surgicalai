@@ -30,6 +30,10 @@ export function rectsIntersect(a: DomRect, b: DomRect): boolean {
   )
 }
 
+export function occludedByRects(host: DomRect, rects: DomRect[]): boolean {
+  return rects.some((r) => r.width > 0 && r.height > 0 && rectsIntersect(host, r))
+}
+
 export type NativePhase = 'covered' | 'covering' | 'live'
 
 export function nextPhase(phase: NativePhase, cover: boolean): 'covering' | 'live' | 'stay' {

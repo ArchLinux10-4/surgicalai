@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { desktop } from './browserClient'
-import { nextPhase, samplePoints, rectsIntersect } from './nativeLayout'
+import { nextPhase, occludedByRects, samplePoints } from './nativeLayout'
 import { useBrowserStore } from './browserStore'
 import { browserStrings } from './strings'
+
+let lastCover = ''
+
+function coverReason(why: string): true {
+  if (why !== lastCover) {
+    lastCover = why
+    console.debug('[native-browser] covered by', why)
+  }
+  return true
+}
 
 export function BrowserNative({ onNavigate, onReload }: {
   onNavigate: (url: string) => void
@@ -40,12 +50,14 @@ export function BrowserNative({ onNavigate, onReload }: {
     const rect = host.getBoundingClientRect()
     for (const { x, y } of samplePoints(rect)) {
       const el = document.elementFromPoint(x, y)
-      if (el && !host.contains(el)) return true
+      if (el && !host.contains(el)) {
+        return coverReason(`${el.tagName}.${String(el.className).slice(0, 60)}`)
+      }
     }
-    for (const el of document.querySelectorAll('[data-native-occluder]')) {
-      const r = el.getBoundingClientRect()
-      if (rectsIntersect(rect, r)) return true
-    }
+    const occluderRects = Array.from(document.querySelectorAll('[data-native-occluder]'))
+      .map((el) => el.getBoundingClientRect())
+    if (occludedByRects(rect, occluderRects)) return coverReason('occluder')
+    lastCover = ''
     return false
   }, [])
 

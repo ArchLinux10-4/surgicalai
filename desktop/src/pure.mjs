@@ -114,6 +114,47 @@ export function compareVersions(a, b) {
   return 0
 }
 
+export const pickExpression = (on) =>
+  `window.__surgicalSetPick ? (window.__surgicalSetPick(${on ? 'true' : 'false'}), true) : false`
+
+export function clampBounds(rect) {
+  if (!rect) return null
+  const [x, y, w, h] = ['x', 'y', 'width', 'height'].map((k) => Number(rect[k]))
+  if (![x, y, w, h].every(Number.isFinite)) return null
+  return {
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.max(1, Math.round(w)),
+    height: Math.max(1, Math.round(h)),
+  }
+}
+
+export function normalizeRect(rect, pad = 0) {
+  if (!rect) return undefined
+  const [x, y, w, h] = ['x', 'y', 'width', 'height'].map((k) => Number(rect[k]))
+  if (![x, y, w, h].every(Number.isFinite)) return undefined
+  const x0 = Math.max(0, Math.floor(x - pad))
+  const y0 = Math.max(0, Math.floor(y - pad))
+  const x1 = Math.ceil(x + w + pad)
+  const y1 = Math.ceil(y + h + pad)
+  if (x1 - x0 < 1 || y1 - y0 < 1) return undefined
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+}
+
+export function buildTabsPayload(tabs, active) {
+  return tabs.map((t, i) => ({
+    index: i,
+    url: t.url,
+    display_url: t.url,
+    title: t.title || '',
+    favicon: t.faviconData || '',
+    loading: !!t.loading,
+    can_go_back: !!t.canGoBack,
+    can_go_forward: !!t.canGoForward,
+    active: i === active,
+  }))
+}
+
 export function latestMacRelease(releases, current) {
   const list = Array.isArray(releases) ? releases : []
   let best = null
