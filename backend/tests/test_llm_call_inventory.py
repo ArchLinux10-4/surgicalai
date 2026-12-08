@@ -17,6 +17,7 @@ RAW_HTTP_ALLOWLIST: dict[str, tuple[str, bool]] = {
     "routers/images.py": ("Image Studio Responses API over httpx; metered via record_openai_response_usage", True),
     "services/pipeline.py": ("Gemini native (metered via _gemini_metered) and Ollama (metered, cost 0)", True),
     "services/offline/offline_client.py": ("Ollama offline client: local and free, intentionally unmetered", False),
+    "services/offline/offline_tools.py": ("Ollama tool loop: local and free, intentionally unmetered", False),
 }
 
 

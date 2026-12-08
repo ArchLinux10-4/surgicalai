@@ -413,11 +413,15 @@ export const api = {
         reachable: boolean
         base_url: string
         detail?: string
+        system_ram_gb: number | null
         models: {
           id: string
           label: string
           description: string
           uncensored: boolean
+          large: boolean
+          min_ram_gb: number
+          tools: boolean
           size_gb: number
           installed: boolean
         }[]

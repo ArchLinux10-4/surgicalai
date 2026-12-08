@@ -10,7 +10,7 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 import services.offline.offline_client as oc
-from services.offline.offline_client import ThinkStripper, _strip_think
+from services.offline.offline_client import ThinkStripper, _strip_think, ollama_request_options
 from services.offline.offline_prompts import (
     OFFLINE_CHAT_SYSTEM,
     OFFLINE_EDIT_SYSTEM,
@@ -153,3 +153,20 @@ def test_ollama_chat_once_payload_think_false_for_qwen3(monkeypatch):
     asyncio.run(oc.ollama_chat_once([{"role": "user", "content": "hi"}]))
     p = _RecordingClient.last_payload
     assert p.get("think") is False
+
+
+def test_ollama_request_options_qwen3(monkeypatch):
+    _settings(monkeypatch, ollama_num_ctx="16384")
+    out = ollama_request_options("qwen3.8:27b")
+    assert out == {"options": {"num_ctx": 16384}, "think": False}
+    out7 = ollama_request_options("qwen2.5-coder:7b")
+    assert "think" not in out7
+    merged = ollama_request_options("qwen2.5-coder:7b", {"temperature": 0.3})
+    assert merged["options"]["temperature"] == 0.3
+    assert merged["options"]["num_ctx"] == 16384
+
+
+def test_pipeline_wires_ollama_request_options():
+    pipeline = (_BACKEND / "services" / "pipeline.py").read_text(encoding="utf-8")
+    assert pipeline.count("ollama_request_options(") >= 3
+    assert pipeline.count("/api/chat") >= 3

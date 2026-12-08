@@ -1,0 +1,685 @@
+"""Ollama native /api/chat tool loop for catalog models with tools=True."""
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import re
+import time
+from types import SimpleNamespace as ns
+from typing import AsyncIterator, Iterator, Optional
+
+import httpx
+
+from middleware.file_validator import MAX_TEXT_FILE_BYTES
+from services.grok_agent_tools import (
+    TOOL_GIT_CLI,
+    TOOL_REQUEST_FILE,
+    TOOL_REQUEST_REPO,
+    TOOL_REQUEST_SEARCH,
+    TOOL_LOCAL,
+    TOOL_WRITE_NEW_FILE,
+    StreamedToolCallAccumulator,
+    aiter_sync,
+    build_grok_agent_tools,
+    build_native_followup_messages,
+    format_tool_call_progress,
+    translate_tool_calls,
+)
+from services.offline.offline_client import (
+    DEFAULT_KEEP_ALIVE,
+    DEFAULT_NUM_CTX,
+    OfflineModelError,
+    get_offline_config,
+    ollama_connect_url,
+    ollama_request_options,
+)
+from database import get_setting
+
+MAX_ROUNDS = 12
+DEADLINE_S = 600
+MAX_NEW_FILES = 10
+CTX_GUARD = 0.75
+
+QWEN_LOCAL_SAMPLING = {"temperature": 0.7, "top_p": 0.8, "top_k": 20}
+
+_TOOL_ORDER_EDIT = (
+    TOOL_GIT_CLI,
+    TOOL_LOCAL,
+    TOOL_REQUEST_REPO,
+    TOOL_WRITE_NEW_FILE,
+    TOOL_REQUEST_SEARCH,
+    TOOL_REQUEST_FILE,
+)
+_TOOL_ORDER_ASK = (
+    TOOL_GIT_CLI,
+    TOOL_LOCAL,
+    TOOL_REQUEST_REPO,
+    TOOL_REQUEST_SEARCH,
+    TOOL_REQUEST_FILE,
+)
+
+_ASK_NAMES = {
+    TOOL_REQUEST_FILE,
+    TOOL_REQUEST_SEARCH,
+    TOOL_REQUEST_REPO,
+    TOOL_LOCAL,
+    TOOL_GIT_CLI,
+}
+_EDIT_NAMES = _ASK_NAMES | {TOOL_WRITE_NEW_FILE}
+
+_EXT_LANG = {
+    "py": "python", "js": "javascript", "jsx": "javascript", "ts": "typescript",
+    "tsx": "typescript", "go": "go", "rs": "rust", "java": "java", "rb": "ruby",
+    "php": "php", "cs": "csharp", "cpp": "cpp", "c": "c", "h": "c", "swift": "swift",
+    "kt": "kotlin", "sql": "sql", "sh": "shell", "bash": "shell", "md": "markdown",
+    "json": "json", "yaml": "yaml", "yml": "yaml", "html": "html", "css": "css",
+}
+
+_NEW_FILE_CUES = ("new file", "new files", "create", "generate", "scaffold")
+
+_EG_RE = re.compile(r"\be\.g\.|\bexample\b", re.IGNORECASE)
+
+
+def asks_for_new_file(user_request: str) -> bool:
+    lowered = (user_request or "").lower()
+    return any(cue in lowered for cue in _NEW_FILE_CUES)
+
+
+def _sse(obj: dict) -> str:
+    return "data: " + json.dumps(obj) + "\n\n"
+
+
+def _lang_for_filename(name: str) -> str:
+    if "." not in name:
+        return "text"
+    ext = name.rsplit(".", 1)[-1].lower()
+    return _EXT_LANG.get(ext, "text")
+
+
+def _strip_eg(text: str) -> str:
+    if not text:
+        return text
+    parts = re.split(r"(?<=[.;])\s+", text)
+    kept = [p for p in parts if not _EG_RE.search(p)]
+    return " ".join(kept) if kept else text
+
+
+def build_local_tools(
+    mode: str,
+    *,
+    repo_enabled: bool,
+    local_enabled: bool,
+    git_enabled: bool,
+):
+    m = (mode or "ask").strip().lower()
+    tool_mode = "edit" if m == "edit" else "ask"
+    allowed = _EDIT_NAMES if tool_mode == "edit" else _ASK_NAMES
+    order = _TOOL_ORDER_EDIT if tool_mode == "edit" else _TOOL_ORDER_ASK
+    raw = build_grok_agent_tools(
+        mode=tool_mode,
+        repo_enabled=repo_enabled,
+        local_enabled=local_enabled,
+        git_enabled=git_enabled,
+    )
+    by_name = {}
+    for t in raw:
+        fn = (t.get("function") or {}).get("name", "")
+        if fn in allowed:
+            by_name[fn] = copy.deepcopy(t)
+    tools = []
+    for name in order:
+        if name not in by_name:
+            continue
+        t = by_name[name]
+        fn = t.get("function") or {}
+        desc = fn.get("description", "")
+        fn["description"] = _strip_eg(desc)
+        if name == TOOL_LOCAL:
+            params = fn.get("parameters") or {}
+            props = params.get("properties") or {}
+            action = props.get("action") or {}
+            enum = action.get("enum") or []
+            action["enum"] = [v for v in enum if v != "write"]
+            props["action"] = action
+            params["properties"] = props
+            fn["parameters"] = params
+            fn["description"] = (
+                fn["description"].replace("write also needs content", "").strip()
+            )
+        tools.append(t)
+    return tools
+
+
+def local_tool_instructions(
+    mode: str,
+    *,
+    repo_enabled: bool,
+    local_enabled: bool,
+    git_enabled: bool,
+    file_index: str,
+) -> str:
+    m = (mode or "ask").strip().lower()
+    lines = [
+        "You are in offline local mode with a small set of tools. Call one tool at a time.",
+        "Read before you answer about code you have not seen.",
+    ]
+    if file_index.strip():
+        lines.append("Session files (index only):\n" + file_index.strip())
+    offered = []
+    offered.append(
+        "request_file — read an attached file by name; "
+        "request_search — search attached session files."
+    )
+    if repo_enabled:
+        offered.append("request_repo — browse and read the open folder.")
+    if local_enabled:
+        offered.append(
+            "run_local — one read-only action on this Mac: exec of ls, cat, rg, grep, find, "
+            "ps, lsof, pgrep, pwd, or which; or read/list paths. No pipes, redirects, &&, or sudo. "
+            "Commands that change files, install software, or use the network are refused."
+        )
+    if git_enabled:
+        offered.append(
+            "git_cli — one read-only git command: status, diff, log, show, blame, ls-files, "
+            "rev-parse. Commits, pushes, and other mutating git actions are refused."
+        )
+    if m == "edit":
+        offered.append(
+            "write_new_file — propose a brand-new file with complete content; "
+            "the user reviews it before anything is saved. Do not overwrite existing files."
+        )
+    lines.append("Tools available: " + " ".join(offered))
+    return "\n".join(lines)
+
+
+def merge_system_messages(messages: list) -> list:
+    """Collapse multiple system messages into one at the start."""
+    if not messages:
+        return messages
+    rest = []
+    system_parts = []
+    for m in messages:
+        if not isinstance(m, dict):
+            rest.append(m)
+            continue
+        if m.get("role") == "system":
+            c = m.get("content", "")
+            if c:
+                system_parts.append(str(c))
+        else:
+            rest.append(m)
+    if not system_parts:
+        return messages
+    merged = [{"role": "system", "content": "\n\n".join(system_parts)}]
+    return merged + rest
+
+
+def to_ollama_messages(messages: list) -> list:
+    id_to_name: dict[str, str] = {}
+    out = []
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        if role == "assistant" and m.get("tool_calls"):
+            entry = {"role": "assistant", "content": m.get("content") or ""}
+            ocalls = []
+            for tc in m["tool_calls"]:
+                fn = tc.get("function") or {}
+                name = fn.get("name", "")
+                raw_args = fn.get("arguments", "{}")
+                try:
+                    args_obj = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+                except json.JSONDecodeError:
+                    args_obj = {}
+                if not isinstance(args_obj, dict):
+                    args_obj = {}
+                cid = tc.get("id") or ""
+                if cid and name:
+                    id_to_name[cid] = name
+                ocalls.append({"function": {"name": name, "arguments": args_obj}})
+            if ocalls:
+                entry["tool_calls"] = ocalls
+            out.append(entry)
+            continue
+        if role == "tool":
+            cid = m.get("tool_call_id") or ""
+            out.append({
+                "role": "tool",
+                "tool_name": id_to_name.get(cid, ""),
+                "content": m.get("content") or "",
+            })
+            continue
+        if role in ("system", "user", "assistant"):
+            out.append({"role": role, "content": m.get("content") or ""})
+    return out
+
+
+def ollama_stream_chunks(payload: dict, base_url: str, timeout: float = 180) -> Iterator:
+    try:
+        with httpx.stream(
+            "POST",
+            f"{base_url.rstrip('/')}/api/chat",
+            json=payload,
+            timeout=httpx.Timeout(timeout, connect=10),
+        ) as resp:
+            resp.raise_for_status()
+            for line in resp.iter_lines():
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                msg = data.get("message") or {}
+                content = msg.get("content") or ""
+                thinking = msg.get("thinking") or ""
+                tool_calls = []
+                for n, tc in enumerate(msg.get("tool_calls") or []):
+                    fn = tc.get("function") or {}
+                    args = fn.get("arguments") or {}
+                    tool_calls.append(
+                        ns(
+                            index=n,
+                            id=f"call_{n}",
+                            function=ns(
+                                name=fn.get("name", ""),
+                                arguments=json.dumps(args),
+                            ),
+                        )
+                    )
+                finish = None
+                if data.get("done"):
+                    finish = (
+                        "tool_calls"
+                        if tool_calls
+                        else (data.get("done_reason") or "stop")
+                    )
+                chunk = ns(
+                    choices=[ns(
+                        finish_reason=finish,
+                        delta=ns(
+                            content=content or None,
+                            tool_calls=tool_calls or None,
+                            reasoning_content=thinking or None,
+                        ),
+                    )],
+                    prompt_eval_count=data.get("prompt_eval_count"),
+                    eval_count=data.get("eval_count"),
+                    done_reason=data.get("done_reason"),
+                )
+                yield chunk
+    except httpx.HTTPStatusError as e:
+        raise OfflineModelError(
+            f"Ollama returned {e.response.status_code}: {e.response.text[:300]}"
+        ) from e
+    except (httpx.TimeoutException, httpx.ConnectError) as e:
+        raise OfflineModelError(
+            f"Ollama did not respond in time at {base_url}: {e}"
+        ) from e
+
+
+def _tool_text_nudge(text: str, tool_names: set[str]) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return False
+    if "<tool_call>" in t:
+        return True
+    if t.startswith("{") and '"name"' in t:
+        return any(n in t for n in tool_names)
+    return False
+
+
+def _validate_new_file(
+    args: dict,
+    *,
+    session_filenames: set[str],
+    proposals: list,
+    mode: str,
+) -> Optional[str]:
+    if mode != "edit":
+        return "Ask mode cannot create files."
+    if len(proposals) >= MAX_NEW_FILES:
+        return f"At most {MAX_NEW_FILES} new files per turn."
+    name = (args.get("filename") or "").strip()
+    if not name:
+        return "filename is required."
+    if len(name) > 255:
+        return "filename is too long."
+    if name.startswith("/") or ".." in name or "\\" in name:
+        return "unsafe filename."
+    if name.lower() in session_filenames:
+        return f"`{name}` already exists in this session."
+    content = args.get("content") or ""
+    if not str(content).strip():
+        return "content is required."
+    if len(str(content).encode("utf-8")) > MAX_TEXT_FILE_BYTES:
+        return "content exceeds 1 MB."
+    return None
+
+
+async def _plain_ollama_answer(
+    messages: list,
+    model: str,
+    base_url: str,
+) -> AsyncIterator[str]:
+    payload = {
+        "model": model,
+        "messages": to_ollama_messages(messages),
+        "stream": True,
+        "keep_alive": DEFAULT_KEEP_ALIVE,
+        **ollama_request_options(model, {**QWEN_LOCAL_SAMPLING, "num_predict": 8192}),
+    }
+    round_text = ""
+    async for chunk in aiter_sync(ollama_stream_chunks(payload, base_url)):
+        delta = chunk.choices[0].delta
+        if getattr(delta, "content", None):
+            round_text += delta.content
+            yield _sse({"type": "token", "content": delta.content})
+    if not round_text.strip():
+        yield _sse({"type": "token", "content": "The local model returned no text."})
+
+
+async def run_local_tool_loop(
+    *,
+    mode: str,
+    messages: list,
+    session_files: list,
+    session_id: str = "",
+    user_id: str = "",
+    dlog=None,
+) -> AsyncIterator[str]:
+    cfg = get_offline_config()
+    model = cfg["model"]
+    base_url = cfg["base_url"]
+    num_ctx = int(get_setting("ollama_num_ctx", str(DEFAULT_NUM_CTX)) or DEFAULT_NUM_CTX)
+
+    repo_enabled = False
+    git_enabled = False
+    local_enabled = False
+    repo_root = ""
+    try:
+        from services.repo_tools import session_repo
+        repo_ctx = session_repo(session_id)
+        repo_enabled = repo_ctx is not None
+        repo_root = (repo_ctx or {}).get("root_path") or ""
+    except Exception:
+        repo_enabled = False
+    if repo_enabled:
+        try:
+            from services.git_cli import git_agent_tools_enabled
+            git_enabled = bool(git_agent_tools_enabled())
+        except Exception:
+            git_enabled = False
+    try:
+        from services.local_exec import local_available
+        local_enabled = bool(local_available(user_id))
+    except Exception:
+        local_enabled = False
+
+    file_index_lines = []
+    symbol_maps_by_name = {}
+    file_content_lookup = {}
+    session_names = set()
+    for sf in session_files or []:
+        fname = (sf.get("filename") or "").strip()
+        if not fname:
+            continue
+        session_names.add(fname.lower())
+        content = sf.get("content") or ""
+        file_content_lookup[fname] = content
+        file_index_lines.append(f"- {fname} ({len(str(content).splitlines())} lines)")
+        try:
+            from services.ast_parser import ASTParser
+            symbol_maps_by_name[fname] = (ASTParser().parse(content, fname), sf)
+        except Exception:
+            symbol_maps_by_name[fname] = (None, sf)
+
+    messages = merge_system_messages(list(messages))
+    instr = local_tool_instructions(
+        mode,
+        repo_enabled=repo_enabled,
+        local_enabled=local_enabled,
+        git_enabled=git_enabled,
+        file_index="\n".join(file_index_lines),
+    )
+    if messages and messages[0].get("role") == "system":
+        messages[0]["content"] = messages[0]["content"] + "\n\n" + instr
+    else:
+        messages = [{"role": "system", "content": instr}] + messages
+
+    tools = build_local_tools(
+        mode,
+        repo_enabled=repo_enabled,
+        local_enabled=local_enabled,
+        git_enabled=git_enabled,
+    )
+    tool_name_set = {t["function"]["name"] for t in tools}
+
+    from services.tool_activity import ToolTracker
+
+    _tracker = ToolTracker(agent=model, dlog=dlog)
+    t0 = time.time()
+    tool_round = 0
+    git_calls = 0
+    local_calls = 0
+    text_nudged = False
+    new_file_proposals: list[dict] = []
+    final_text = ""
+    fail_soft_used = False
+
+    def _log(event: str, **kw):
+        if dlog:
+            dlog(event, session_id=session_id, user_id=user_id, model=model, **kw)
+
+    try:
+        while tool_round < MAX_ROUNDS and (time.time() - t0) < DEADLINE_S:
+            drop_tools = False
+            if tool_round > 0:
+                yield _sse({"type": "progress", "content": f"Continuing… round {tool_round + 1}"})
+
+            payload = {
+                "model": model,
+                "messages": to_ollama_messages(messages),
+                "stream": True,
+                "keep_alive": DEFAULT_KEEP_ALIVE,
+                **ollama_request_options(model, {**QWEN_LOCAL_SAMPLING, "num_predict": 8192}),
+            }
+            if tools and not drop_tools:
+                payload["tools"] = tools
+
+            round_text = ""
+            acc = StreamedToolCallAccumulator(dlog=dlog, session_id=session_id, user_id=user_id)
+            prompt_eval = 0
+            last_chunk = None
+
+            try:
+                async for chunk in aiter_sync(ollama_stream_chunks(payload, base_url)):
+                    last_chunk = chunk
+                    if getattr(chunk, "prompt_eval_count", None) is not None:
+                        prompt_eval = int(chunk.prompt_eval_count or 0)
+                    choice = chunk.choices[0]
+                    delta = choice.delta
+                    rc = getattr(delta, "reasoning_content", None)
+                    if rc:
+                        yield _sse({"type": "thinking", "content": rc})
+                    if getattr(delta, "content", None):
+                        round_text += delta.content
+                        yield _sse({"type": "token", "content": delta.content})
+                    tc_delta = getattr(delta, "tool_calls", None)
+                    if tc_delta:
+                        named = acc.add_delta(tc_delta) or []
+                        for tn in named:
+                            yield _sse({"type": "progress", "content": format_tool_call_progress(tn)})
+            except Exception as round_err:
+                _log("local_tool_round_error", turn=tool_round, error=str(round_err)[:200])
+                if tool_round == 0 and not fail_soft_used:
+                    fail_soft_used = True
+                    yield _sse({
+                        "type": "progress",
+                        "content": "Tools were not available for this reply; answering without tools.",
+                    })
+                    async for ev in _plain_ollama_answer(messages, model, base_url):
+                        yield ev
+                    return
+                raise
+
+            if not acc.has_calls():
+                if (
+                    not text_nudged
+                    and _tool_text_nudge(round_text, tool_name_set)
+                ):
+                    text_nudged = True
+                    messages.append({"role": "assistant", "content": round_text})
+                    messages.append({
+                        "role": "user",
+                        "content": "Call the tool through the tool interface. Do not write it as text.",
+                    })
+                    tool_round += 1
+                    continue
+                final_text = round_text.strip()
+                break
+
+            calls = acc.finalize()
+            translated = translate_tool_calls(
+                calls, dlog=dlog, session_id=session_id, user_id=user_id,
+            )
+
+            context_result = None
+            _tool_open = None
+            if translated.context_request is not None:
+                tag_kind, body = translated.context_request
+                _tool_open = _tracker.start(tag_kind, body, turn=tool_round)
+                if _tool_open:
+                    yield _sse(_tool_open)
+                if tag_kind == "git":
+                    from services.git_cli import resolve_git_call
+                    _git_done = {"note": "", "counted": False}
+                    async for _git_ev in resolve_git_call(
+                        str(body or "").strip(), mode, git_calls, None,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "",
+                    ):
+                        if _git_ev.get("type") == "git_done":
+                            _git_done = _git_ev
+                        else:
+                            _o = _tracker.observe(_git_ev)
+                            if _o:
+                                yield _sse(_o)
+                            yield _sse(_git_ev)
+                    if _git_done.get("counted"):
+                        git_calls += 1
+                    context_result = _git_done.get("note") or ""
+                elif tag_kind == "local":
+                    from services.local_exec import resolve_local_call
+                    _local_done = {"note": "", "counted": False}
+                    async for _local_ev in resolve_local_call(
+                        str(body or ""), mode, local_calls, None,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "",
+                        root=repo_root,
+                    ):
+                        if _local_ev.get("type") == "local_done":
+                            _local_done = _local_ev
+                        else:
+                            _o = _tracker.observe(_local_ev)
+                            if _o:
+                                yield _sse(_o)
+                            yield _sse(_local_ev)
+                    if _local_done.get("counted"):
+                        local_calls += 1
+                    context_result = _local_done.get("note") or ""
+                else:
+                    from services.grok_ask_plan_native import _dispatch_context_request
+                    from services.pipeline import _ask_plan_execute_tool_round
+                    yield _sse({"type": "progress", "content": "Looking at the code…"})
+                    context_result = await asyncio.to_thread(
+                        _dispatch_context_request,
+                        tag_kind,
+                        body,
+                        execute_tool_round_fn=_ask_plan_execute_tool_round,
+                        symbol_maps_by_name=symbol_maps_by_name,
+                        file_content_lookup=file_content_lookup,
+                        user_id=user_id,
+                        session_id=session_id,
+                        tool_round=tool_round,
+                    )
+                if _tool_open:
+                    _end = _tracker.end(context_result or "")
+                    if _end:
+                        yield _sse(_end)
+
+            for raw_nf in translated.new_file_json_strings:
+                try:
+                    args = json.loads(raw_nf)
+                except json.JSONDecodeError:
+                    args = {}
+                err = _validate_new_file(
+                    args,
+                    session_filenames=session_names,
+                    proposals=new_file_proposals,
+                    mode=mode,
+                )
+                if err:
+                    for c in calls:
+                        if c.get("name") == TOOL_WRITE_NEW_FILE:
+                            translated.results_by_id[c["id"]] = err
+                    continue
+                fname = (args.get("filename") or "").strip()
+                session_names.add(fname.lower())
+                new_file_proposals.append({
+                    "filename": fname,
+                    "language": _lang_for_filename(fname),
+                    "summary": (args.get("summary") or "").strip(),
+                    "content": args.get("content") or "",
+                })
+
+            _log(
+                "local_tool_round_done",
+                turn=tool_round,
+                prompt_eval_count=prompt_eval,
+                prompt_eval_cached=getattr(last_chunk, "prompt_eval_cached_count", None),
+                eval_count=getattr(last_chunk, "eval_count", None),
+                done_reason=getattr(last_chunk, "done_reason", None),
+                tool_names=[c.get("name") for c in calls],
+            )
+
+            followup = build_native_followup_messages(
+                round_text,
+                calls,
+                translated.results_by_id,
+                context_call_id=translated.context_call_id,
+                context_result=context_result,
+                dlog=dlog,
+                session_id=session_id,
+                user_id=user_id,
+            )
+            messages.extend(followup)
+            tool_round += 1
+
+            if prompt_eval and prompt_eval >= CTX_GUARD * num_ctx:
+                tools = []
+                messages.append({
+                    "role": "user",
+                    "content": "The conversation is almost out of room. Answer now with what you have read.",
+                })
+
+        if mode == "edit" and new_file_proposals:
+            result = {
+                "intent": "edit",
+                "summary": f"Proposed {len(new_file_proposals)} new file(s)",
+                "reasoning": "",
+                "risks": [],
+                "skipped_changes": [],
+                "changes_by_file": {},
+                "new_files": new_file_proposals,
+                "natural_text": final_text,
+                "qa_status": "off",
+            }
+            yield _sse({
+                "type": "smart_result",
+                "model": model,
+                "content": json.dumps(result),
+            })
+    finally:
+        for ev in _tracker.close_all():
+            yield _sse(ev)

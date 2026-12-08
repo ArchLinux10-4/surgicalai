@@ -33,6 +33,8 @@ from .offline_prompts import (
     build_edit_user_prompt,
     offline_system,
 )
+from .ollama_models import tools_supported
+from .offline_tools import asks_for_new_file, run_local_tool_loop
 
 try:
     from services.pipeline import _dlog
@@ -86,13 +88,35 @@ async def run_offline_stream(
     Drop-in-shaped generator matching the SSE vocabulary the frontend already
     understands: {"type": "chat"|"token", ...}, {"type": "done"}, {"type": "error"}.
     """
+    cfg = get_offline_config()
+    tool_model = tools_supported(cfg["model"])
     target_file = None
     if session_files and _looks_like_edit_request(user_request):
         target_file = _pick_target_file(session_files, user_request)
+    if tool_model and asks_for_new_file(user_request):
+        target_file = None
 
     try:
         if target_file:
             async for evt in _run_offline_edit(target_file, user_request, session_id, user_id):
+                yield evt
+        elif tool_model:
+            msgs = _build_offline_tool_messages(
+                user_request,
+                conversation_history,
+                session_summary,
+                project_memory,
+                session_files,
+                cfg["model"],
+            )
+            async for evt in run_local_tool_loop(
+                mode="edit",
+                messages=msgs,
+                session_files=session_files or [],
+                session_id=session_id,
+                user_id=user_id,
+                dlog=_dlog,
+            ):
                 yield evt
         else:
             async for evt in _run_offline_chat(
@@ -107,6 +131,34 @@ async def run_offline_stream(
         return
 
     yield _sse({"type": "done"})
+
+
+def _build_offline_tool_messages(
+    user_request: str,
+    conversation_history: list,
+    session_summary: str,
+    project_memory: str,
+    session_files: list | None,
+    cfg_model: str,
+) -> list:
+    messages = [{"role": "system", "content": offline_system("chat", cfg_model)}]
+    if project_memory:
+        messages.append({"role": "system", "content": f"Team conventions/memory:\n{project_memory}"})
+    if session_summary:
+        messages.append({"role": "system", "content": f"Earlier conversation summary:\n{session_summary}"})
+    if session_files:
+        index_lines = [
+            f"- {f.get('filename', 'file')} ({len((f.get('content') or '').splitlines())} lines)"
+            for f in session_files
+        ]
+        messages.append({
+            "role": "system",
+            "content": "Attached files (index only):\n" + "\n".join(index_lines),
+        })
+    for turn in conversation_history[-20:]:
+        messages.append({"role": turn.get("role", "user"), "content": turn.get("content", "")})
+    messages.append({"role": "user", "content": user_request})
+    return messages
 
 
 async def _run_offline_chat(
@@ -124,16 +176,14 @@ async def _run_offline_chat(
         messages.append({"role": "system", "content": f"Team conventions/memory:\n{project_memory}"})
     if session_summary:
         messages.append({"role": "system", "content": f"Earlier conversation summary:\n{session_summary}"})
-    # Inject attached file contents so the model can see and reference them
     if session_files:
         file_parts = []
         total_chars = 0
-        max_chars = 24_000  # ~6k tokens budget for file context (7B model limit)
+        max_chars = 24_000
         for f in session_files:
             fname = f.get("filename", "file")
             content = f.get("content", "")
             if total_chars + len(content) > max_chars:
-                # Truncate large files to fit within context budget
                 remaining = max(0, max_chars - total_chars)
                 if remaining > 200:
                     content = content[:remaining] + f"\n... [truncated — {len(f.get('content', '')) - remaining} more chars]"
@@ -144,9 +194,6 @@ async def _run_offline_chat(
             total_chars += len(content)
         files_block = "\n\n".join(file_parts)
         messages.append({"role": "system", "content": f"Attached files:\n\n{files_block}"})
-    for turn in conversation_history[-20:]:
-        messages.append({"role": turn.get("role", "user"), "content": turn.get("content", "")})
-    messages.append({"role": "user", "content": user_request})
 
     _dlog("offline_chat_start", session_id=session_id, user_id=user_id, msg_len=len(user_request))
 

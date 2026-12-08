@@ -144,6 +144,12 @@ def _request_extras(model: str) -> dict:
     return {"think": False} if "qwen3" in (model or "").lower() else {}
 
 
+def ollama_request_options(model: str, options: Optional[dict] = None) -> dict:
+    """num_ctx always, think false for qwen3 names. For calls outside this package."""
+    ctx = int(get_setting("ollama_num_ctx", str(DEFAULT_NUM_CTX)) or DEFAULT_NUM_CTX)
+    return {"options": {**(options or {}), "num_ctx": ctx}, **_request_extras(model)}
+
+
 _THINK_BLOCK_RE = re.compile(r"<think>.*?<\/think>\s*", re.DOTALL)
 _THINK_OPEN_TAIL_RE = re.compile(r"<think>.*$", re.DOTALL)
 
