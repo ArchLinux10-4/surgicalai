@@ -72,6 +72,18 @@ def test_ask_plan_is_read_only(tmp_path):
     assert write["run"] is False
     assert write["note"] == local_exec.ASK_PLAN_MUTATION_NOTE
     assert write["needs_approval"] is False
+    lsof = local_exec.begin_local_call(
+        "action: exec\ncwd: " + root + "\nlsof -nP -iTCP:5199 -sTCP:LISTEN",
+        "ask", 0, root, [],
+    )
+    assert lsof["run"] is True
+    assert lsof["level"] == "read"
+    curl = local_exec.begin_local_call(
+        "action: exec\ncurl -I http://127.0.0.1:5199",
+        "ask", 0, root, [],
+    )
+    assert curl["run"] is False
+    assert "run_local is available" in curl["note"]
     capped = local_exec.begin_local_call("action: exec\nls", "ask", 3, root, [])
     assert capped["note"] == local_exec.ASK_PLAN_STOP_NOTE
 

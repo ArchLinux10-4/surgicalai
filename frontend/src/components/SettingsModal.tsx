@@ -129,7 +129,7 @@ export function SettingsModal() {
     git_agent_tools: false,
     local_agent_tools: false,
     qa_enabled: true,
-    qa_auto_fix_rounds: 0,
+    qa_auto_fix_rounds: 1,
     qa_diff_first: true,
   })
   const [localRules, setLocalRules] = useState<string[]>([])
@@ -239,7 +239,7 @@ export function SettingsModal() {
         git_agent_tools: (settings as any).git_agent_tools || false,
         local_agent_tools: (settings as any).local_agent_tools || false,
         qa_enabled: (settings as any).qa_enabled !== false,
-        qa_auto_fix_rounds: Number((settings as any).qa_auto_fix_rounds ?? 0) || 0,
+        qa_auto_fix_rounds: Number((settings as any).qa_auto_fix_rounds ?? 1),
         qa_diff_first: (settings as any).qa_diff_first !== false,
       })
     }
@@ -815,7 +815,6 @@ export function SettingsModal() {
                   </Field>
                 </div>
 
-                {!(globalThis as { surgicalDesktop?: { isPackaged?: boolean } }).surgicalDesktop?.isPackaged && (
                 <div className="mt-6 pt-5 border-t border-border">
                   <SectionHeader title="This Mac" subtitle="Let agents run commands and read or write files on this computer" />
                   <label className="flex items-start gap-3 cursor-pointer group mt-3">
@@ -856,7 +855,6 @@ export function SettingsModal() {
                     </ul>
                   )}
                 </div>
-                )}
 
                 <div className="mt-6 pt-5 border-t border-border">
                   <SectionHeader title="Web Search" subtitle="Claude looks things up live before answering — real-time facts, cited sources" />

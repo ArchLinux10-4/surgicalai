@@ -59,6 +59,19 @@ def test_mac_falls_back_when_automation_denied():
     assert run.call_count == 2
 
 
+def test_helper_url_is_localhost_outside_docker(monkeypatch):
+    monkeypatch.delenv("SURGICALAI_PICKER_URL", raising=False)
+    monkeypatch.delenv("SURGICALAI_IN_DOCKER", raising=False)
+    monkeypatch.setattr(fp.Path, "is_file", lambda self: False)
+    assert fp._helper_url() == "http://127.0.0.1:18765"
+
+
+def test_helper_url_stays_docker_host_inside_docker(monkeypatch):
+    monkeypatch.delenv("SURGICALAI_PICKER_URL", raising=False)
+    monkeypatch.setenv("SURGICALAI_IN_DOCKER", "1")
+    assert fp._helper_url() == "http://host.docker.internal:18765"
+
+
 def test_linux_without_helper_or_display_has_no_picker():
     with mock.patch.object(fp.platform, "system", return_value="Linux"), \
             mock.patch.object(fp, "helper_reachable", return_value=False), \

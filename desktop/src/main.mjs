@@ -12,7 +12,7 @@ import {
 import { BridgeClient } from './bridge.mjs'
 import { TabManager } from './tabs.mjs'
 import { createCommandHandler } from './commands.mjs'
-import { isAllowedUrl } from './pure.mjs'
+import { isAllowedUrl, splashPage } from './pure.mjs'
 import {
   PORT,
   pruneBackups,
@@ -58,13 +58,15 @@ ipcMain.on('app:isPackaged', (event) => {
   event.returnValue = event.sender === win?.webContents ? PACKAGED : false
 })
 
-function showDataPage(title, body) {
-  const html = `<body style="font:16px sans-serif;padding:24px;max-width:640px"><h1>${title}</h1><p>${body}</p></body>`
-  win?.loadURL(`data:text/html,${encodeURIComponent(html)}`)
+function showDataPage(title, body, { busy = false } = {}) {
+  const html = splashPage(title, body, { busy })
+  win?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
 }
 
 function createWindow({ deferLoad = false } = {}) {
   win = new BrowserWindow({
+    title: 'SurgicalAI',
+    backgroundColor: '#0d1117',
     width: 1440,
     height: 900,
     webPreferences: {
@@ -85,9 +87,10 @@ function createWindow({ deferLoad = false } = {}) {
       )
       return
     }
-    const html = '<body style="font:16px sans-serif;padding:24px"><h1>SurgicalAI is not running</h1>'
-      + `<p>Start Docker on ${UI_URL}</p></body>`
-    win.loadURL(`data:text/html,${encodeURIComponent(html)}`)
+    win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(splashPage(
+      'SurgicalAI is not running',
+      `Start Docker on ${UI_URL}`,
+    ))}`)
     setTimeout(load, 2000)
   })
   win.webContents.on('will-navigate', (e, url) => {
@@ -241,7 +244,11 @@ async function bootPackaged() {
   process.env.SURGICALAI_BRIDGE_TOKEN_FILE = bridgeTokenFile
 
   createWindow({ deferLoad: true })
-  showDataPage('Starting SurgicalAI…', 'The built-in server is starting.')
+  showDataPage(
+    'Starting SurgicalAI',
+    `Version ${app.getVersion()}. The built-in server is starting.`,
+    { busy: true },
+  )
 
   const stale = await killStale(stateDir)
   if (!stale.ok) {

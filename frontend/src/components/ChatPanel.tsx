@@ -3497,8 +3497,10 @@ export function ChatPanel() {
               {/* "Research" checkbox. See webResearchAvailable comment above. */}
               {webResearchAvailable && (
                 <button
+                  type="button"
                   onClick={toggleWebResearch}
                   disabled={isStreaming || isCompacting}
+                  aria-pressed={webResearchEnabled}
                   title={webResearchEnabled
                     ? (effectiveMode === 'ask' || effectiveMode === 'plan'
                         ? 'Web research is ON for the next message — the model may search the web before answering.'
@@ -3506,14 +3508,23 @@ export function ChatPanel() {
                     : (effectiveMode === 'ask' || effectiveMode === 'plan'
                         ? 'Let the model research the web before answering, if it needs to.'
                         : 'Let the model research the web before making this edit, if it needs to.')}
-                  className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-40 ${
+                  className={`h-8 pl-2 pr-1 rounded-full border text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-40 ${
                     webResearchEnabled
-                      ? 'bg-sky-500/15 text-sky-400 hover:brightness-110'
-                      : 'text-muted/70 hover:text-ink/80 hover:bg-overlay/60'
+                      ? 'bg-sky-500/20 text-sky-200 border-sky-400/60 hover:bg-sky-500/30'
+                      : 'bg-overlay/70 text-ink border-border hover:border-ink/40 hover:bg-overlay'
                   }`}
                 >
                   <Search sx={{ fontSize: 14 }} />
-                  <span className="hidden sm:inline">Research</span>
+                  <span>Research</span>
+                  <span
+                    className={`h-5 min-w-[32px] px-1.5 rounded-full text-[10px] font-semibold uppercase tracking-wide flex items-center justify-center ${
+                      webResearchEnabled
+                        ? 'bg-sky-400 text-[#0d1117]'
+                        : 'bg-black/35 text-muted border border-border'
+                    }`}
+                  >
+                    {webResearchEnabled ? 'On' : 'Off'}
+                  </span>
                 </button>
               )}
               <RepoChip sessionId={activeSessions} variant="desktop" />

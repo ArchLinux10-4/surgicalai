@@ -50,7 +50,7 @@ class SettingsResponse(BaseModel):
     git_agent_tools: bool = False
     local_agent_tools: bool = False
     qa_enabled: bool = True
-    qa_auto_fix_rounds: int = 0
+    qa_auto_fix_rounds: int = 1
     qa_diff_first: bool = True
 
 

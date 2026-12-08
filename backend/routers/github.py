@@ -80,14 +80,28 @@ def github_connect(body: ConnectRequest, request: Request):
         user = g.get_user()
         login = user.login
         avatar_url = user.avatar_url
+    except GithubException as e:
+        # GitHub uses 401 only when the credential itself is rejected.
+        # A token that is valid but missing the repo scope gets 403 or 404,
+        # so that case must not be described as a scope problem.
+        # Stay on 400: the app session uses 401, and the client reloads on it.
+        message = ""
+        if isinstance(e.data, dict):
+            message = str(e.data.get("message") or "")
+        if e.status == 401:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "GitHub rejected this token "
+                    f"({message or 'Bad credentials'}). "
+                    "It is invalid, expired, or revoked. "
+                    "Create a new token and paste that. "
+                    "A missing repo scope is a different error."
+                ),
+            )
+        raise HTTPException(status_code=400, detail=f"GitHub refused the token: {message or e.status}")
     except Exception as e:
-        msg = str(e)
-        if "401" in msg or "Bad credentials" in msg:
-            # 400, not 401. The app's own session uses 401, and the client
-            # reloads the chat on any 401. A rejected GitHub token must stay
-            # on the Settings page.
-            raise HTTPException(status_code=400, detail="Invalid token. Make sure it has 'repo' scope.")
-        raise HTTPException(status_code=500, detail=f"Connection failed: {msg}")
+        raise HTTPException(status_code=500, detail=f"Connection failed: {e}")
 
     encrypted = encrypt_api_key(body.pat.strip())
     set_user_api_key(user_id, "github", encrypted)

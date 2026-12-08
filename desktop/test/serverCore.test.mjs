@@ -24,6 +24,7 @@ test('buildBackendEnv strips hosted secrets and sets state', () => {
   assert.equal(env.SURGICALAI_STATE_DIR, '/data')
   assert.equal(env.SURGICALAI_BRIDGE_TOKEN_FILE, '/data/tok')
   assert.equal(env.SURGICALAI_OLLAMA_APP, undefined)
+  assert.equal(env.SURGICALAI_PICKER_URL, 'http://127.0.0.1:18765')
   assert.match(env.PATH, /homebrew/)
   const withApp = buildBackendEnv({}, { stateDir: '/d', bridgeTokenFile: '/t', ollamaApp: '/Apps/Ollama.app' })
   assert.equal(withApp.SURGICALAI_OLLAMA_APP, '/Apps/Ollama.app')

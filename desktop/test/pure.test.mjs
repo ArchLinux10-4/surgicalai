@@ -7,8 +7,19 @@ import {
   nextPhase,
   rectsIntersect,
   shouldShowFirstTab,
+  splashPage,
   toViewBounds,
 } from '../src/pure.mjs'
+
+test('splashPage uses utf-8 and the system font', () => {
+  const html = splashPage('Starting SurgicalAI', 'Line one\n<script>', { busy: true })
+  assert.match(html, /charset="utf-8"/)
+  assert.match(html, /-apple-system/)
+  assert.match(html, /Starting SurgicalAI/)
+  assert.match(html, /&lt;script&gt;/)
+  assert.match(html, /class="spin"/)
+  assert.doesNotMatch(html, /\u2026/)
+})
 
 test('toViewBounds scales by zoom', () => {
   assert.deepEqual(toViewBounds({ x: 10, y: 20, width: 100, height: 50 }, 2), {

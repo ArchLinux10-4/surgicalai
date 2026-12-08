@@ -147,7 +147,7 @@ def get_settings(request: Request):
         git_agent_tools=get_setting("git_agent_tools", "false").lower() == "true",
         local_agent_tools=get_setting("local_agent_tools", "false").lower() == "true",
         qa_enabled=str(s.get("qa_enabled", "1")).strip().lower() in ("1", "true", "yes", "on"),
-        qa_auto_fix_rounds=_safe_rounds(s.get("qa_auto_fix_rounds", "0")),
+        qa_auto_fix_rounds=_safe_rounds(s.get("qa_auto_fix_rounds", "1")),
         qa_diff_first=str(s.get("qa_diff_first", "1")).strip().lower() in ("1", "true", "yes", "on"),
         is_hosted=USE_POSTGRES,
     )
