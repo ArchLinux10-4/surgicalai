@@ -24,6 +24,7 @@ Guarantees asserted here:
 
 NO LIVE API CALLS — the xAI endpoint is never contacted.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import asyncio
 import pathlib
 import re
@@ -35,7 +36,7 @@ import pytest
 _BACKEND = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(_BACKEND))
 
-_PIPELINE_PATH = _BACKEND / "services" / "pipeline.py"
+# _PIPELINE_PATH migrated — use pipeline_source()
 _GROK_CORRECTION_PATH = _BACKEND / "services" / "grok_correction.py"
 _GPT_CORRECTION_PATH = _BACKEND / "services" / "gpt_correction.py"
 
@@ -43,12 +44,18 @@ from services import grok_correction as grc  # noqa: E402
 
 
 def _pipeline_src() -> str:
-    return _PIPELINE_PATH.read_text()
+    return pipeline_source()
 
 
 def _scoped_src() -> str:
+    """Body of run_natural_pipeline_stream only (not later concatenated modules)."""
+    import ast
     src = _pipeline_src()
-    return src[src.index("async def run_natural_pipeline_stream"):]
+    tree = ast.parse(src)
+    for node in tree.body:
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "run_natural_pipeline_stream":
+            return "\n".join(src.splitlines()[node.lineno - 1:node.end_lineno])
+    raise AssertionError("run_natural_pipeline_stream not found")
 
 
 def _collect_dlog():

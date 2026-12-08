@@ -24,15 +24,16 @@ Contract under test:
     to the object the frontend receives -- a field that exists in the
     schema but is never populated on the response object is a no-op fix.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import pathlib
 
-_SRC_PATH = pathlib.Path(__file__).parent.parent / "services" / "pipeline.py"
+# _SRC_PATH migrated — use pipeline_source()
 _SCHEMA_PATH = pathlib.Path(__file__).parent.parent / "models" / "schemas.py"
 
 
 def _pipeline_src() -> str:
-    return _SRC_PATH.read_text()
+    return pipeline_source()
 
 
 def test_schema_has_hard_blocked_and_regression_fields_with_safe_defaults():

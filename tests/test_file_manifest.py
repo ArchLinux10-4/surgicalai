@@ -9,6 +9,10 @@ Validates:
   5. Hash stability
   6. Graceful fallback when no session_id
 """
+import sys as _sys_ps
+from pathlib import Path as _Path_ps
+_sys_ps.path.insert(0, str(_Path_ps(__file__).resolve().parents[1] / 'backend' / 'tests'))
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import os
 import sys
@@ -18,21 +22,8 @@ import sqlite3
 import pytest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_CANDIDATES = [
-    os.path.join(_HERE, "..", "backend", "services", "pipeline.py"),
-    os.path.join(_HERE, "..", "pipeline.py"),
-]
-_PIPELINE = None
-for _c in _CANDIDATES:
-    if os.path.isfile(_c):
-        _PIPELINE = os.path.abspath(_c)
-        break
-
-if not _PIPELINE:
-    raise FileNotFoundError(
-        f"pipeline.py not found. Searched:\n" +
-        "\n".join(f"  {os.path.abspath(c)}" for c in _CANDIDATES)
-    )
+_PIPELINE_SRC = pipeline_source()
+_PIPELINE = "<pipeline>"
 
 # ── AST-based extraction (same pattern as test_safe_claude_call.py) ──────────
 
@@ -53,7 +44,7 @@ _DB_PATH = "/tmp/test_file_manifest.db"
 
 
 def _extract_functions():
-    src = open(_PIPELINE, encoding="utf-8").read()
+    src = _PIPELINE_SRC
     tree = ast.parse(src)
 
     # Collect top-level function source

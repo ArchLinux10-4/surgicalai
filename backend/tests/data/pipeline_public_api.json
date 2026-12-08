@@ -1,0 +1,1183 @@
+{
+ "AGENTIC_TOOLS_V2": {
+  "type": "list"
+ },
+ "AGENTIC_TOOLS_V2_OPENAI": {
+  "type": "list"
+ },
+ "ARCHITECT_SYSTEM": {
+  "type": "str"
+ },
+ "ASTParser": {
+  "type": "type"
+ },
+ "ArchitectPlan": {
+  "type": "ModelMetaclass"
+ },
+ "AsyncAnthropic": {
+  "type": "type"
+ },
+ "BUILD_BEST_PRACTICES": {
+  "type": "str"
+ },
+ "CHAT_PERSONA": {
+  "type": "str"
+ },
+ "CLAUDE_CONTEXT_TAG_KINDS": {
+  "type": "tuple"
+ },
+ "CLAUDE_EDITOR_SYSTEM": {
+  "type": "str"
+ },
+ "CONTEXT_TAG_KINDS": {
+  "type": "tuple"
+ },
+ "CORRECTION_TOOLS": {
+  "type": "list"
+ },
+ "CORRECTION_TOOLS_OPENAI": {
+  "type": "list"
+ },
+ "ChangeTarget": {
+  "type": "ModelMetaclass"
+ },
+ "ChangeType": {
+  "type": "EnumType"
+ },
+ "ComplianceTracker": {
+  "type": "type"
+ },
+ "FILE_CREATOR_SYSTEM": {
+  "type": "str"
+ },
+ "GROK_429_BILLING": {
+  "type": "str"
+ },
+ "HAS_ANTHROPIC": {
+  "type": "bool"
+ },
+ "HAS_GOOGLE_GENAI": {
+  "type": "bool"
+ },
+ "HISTORY_WINDOW": {
+  "type": "int"
+ },
+ "INTENTIONAL_DELETE_MAX_SPAN": {
+  "type": "int"
+ },
+ "LARGE_FILE_WINDOW": {
+  "type": "int"
+ },
+ "MAX_FUZZY_SCAN_LINES": {
+  "type": "int"
+ },
+ "MAX_QA_RETRIES": {
+  "type": "int"
+ },
+ "NATURAL_SYSTEM": {
+  "type": "str"
+ },
+ "NO_TEMPERATURE_MODELS": {
+  "type": "set"
+ },
+ "OpenAI": {
+  "type": "type"
+ },
+ "Optional": {
+  "type": "_SpecialForm",
+  "signature": "(*args, **kwds)"
+ },
+ "PLAN_EXECUTE_DECL_EXPAND_BUDGET": {
+  "type": "int"
+ },
+ "PLAN_EXECUTE_MAX_WINDOW": {
+  "type": "int"
+ },
+ "Path": {
+  "type": "type"
+ },
+ "QA_CREATE_SYSTEM": {
+  "type": "str"
+ },
+ "QA_SYSTEM": {
+  "type": "str"
+ },
+ "REASONING_EFFORT_MODELS": {
+  "type": "set"
+ },
+ "SMART_ARCHITECT_SYSTEM": {
+  "type": "str"
+ },
+ "SURGEON_SYSTEM": {
+  "type": "str"
+ },
+ "SURGEON_TOOLS_ANTHROPIC": {
+  "type": "list"
+ },
+ "SURGEON_TOOLS_OPENAI": {
+  "type": "list"
+ },
+ "SURGEON_TOOL_USE_SYSTEM": {
+  "type": "str"
+ },
+ "SYMBOL_FOCUS_WINDOW": {
+  "type": "int"
+ },
+ "SurgicalAnalyzeResponse": {
+  "type": "ModelMetaclass"
+ },
+ "SurgicalChange": {
+  "type": "ModelMetaclass"
+ },
+ "SurgicalOperation": {
+  "type": "ModelMetaclass"
+ },
+ "SymbolInfo": {
+  "type": "ModelMetaclass"
+ },
+ "SymbolMap": {
+  "type": "ModelMetaclass"
+ },
+ "SymbolType": {
+  "type": "EnumType"
+ },
+ "TEXT_SEARCH_WINDOW": {
+  "type": "int"
+ },
+ "_ADAPTIVE_THINKING_MODELS": {
+  "type": "tuple"
+ },
+ "_ARCH_SEARCH_TOOLS_EXT": {
+  "type": "list"
+ },
+ "_ASK_PLAN_GH_WRITE_TOOLS": {
+  "type": "frozenset"
+ },
+ "_AnthropicCreditExhaustedError": {
+  "type": "type"
+ },
+ "_CODE_QUALITY_SECTION": {
+  "type": "str"
+ },
+ "_CORRECTION_INPUT_CHAR_BUDGET": {
+  "type": "int"
+ },
+ "_ClaudeWebSearchStreamTracker": {
+  "type": "type"
+ },
+ "_DEFAULT_ARCH_MODEL": {
+  "type": "str"
+ },
+ "_DEFAULT_MAX_TURNS": {
+  "type": "int"
+ },
+ "_DIAGNOSIS_KEYWORDS": {
+  "type": "frozenset"
+ },
+ "_DIAGNOSIS_SECTION": {
+  "type": "str"
+ },
+ "_DIAGRAM_RULES": {
+  "type": "str"
+ },
+ "_DLOG_EXPIRE_DAYS": {
+  "type": "int"
+ },
+ "_DLOG_MAX_BYTES": {
+  "type": "int"
+ },
+ "_DLOG_PATH": {
+  "type": "str"
+ },
+ "_FILEREQ_BARREL_NAMES": {
+  "type": "tuple"
+ },
+ "_FILEREQ_EXT_SWAP": {
+  "type": "dict"
+ },
+ "_FILE_LISTED_ONLY": {
+  "type": "str"
+ },
+ "_FILE_MODIFIED": {
+  "type": "str"
+ },
+ "_FILE_NEW": {
+  "type": "str"
+ },
+ "_FILE_UNCHANGED": {
+  "type": "str"
+ },
+ "_GH_CTX_TOOLS_EXT": {
+  "type": "list"
+ },
+ "_GPT62_MODELS": {
+  "type": "tuple"
+ },
+ "_GPT6_TOOLS_REQUIRE_NONE_EFFORT": {
+  "type": "tuple"
+ },
+ "_GPTBillingCapError": {
+  "type": "type"
+ },
+ "_GPT_429_BILLING": {
+  "type": "str"
+ },
+ "_GPT_TOOLS_EFFORT_REJECTED_RE": {
+  "type": "Pattern"
+ },
+ "_GrokBillingCapError": {
+  "type": "type"
+ },
+ "_GrokToolCallAccumulator": {
+  "type": "type"
+ },
+ "_MAX_OUTPUT_DEFAULT": {
+  "type": "int"
+ },
+ "_MODEL_MAX_OUTPUT": {
+  "type": "dict"
+ },
+ "_NATURAL_AFTER_LADDER": {
+  "type": "str"
+ },
+ "_NATURAL_BEFORE_LADDER": {
+  "type": "str"
+ },
+ "_NATURAL_DATA_SECTION": {
+  "type": "str"
+ },
+ "_NATURAL_HEAD": {
+  "type": "str"
+ },
+ "_NATURAL_TAG": {
+  "type": "str"
+ },
+ "_NATURAL_TAIL": {
+  "type": "str"
+ },
+ "_NO_FORCED_TOOL_CHOICE_MODELS": {
+  "type": "tuple"
+ },
+ "_NO_XHIGH_EFFORT_MODELS": {
+  "type": "tuple"
+ },
+ "_P12_TOOLS": {
+  "type": "list"
+ },
+ "_P13_TOOLS": {
+  "type": "list"
+ },
+ "_PlanStepTimeout": {
+  "type": "type"
+ },
+ "_PlanSymbolNotFound": {
+  "type": "type"
+ },
+ "_QARefusalError": {
+  "type": "type"
+ },
+ "_QA_REFUSAL_FALLBACK_MODEL": {
+  "type": "str"
+ },
+ "_SPREADSHEET_SECTION": {
+  "type": "str"
+ },
+ "_STRICT_UNSUPPORTED_SCHEMA_KEYS": {
+  "type": "tuple"
+ },
+ "_THINKING_CAPABLE_PATTERNS": {
+  "type": "tuple"
+ },
+ "_THINKING_EXCLUDED_MODELS": {
+  "type": "tuple"
+ },
+ "_VOID_HTML_TAGS": {
+  "type": "frozenset"
+ },
+ "_anthropic_credit_user_message": {
+  "type": "function",
+  "signature": "() -> 'str'"
+ },
+ "_anthropic_to_openai_tools": {
+  "type": "function",
+  "signature": "(tools: list) -> list"
+ },
+ "_apply_correction_line_splice": {
+  "type": "function",
+  "signature": "(symbol_code: str, symbol_start_line: int, edit_start_line: int, edit_end_line: int, new_code: str, *, prefer_symbol_relative: bool = False)"
+ },
+ "_apply_file_level_insertion": {
+  "type": "function",
+  "signature": "(change_shells, idx, anchor, insert)"
+ },
+ "_apply_fuzzy_splice": {
+  "type": "function",
+  "signature": "(text: str, start_idx: int, end_idx: int, new_code: str) -> str"
+ },
+ "_apply_line_targeted_fixes": {
+  "type": "function",
+  "signature": "(symbol_code: str, fixes: list, session_id: str = '', user_id: str = '', symbol_name: str = '') -> tuple"
+ },
+ "_apply_snippet_by_lines": {
+  "type": "function",
+  "signature": "(symbol_code: str, symbol_start_line: int, edit_start_line: int, edit_end_line: int, new_code: str)"
+ },
+ "_apply_snippet_to_symbol": {
+  "type": "function",
+  "signature": "(symbol_code: str, old_code: str, new_code: str)"
+ },
+ "_ask_plan_build_tool_instructions": {
+  "type": "function",
+  "signature": "(*, has_files: bool, gh_enabled: bool, gh_known_repos: list, max_rounds: int, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_guidance: str = '', working_branch=None, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False) -> str"
+ },
+ "_ask_plan_execute_tool_round": {
+  "type": "function",
+  "signature": "(*, sr_match, fr_match, gr_match, hr_match=None, aws_match=None, rr_match=None, symbol_maps_by_name, file_content_lookup, user_id, session_id, tool_round, known_repos=None, gh_seen=None, activity=None)"
+ },
+ "_ask_plan_strip_tool_tags": {
+  "type": "function",
+  "signature": "(text: str) -> str"
+ },
+ "_assemble_natural": {
+  "type": "function",
+  "signature": "(family)"
+ },
+ "_augment_windows_with_qa_refs": {
+  "type": "function",
+  "signature": "(diff_windows: list, qa_dict: dict, original_code: str, edited_code: str, context_lines: int = 20, known_symbols: 'Optional[set]' = None) -> list"
+ },
+ "_bounded_thinking_params": {
+  "type": "function",
+  "signature": "(model: str, desired_text_tokens: int, thinking_budget: int | None = None) -> dict"
+ },
+ "_bracket_balance_reason": {
+  "type": "function",
+  "signature": "(code: str) -> Optional[str]"
+ },
+ "_build_architect_checkpoint_resolved": {
+  "type": "function",
+  "signature": "(edit_blocks_raw: list, new_file_blocks_raw: list) -> list"
+ },
+ "_build_architect_system": {
+  "type": "function",
+  "signature": "(is_diagnostic: bool = False, session_id: str = '', has_data_files: bool = False) -> str"
+ },
+ "_build_claude_context": {
+  "type": "function",
+  "signature": "(symbol_map, file_content: str, file_path: str, user_request: str, project_memory: Optional[str] = None, search_results=None) -> str"
+ },
+ "_build_claude_web_search_tool": {
+  "type": "function",
+  "signature": "(max_uses: int = 5) -> Dict[str, Any]"
+ },
+ "_build_codebase_context_for_creator": {
+  "type": "function",
+  "signature": "(symbol_maps_by_name: dict) -> str"
+ },
+ "_build_creator_user_msg": {
+  "type": "function",
+  "signature": "(file_spec: dict, codebase_context: str) -> str"
+ },
+ "_build_cross_edit_context": {
+  "type": "function",
+  "signature": "(change_shells: list, current_idx: int, *, max_chars: int = 2000) -> str"
+ },
+ "_build_focused_window": {
+  "type": "function",
+  "signature": "(fname: str, content: str, smap, user_request: str, window_size: int = 300, session_id: str = '', user_id: str = '') -> str"
+ },
+ "_build_natural_file_context": {
+  "type": "function",
+  "signature": "(session_files: list, symbol_maps_by_name: dict, user_request: str, project_memory: str = None, session_summary: str = '', full_context_limit: int = 8, session_id: str = '', user_id: str = '', file_statuses: dict = None) -> str"
+ },
+ "_build_symbol_correction": {
+  "type": "function",
+  "signature": "(unresolved: list, symbol_maps_by_name: dict) -> str"
+ },
+ "_camel_token_permutations": {
+  "type": "function",
+  "signature": "(ident: str) -> list[str]"
+ },
+ "_chat_create": {
+  "type": "function",
+  "signature": "(client: openai.OpenAI, model: str, messages: list, temperature: float = 0.3, session_id: str = '', **kwargs)"
+ },
+ "_chat_rejects_tools_with_effort": {
+  "type": "function",
+  "signature": "(model: str) -> bool"
+ },
+ "_classify_session_files": {
+  "type": "function",
+  "signature": "(session_id: str, session_files: list, conversation_history: list) -> dict"
+ },
+ "_claude_tool_choice_kwargs": {
+  "type": "function",
+  "signature": "(model: str, forced_name: str, tools: list) -> dict"
+ },
+ "_clean_history_content": {
+  "type": "function",
+  "signature": "(content: str) -> str"
+ },
+ "_clean_history_version": {
+  "type": "function",
+  "signature": "(value)"
+ },
+ "_code_tools_text": {
+  "type": "function",
+  "signature": "(form='tag', *, repo=False, local=False, git=False) -> str"
+ },
+ "_compute_target_element": {
+  "type": "function",
+  "signature": "(original: str, new_code: str)"
+ },
+ "_credit_pause_public_view": {
+  "type": "function",
+  "signature": "(pause: 'dict | None') -> 'dict | None'"
+ },
+ "_delimiter_parity_reason": {
+  "type": "function",
+  "signature": "(old_code: str, new_code: str)"
+ },
+ "_description_idents": {
+  "type": "function",
+  "signature": "(change_description: str) -> list[str]"
+ },
+ "_dlog": {
+  "type": "function",
+  "signature": "(event: str, **kwargs)"
+ },
+ "_dt": {
+  "type": "module"
+ },
+ "_edit_ladder": {
+  "type": "function",
+  "signature": "(form='tag', family='claude') -> str"
+ },
+ "_ensure_file_manifest_table": {
+  "type": "function",
+  "signature": "()"
+ },
+ "_eos_recover_blocks": {
+  "type": "function",
+  "signature": "(open_tag: str, close_tag: str, full_response: str, tag_buf: str, blocks_list: list) -> tuple"
+ },
+ "_execute_single_edit": {
+  "type": "function",
+  "signature": "(aclient, model: str, filename: str, symbol_name: str, change_description: str, file_content: str, symbol_map, user_request: str, session_id: str = '', user_id: str = '', max_wait_s: float = 120.0, *, on_text=None) -> str | None"
+ },
+ "_execute_single_new_file": {
+  "type": "function",
+  "signature": "(aclient, model: str, filename: str, description: str, user_request: str, session_id: str = '', user_id: str = '', max_wait_s: float = 120.0, *, on_text=None) -> str | None"
+ },
+ "_extract_claude_text": {
+  "type": "function",
+  "signature": "(response) -> str"
+ },
+ "_extract_edit_blocks": {
+  "type": "function",
+  "signature": "(text: str) -> list"
+ },
+ "_extract_json_from_text": {
+  "type": "function",
+  "signature": "(text: str) -> str"
+ },
+ "_extract_local_declared_identifiers": {
+  "type": "function",
+  "signature": "(code: str) -> set"
+ },
+ "_extract_new_js_code": {
+  "type": "function",
+  "signature": "(symbol_code: str, new_code: str) -> str"
+ },
+ "_extract_qa_reference_lines": {
+  "type": "function",
+  "signature": "(qa_dict: dict, code: str, context_lines: int = 20, known_symbols: 'Optional[set]' = None) -> list"
+ },
+ "_extract_search_terms": {
+  "type": "function",
+  "signature": "(user_request: str) -> list"
+ },
+ "_fetch_requested_files_context": {
+  "type": "function",
+  "signature": "(text: str, file_content_lookup_stream: dict) -> str"
+ },
+ "_fetch_semantic_context": {
+  "type": "function",
+  "signature": "(file_content: str, context_needs: list, symbol: 'SymbolInfo') -> str"
+ },
+ "_file_content_hash": {
+  "type": "function",
+  "signature": "(content: str) -> str"
+ },
+ "_file_status_badge": {
+  "type": "function",
+  "signature": "(status: str, elapsed: str = '') -> str"
+ },
+ "_filter_correction_edits": {
+  "type": "function",
+  "signature": "(raw_edits: list, resolved_raw_keys: set, session_id: str = '', user_id=None, skip_event: str = 'correction_edit_skipped_already_resolved')"
+ },
+ "_finalize_snippet_apply": {
+  "type": "function",
+  "signature": "(symbol_code: str, old_code: str, new_code: str, result: str, match_reason: str)"
+ },
+ "_find_changed_window": {
+  "type": "function",
+  "signature": "(original_code: str, edited_code: str, context_lines: int = 20)"
+ },
+ "_find_changed_windows": {
+  "type": "function",
+  "signature": "(original_code: str, edited_code: str, context_lines: int = 20, merge_gap: int = None)"
+ },
+ "_find_decl_lines_in_symbol": {
+  "type": "function",
+  "signature": "(file_lines: list, symbol_start: int, symbol_end: int, ident: str) -> list[int]"
+ },
+ "_find_script_close_line": {
+  "type": "function",
+  "signature": "(file_content: str, hint_line: int) -> str"
+ },
+ "_fit_correction_messages": {
+  "type": "function",
+  "signature": "(messages, *, session_id: str = '', user_id: str = '')"
+ },
+ "_fragment_reason": {
+  "type": "function",
+  "signature": "(symbol_code: str, new_code: str)"
+ },
+ "_friendly_error": {
+  "type": "function",
+  "signature": "(e: Exception) -> str"
+ },
+ "_fuzzy_find_symbol": {
+  "type": "function",
+  "signature": "(smap, symbol_name: str)"
+ },
+ "_gemini_metered": {
+  "type": "function",
+  "signature": "(stream, model: str)"
+ },
+ "_get_anthropic_key": {
+  "type": "function",
+  "signature": "(user_id: str = '') -> str"
+ },
+ "_get_client": {
+  "type": "function",
+  "signature": "(user_id: str = '') -> openai.OpenAI"
+ },
+ "_get_client_for_model": {
+  "type": "function",
+  "signature": "(model: str, user_id: str = '', session_id: str = '') -> openai.OpenAI"
+ },
+ "_get_credit_pause": {
+  "type": "function",
+  "signature": "(pause_id: 'str') -> 'Optional[dict]'"
+ },
+ "_get_effort_kwargs": {
+  "type": "function",
+  "signature": "(model: str) -> dict"
+ },
+ "_get_gemini_key": {
+  "type": "function",
+  "signature": "(user_id: str = '') -> str"
+ },
+ "_get_thinking_kwargs": {
+  "type": "function",
+  "signature": "(model: str, budget: int) -> dict"
+ },
+ "_gh_prompt_bits": {
+  "type": "function",
+  "signature": "(known_repos, working_branch=None) -> str"
+ },
+ "_github_context_tools_flag": {
+  "type": "bool"
+ },
+ "_google_genai": {
+  "type": "module"
+ },
+ "_google_types": {
+  "type": "module"
+ },
+ "_gpt_429_user_message": {
+  "type": "function",
+  "signature": "(kind: str, dlog=None) -> str"
+ },
+ "_gpt_api_call_with_billing_guard": {
+  "type": "function",
+  "signature": "(fn, max_retries: int = 2, backoff=(1, 3), dlog=None, model: str = '', session_id: str = '', user_id: str = '')"
+ },
+ "_grep_relevant_sections": {
+  "type": "function",
+  "signature": "(user_request: str, file_name: str, file_content: str, window: int = 50, max_lines: int = 180, extra_terms: list | None = None) -> str"
+ },
+ "_grok_aiter_sync": {
+  "type": "function",
+  "signature": "(iterable)"
+ },
+ "_grok_api_error_fields": {
+  "type": "function",
+  "signature": "(exc: Exception) -> dict"
+ },
+ "_grok_build_agent_instruction": {
+  "type": "function",
+  "signature": "(mode='edit', github_enabled=False, history_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, local_enabled=False, browser_enabled=False, browser_note='')"
+ },
+ "_grok_build_system_suffix": {
+  "type": "function",
+  "signature": "(mode='edit', github_enabled=False, history_enabled=False, aws_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, browser_enabled=False, browser_note='')"
+ },
+ "_grok_build_tools": {
+  "type": "function",
+  "signature": "(mode='edit', github_enabled=False, history_enabled=False, aws_enabled=False, preview_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, browser_enabled=False, diagram_enabled=False, dlog=None, session_id='', user_id='')"
+ },
+ "_grok_chat_create_with_billing_guard": {
+  "type": "function",
+  "signature": "(client, model: str, messages: list, dlog=None, session_id: str = '', user_id: str = '', max_retries: int = 2, backoff=(1, 3), **kwargs)"
+ },
+ "_grok_check_repeated_calls": {
+  "type": "function",
+  "signature": "(history: list, calls: list, max_repeats: int = 3, dlog=None, session_id: str = '', user_id: str = '') -> str"
+ },
+ "_grok_extract_reasoning_delta": {
+  "type": "function",
+  "signature": "(delta) -> str"
+ },
+ "_grok_format_tool_progress": {
+  "type": "function",
+  "signature": "(name: str) -> str"
+ },
+ "_grok_normalize_dispatch_pair": {
+  "type": "function",
+  "signature": "(current_messages, native_turn, dlog=None, session_id='', user_id='')"
+ },
+ "_grok_request_fields": {
+  "type": "function",
+  "signature": "(messages, kwargs, *, model: str, mode: str, turn) -> dict"
+ },
+ "_grok_run_ask_plan_native_stream": {
+  "type": "function",
+  "signature": "(*, client, chat_model: str, all_messages: list, mode: str, gh_nat_enabled: bool, gh_known_repos: list, symbol_maps_by_name: dict, file_content_lookup: dict, execute_tool_round_fn: Callable, chat_create_fn: Callable, iter_chunks_fn: Callable, max_rounds: int, deadline_s: float, session_id: str, user_id: str, dlog: Optional[Callable] = None, history_enabled: bool = False, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_enabled: bool = False, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False, openai_client=None, web_search_sources: Optional[list] = None, client_inbox=None, steer_inbox=None)"
+ },
+ "_grok_summarize_translation_progress": {
+  "type": "function",
+  "signature": "(tr) -> str"
+ },
+ "_grok_translate_tool_calls": {
+  "type": "function",
+  "signature": "(calls, dlog=None, session_id='', user_id='')"
+ },
+ "_has_internal_keys": {
+  "type": "function",
+  "signature": "(messages: list) -> bool"
+ },
+ "_hashlib": {
+  "type": "module"
+ },
+ "_html_jsx_closer_counts": {
+  "type": "function",
+  "signature": "(code: str) -> dict"
+ },
+ "_html_jsx_tag_nets": {
+  "type": "function",
+  "signature": "(code: str) -> dict"
+ },
+ "_humanize_elapsed": {
+  "type": "function",
+  "signature": "(timestamp_val) -> str"
+ },
+ "_infer_new_file_from_raw": {
+  "type": "function",
+  "signature": "(raw_content: str, user_request: str) -> dict | None"
+ },
+ "_is_claude_model": {
+  "type": "function",
+  "signature": "(model: str) -> bool"
+ },
+ "_is_gemini_model": {
+  "type": "function",
+  "signature": "(model: str) -> bool"
+ },
+ "_is_gpt_model": {
+  "type": "function",
+  "signature": "(model: str) -> bool"
+ },
+ "_is_grok_model": {
+  "type": "function",
+  "signature": "(model: str) -> bool"
+ },
+ "_is_intentional_line_deletion": {
+  "type": "function",
+  "signature": "(span_lines: int, new_code: str, max_span: int = 80) -> bool"
+ },
+ "_is_refusal_response": {
+  "type": "function",
+  "signature": "(msg) -> bool"
+ },
+ "_is_script_injection_issue": {
+  "type": "function",
+  "signature": "(symbol_code: str, new_code: str) -> tuple"
+ },
+ "_is_starved": {
+  "type": "function",
+  "signature": "(response) -> bool"
+ },
+ "_iter_html_jsx_tag_events": {
+  "type": "function",
+  "signature": "(code: str)"
+ },
+ "_iter_openai_stream_chunks": {
+  "type": "function",
+  "signature": "(stream, model: str = '', session_id: str = '', user_id: str = '')"
+ },
+ "_json_mod": {
+  "type": "module"
+ },
+ "_json_unescape_string": {
+  "type": "function",
+  "signature": "(s: str) -> str"
+ },
+ "_limits_block": {
+  "type": "function",
+  "signature": "(form='tag', max_rounds=None) -> str"
+ },
+ "_line_splice_would_lose_content": {
+  "type": "function",
+  "signature": "(span_lines: int, new_code: str) -> bool"
+ },
+ "_locate_snippet_fuzzy": {
+  "type": "function",
+  "signature": "(text: str, old_code: str, min_ratio: float = 0.85, min_margin: float = 0.08)"
+ },
+ "_locate_snippet_in_text": {
+  "type": "function",
+  "signature": "(text: str, old_code: str)"
+ },
+ "_log_qa_result": {
+  "type": "function",
+  "signature": "(session_id: str, filename: str, symbol_name: str, result: dict)"
+ },
+ "_looks_like_edit_block": {
+  "type": "function",
+  "signature": "(text: str) -> bool"
+ },
+ "_looks_like_filename": {
+  "type": "function",
+  "signature": "(cand: str) -> bool"
+ },
+ "_make_diff": {
+  "type": "function",
+  "signature": "(original: str, new_code: str, symbol_path: str) -> str"
+ },
+ "_mark_files_full_shown": {
+  "type": "function",
+  "signature": "(session_id: str, filenames) -> None"
+ },
+ "_max_output_tokens": {
+  "type": "function",
+  "signature": "(model: str) -> int"
+ },
+ "_mw_window_content_duplication": {
+  "type": "function",
+  "signature": "(corrected_lines: list, min_repeat_len: int = 4, min_repeat_char_len: int = 8, reference_lines: list = None, exemptions_out: list = None)"
+ },
+ "_mw_window_content_gain": {
+  "type": "function",
+  "signature": "(expected_lines: int, corrected_lines: int, min_window_size: int = 8, max_gain_ratio: float = 0.75) -> bool"
+ },
+ "_mw_window_content_loss": {
+  "type": "function",
+  "signature": "(expected_lines: int, corrected_lines: int, min_window_size: int = 8, max_loss_ratio: float = 0.4) -> bool"
+ },
+ "_natural_tag": {
+  "type": "function",
+  "signature": "(family)"
+ },
+ "_new_code_is_delete_residue": {
+  "type": "function",
+  "signature": "(new_code: str) -> bool"
+ },
+ "_number_lines": {
+  "type": "function",
+  "signature": "(code: str) -> str"
+ },
+ "_ollama_chat": {
+  "type": "function",
+  "signature": "(messages: list, model: str, stream: bool = False)"
+ },
+ "_os": {
+  "type": "module"
+ },
+ "_parse_filereq_content": {
+  "type": "function",
+  "signature": "(raw: str) -> list"
+ },
+ "_parse_history_content": {
+  "type": "function",
+  "signature": "(raw: str)"
+ },
+ "_parse_plan_content": {
+  "type": "function",
+  "signature": "(raw: str)"
+ },
+ "_parse_search_content": {
+  "type": "function",
+  "signature": "(raw: str)"
+ },
+ "_plan_chain_splice_method": {
+  "type": "function",
+  "signature": "(span_lines: int, new_code: str, old_code: Optional[str], file_content: str) -> str"
+ },
+ "_post_splice_structure_reason": {
+  "type": "function",
+  "signature": "(symbol_code: str, result: str)"
+ },
+ "_qa_fallback_from_prose": {
+  "type": "function",
+  "signature": "(raw_text: str, session_id: str = '', user_id: str = '') -> dict"
+ },
+ "_raise_if_anthropic_credit_error": {
+  "type": "function",
+  "signature": "(exc: 'Exception', dlog=None, session_id: 'str' = '', user_id: 'str' = '') -> 'None'"
+ },
+ "_react_grep_cache": {
+  "type": "dict"
+ },
+ "_record_gemini_stream_usage": {
+  "type": "function",
+  "signature": "(chunk, model: str) -> None"
+ },
+ "_record_ollama_stream_usage": {
+  "type": "function",
+  "signature": "(data, model: str) -> None"
+ },
+ "_recover_stopped_plan_tag": {
+  "type": "function",
+  "signature": "(full_response: str, tag_buf: str, plan_open: str = '<edit_plan>')"
+ },
+ "_regex_extract_edit_block": {
+  "type": "function",
+  "signature": "(raw: str) -> dict | None"
+ },
+ "_rejects_forced_tool_choice": {
+  "type": "function",
+  "signature": "(model: str) -> bool"
+ },
+ "_repair_json": {
+  "type": "function",
+  "signature": "(text: str) -> str"
+ },
+ "_rescue_trailing_context": {
+  "type": "function",
+  "signature": "(operations: list, change_type: str = 'modify') -> list"
+ },
+ "_resolve_key": {
+  "type": "function",
+  "signature": "(user_id: str, key_type: str) -> str"
+ },
+ "_resolve_search_multifile": {
+  "type": "function",
+  "signature": "(terms: list, symbol_maps_by_name: dict, file_content_lookup: dict) -> str"
+ },
+ "_resolve_search_terms": {
+  "type": "function",
+  "signature": "(terms: list, symbol_map, file_content: str) -> list"
+ },
+ "_retry_truncated_edit": {
+  "type": "function",
+  "signature": "(aclient, arch_model: str, filename: str, symbol_name: str, file_content: str, smap, user_request: str, session_id: str = '', user_id: str = '') -> str | None"
+ },
+ "_retry_truncated_newfile": {
+  "type": "function",
+  "signature": "(aclient, arch_model: str, filename: str, user_request: str, session_id: str = '', user_id: str = '') -> str | None"
+ },
+ "_rnd_dlog": {
+  "type": "module"
+ },
+ "_run_claude_direct_rewrite": {
+  "type": "function",
+  "signature": "(file_content: str, filename: str, change_description: str, new_logic: str, architect_plan: dict, anthropic_key: str, model: str) -> dict"
+ },
+ "_run_gpt_direct_rewrite": {
+  "type": "function",
+  "signature": "(file_content: str, filename: str, change_description: str, new_logic: str, architect_plan: dict, user_id: str, model: str) -> dict"
+ },
+ "_run_qa_for_new_file": {
+  "type": "function",
+  "signature": "(file_result: dict, codebase_context: str, user_id: str = '') -> dict"
+ },
+ "_run_tests_inline": {
+  "type": "function",
+  "signature": "(patched_files: dict, session_id: str) -> dict"
+ },
+ "_safe_claude_call": {
+  "type": "function",
+  "signature": "(aclient_inst, *, model: str, desired_text_tokens: int, thinking_budget: int | None = None, retry_on_starve: bool = True, **kwargs)"
+ },
+ "_safe_claude_call_refusal_fallback": {
+  "type": "function",
+  "signature": "(aclient_inst, *, model: str, fallback_model: str = 'claude-sonnet-5', **kwargs)"
+ },
+ "_safe_claude_call_sync": {
+  "type": "function",
+  "signature": "(sync_client, *, model: str, desired_text_tokens: int, thinking_budget: int | None = None, retry_on_starve: bool = True, **kwargs)"
+ },
+ "_salvage_fields_from_truncated_json": {
+  "type": "function",
+  "signature": "(raw_text: str) -> dict"
+ },
+ "_save_credit_pause": {
+  "type": "function",
+  "signature": "(*, session_id: 'str', user_id: 'str', user_request: 'str', remaining_plan: 'list', completed_edit_blocks: 'list | None' = None, completed_new_file_blocks: 'list | None' = None, held_grok_writes: 'list | None' = None, file_content_snapshot: 'dict | None' = None, error_message: 'str' = '', dlog=None) -> 'Optional[str]'"
+ },
+ "_score_file_relevance": {
+  "type": "function",
+  "signature": "(sf: dict, smap, user_request: str, terms: list) -> int"
+ },
+ "_score_symbol_relevance": {
+  "type": "function",
+  "signature": "(sym, terms: list) -> int"
+ },
+ "_should_use_ollama": {
+  "type": "function",
+  "signature": "(model: Optional[str] = None, user_id: str = '') -> bool"
+ },
+ "_smart_code_context": {
+  "type": "function",
+  "signature": "(fname: str, content: str, smap, user_request: str, max_code_lines: int = 300) -> str"
+ },
+ "_sse_line": {
+  "type": "function",
+  "signature": "(obj) -> str"
+ },
+ "_stream_and_collect": {
+  "type": "function",
+  "signature": "(aclient, **kwargs)"
+ },
+ "_strip_internal_keys": {
+  "type": "function",
+  "signature": "(messages: list) -> list"
+ },
+ "_superseded_tail_reason": {
+  "type": "function",
+  "signature": "(symbol_code: str, old_code: str, new_code: str)"
+ },
+ "_supports_thinking": {
+  "type": "function",
+  "signature": "(model: str) -> bool"
+ },
+ "_uses_adaptive_thinking": {
+  "type": "function",
+  "signature": "(model: str) -> bool"
+ },
+ "_uuid_dlog": {
+  "type": "module"
+ },
+ "_verify_cannot_anchor_claim": {
+  "type": "function",
+  "signature": "(reason_text: str, qa_summary_text: str, file_text: str) -> list"
+ },
+ "analyze_and_plan": {
+  "type": "function",
+  "signature": "(file_path: str, file_content: str, user_request: str, session_id: Optional[str] = None, user_id: str = '') -> models.schemas.SurgicalAnalyzeResponse"
+ },
+ "analyze_and_plan_stream": {
+  "type": "function",
+  "signature": "(file_path: str, file_content: str, user_request: str, session_id: Optional[str] = None, project_memory: Optional[str] = None, pinned_context: Optional[list] = None, user_id: str = '')"
+ },
+ "analyze_multi_file": {
+  "type": "function",
+  "signature": "(file_paths: list, file_contents: dict, user_request: str, session_id=None, user_id: str = '')"
+ },
+ "ast": {
+  "type": "module"
+ },
+ "asyncio": {
+  "type": "module"
+ },
+ "attribute_tsc_errors_to_indices": {
+  "type": "function",
+  "signature": "(composed: str, applied_new_codes: list, errors: list) -> dict"
+ },
+ "build_filereq_search_variants": {
+  "type": "function",
+  "signature": "(fn: str)"
+ },
+ "check_filereq_hard_limit": {
+  "type": "function",
+  "signature": "(fnames_req, file_req_hard_counts, max_hard_retries: int = 4)"
+ },
+ "claude_cache_control": {
+  "type": "function",
+  "signature": "() -> dict"
+ },
+ "claude_system_blocks": {
+  "type": "function",
+  "signature": "(text: str) -> list"
+ },
+ "compose_symbol_edits": {
+  "type": "function",
+  "signature": "(orig_full: str, edits: list, apply_fn)"
+ },
+ "compute_plan_execute_window": {
+  "type": "function",
+  "signature": "(file_lines: list, symbol_start: int, symbol_end: int, change_description: str = '', max_window: int = 300, edge_padding: int = 50) -> dict"
+ },
+ "copy": {
+  "type": "module"
+ },
+ "decrypt_api_key": {
+  "type": "function",
+  "signature": "(ciphertext)"
+ },
+ "diff_introduced_errors": {
+  "type": "function",
+  "signature": "(orig_errs: list, new_errs: list) -> list"
+ },
+ "difflib": {
+  "type": "module"
+ },
+ "expand_plan_execute_window_for_declarations": {
+  "type": "function",
+  "signature": "(file_lines: list, window: dict, symbol_start: int, symbol_end: int, change_description: str = '', expand_budget: int = 200) -> dict"
+ },
+ "file_not_found_message": {
+  "type": "function",
+  "signature": "(name: str, cands: list, repo_open: bool) -> str"
+ },
+ "filereq_path_matches": {
+  "type": "function",
+  "signature": "(path: str, acceptable_basenames: set, allow_barrel: bool, stem: str) -> bool"
+ },
+ "get_grok_client": {
+  "type": "function",
+  "signature": "(user_id: str = '', dlog=None, session_id: str = '')"
+ },
+ "get_setting": {
+  "type": "function",
+  "signature": "(key: str, default: str = '') -> str"
+ },
+ "get_user_api_key": {
+  "type": "function",
+  "signature": "(user_id: str, key_type: str) -> str"
+ },
+ "grok_429_user_message": {
+  "type": "function",
+  "signature": "(kind: str, dlog=None) -> str"
+ },
+ "grok_natural_system": {
+  "type": "function",
+  "signature": "()"
+ },
+ "httpx": {
+  "type": "module"
+ },
+ "json": {
+  "type": "module"
+ },
+ "logger": {
+  "type": "Logger"
+ },
+ "logging": {
+  "type": "module"
+ },
+ "normalize_plan_new_file": {
+  "type": "function",
+  "signature": "(raw: str, filename: str) -> str"
+ },
+ "openai_prompt_cache_kwargs": {
+  "type": "function",
+  "signature": "(model: str, session_id: str = '') -> dict"
+ },
+ "parser": {
+  "type": "ASTParser"
+ },
+ "pick_no_edits_notice": {
+  "type": "function",
+  "signature": "(hit_agent_max_turns: bool, has_skipped_changes: bool, normal_buf: str, full_response: str, agent_max_turns: int)"
+ },
+ "re": {
+  "type": "module"
+ },
+ "recover_stopped_context_tag": {
+  "type": "function",
+  "signature": "(state, full_response, tag_buf, tag_defs, capture)"
+ },
+ "rename_openai_max_tokens": {
+  "type": "function",
+  "signature": "(kwargs: dict, model: str = '') -> dict"
+ },
+ "resolve_chat_file": {
+  "type": "function",
+  "signature": "(name: str, lookup: dict)"
+ },
+ "resolve_file_request_batch": {
+  "type": "function",
+  "signature": "(fnames_req, requested_files, user_supplied_files, same_name_retries, max_same_file_retries: int = 1, max_file_req_total: int = 15)"
+ },
+ "run_architect": {
+  "type": "function",
+  "signature": "(symbol_map: models.schemas.SymbolMap, user_request: str, file_content: str, model: Optional[str] = None, user_id: str = '') -> models.schemas.ArchitectPlan"
+ },
+ "run_chat": {
+  "type": "function",
+  "signature": "(messages: list, file_content: Optional[str] = None, symbol_context: Optional[str] = None, model: Optional[str] = None, pinned_context: Optional[list] = None, project_memory: Optional[str] = None, user_id: str = '') -> str"
+ },
+ "run_chat_stream": {
+  "type": "function",
+  "signature": "(messages: list, file_content: Optional[str] = None, symbol_context: Optional[str] = None, model: Optional[str] = None, pinned_context: Optional[list] = None, project_memory: Optional[str] = None, user_id: str = '', session_id: Optional[str] = None, session_files: Optional[list] = None, mode: Optional[str] = None, web_search_enabled: bool = False, client_inbox=None, steer_inbox=None)"
+ },
+ "run_file_creator": {
+  "type": "function",
+  "signature": "(file_spec: dict, codebase_context: str, user_id: str = '') -> dict"
+ },
+ "run_impact_analysis": {
+  "type": "function",
+  "signature": "(symbol_path: str, file_path: str, file_content: str, workspace_path: str = None)"
+ },
+ "run_natural_pipeline_stream": {
+  "type": "function",
+  "signature": "(session_files: list, user_request: str, conversation_history: list, session_id: str = None, project_memory: str = None, session_summary: str = '', user_id: str = '', client_inbox=None, steer_inbox=None, is_agent_task: bool = False, answer_only: bool = False, web_search_enabled: bool = False, forced_edit_plan: list = None, resume_completed_edit_blocks: list = None, resume_completed_new_file_blocks: list = None, resume_held_grok_writes: list = None, resume_file_content_snapshot: dict = None, resume_pause_id: str = None, plan_run_id: str = None, segment_budget_s: float | None = None, plan_step_timeouts: dict | None = None)"
+ },
+ "run_qa_agent": {
+  "type": "function",
+  "signature": "(original_code: str, new_code: str, change_description: str, new_logic: str, symbol_path: str, filename: str, other_files_context: str, session_id: str = '', user_id: str = '', architect_risks: list = None, targeted_context: str = '', qa_feedback: dict = None, same_run_context: str = '') -> dict"
+ },
+ "run_qa_for_changes": {
+  "type": "function",
+  "signature": "(changes, file_content: str, user_request: str, anthropic_key: str, model: str, user_id: str = '', qa_feedback: dict = None) -> dict"
+ },
+ "run_smart_pipeline_stream": {
+  "type": "function",
+  "signature": "(session_files: list, user_request: str, conversation_history: list, session_id: str = None, project_memory: str = None, session_summary: str = '', user_id: str = '', steer_inbox=None)"
+ },
+ "run_surgeon": {
+  "type": "function",
+  "signature": "(symbol: models.schemas.SymbolInfo, target: models.schemas.ChangeTarget, file_content: str, model: Optional[str] = None, user_id: str = '', architect_risks: list = None, linter_feedback: list = None, extra_context: str = '', qa_feedback: dict = None, forbid_noop: bool = False) -> tuple"
+ },
+ "separate_turn_prose": {
+  "type": "function",
+  "signature": "(content: str, *, break_pending: bool, needs_break: bool) -> tuple"
+ },
+ "should_defer_no_fixes_for_collapse": {
+  "type": "function",
+  "signature": "(collapse_hint: dict, bonus_used: bool, retry_round: int, max_retries: int) -> bool"
+ },
+ "should_try_path_l_linesplice": {
+  "type": "function",
+  "signature": "(*, accepted, has_new_code: bool, has_old_code: bool, has_edit_lines: bool, has_winfo: bool, windowed_attempted: bool) -> bool"
+ },
+ "strip_unsupported_params": {
+  "type": "function",
+  "signature": "(kwargs, dlog=None, session_id: str = '', user_id: str = '')"
+ },
+ "time": {
+  "type": "module"
+ },
+ "uuid": {
+  "type": "module"
+ },
+ "wrong_symbol_reason": {
+  "type": "function",
+  "signature": "(symbol_name: str, new_code: str, symbol_code: str = '')"
+ }
+}

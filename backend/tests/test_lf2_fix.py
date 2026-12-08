@@ -11,6 +11,7 @@ These tests exercise the REAL pure helpers (_apply_snippet_to_symbol, _fragment_
 _compute_target_element) extracted verbatim from pipeline.py, plus a faithful replica of
 the QA-fix-loop handler decision so the accept/reject policy is locked in.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import os
 import types
@@ -23,7 +24,7 @@ import types
 # tests/test_safe_claude_call.py: pull the exact shipped functions straight
 # out of pipeline.py, so there's no separate artifact to go stale or get lost.
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_PIPELINE = os.path.normpath(os.path.join(_HERE, "..", "services", "pipeline.py"))
+# _PIPELINE migrated — use pipeline_source()
 _FUNCS_TO_EXTRACT = [
     "_apply_snippet_to_symbol",
     "_fragment_reason",
@@ -42,7 +43,7 @@ _FUNCS_TO_EXTRACT = [
 
 
 def _extract_helpers():
-    src = open(_PIPELINE, encoding="utf-8").read()
+    src = pipeline_source()
     tree = ast.parse(src)
     ns = {
         "_dlog": lambda *a, **kw: None,

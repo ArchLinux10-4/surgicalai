@@ -1,6 +1,7 @@
 """AWS CLI runner: key shape, shell rejection, env vs argv. No live AWS calls."""
 from __future__ import annotations
 
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import asyncio
 import json
 import os
@@ -145,7 +146,7 @@ def test_aws_agent_guidance_states_call_and_result_contract():
 
 def test_ask_plan_edit_agent_and_grok_use_shared_guidance():
     services = os.path.join(_BACKEND, "services")
-    pipeline = open(os.path.join(services, "pipeline.py"), encoding="utf-8").read()
+    pipeline = pipeline_source()
     grok = open(os.path.join(services, "grok_agent_tools.py"), encoding="utf-8").read()
     assert pipeline.count("aws_agent_guidance") >= 2
     # Full guidance lives in the system suffix only. The tool schema is two lines.

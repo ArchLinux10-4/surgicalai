@@ -40,13 +40,14 @@ These tests assert:
      provably UNCHANGED: a correction with no file_level fields whose
      new_code does not mention the target symbol is still rejected.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import pathlib
 
 from services.pipeline import _apply_file_level_insertion, wrong_symbol_reason
 
-_SRC_PATH = pathlib.Path(__file__).parent.parent / "services" / "pipeline.py"
-_SRC = _SRC_PATH.read_text()
+# _SRC_PATH migrated — use pipeline_source()
+_SRC = pipeline_source()
 
 
 # ── Faithful reconstruction of session e1ee32f5's main.jsx (from the trace) ──

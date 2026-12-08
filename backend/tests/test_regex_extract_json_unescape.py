@@ -15,17 +15,18 @@ Uses the same in-repo AST-extraction pattern as test_lf2_fix.py /
 test_safe_claude_call.py: pulls the exact shipped functions straight out
 of pipeline.py so there is no separate artifact to go stale.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import os
 import types
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_PIPELINE = os.path.normpath(os.path.join(_HERE, "..", "services", "pipeline.py"))
+# _PIPELINE migrated — use pipeline_source()
 _FUNCS_TO_EXTRACT = ["_json_unescape_string", "_regex_extract_edit_block"]
 
 
 def _extract_helpers():
-    src = open(_PIPELINE, encoding="utf-8").read()
+    src = pipeline_source()
     tree = ast.parse(src)
     ns = {"_dlog": lambda *a, **kw: None}
     for node in ast.iter_child_nodes(tree):

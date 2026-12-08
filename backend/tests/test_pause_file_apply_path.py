@@ -31,6 +31,7 @@ The fix has three independent layers, each covered below:
   2. recover `file_id` by filename when a producer still fails to persist;
   3. answer an empty file id with 400 instead of silently redirecting.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import os
 import shutil
 import sys
@@ -43,7 +44,7 @@ sys.path.insert(0, _BACKEND_DIR)
 
 from auth_test_utils import fake_request  # noqa: E402
 
-_PIPELINE_PATH = os.path.join(_BACKEND_DIR, "services", "pipeline.py")
+# _PIPELINE_PATH migrated — use pipeline_source()
 
 
 @pytest.fixture()
@@ -54,8 +55,11 @@ def isolated_db(monkeypatch):
     so the whole import chain that binds to it must be dropped and re-imported
     after HOME is patched (same approach as test_file_version_history.py).
     """
+    from module_isolation import restore_chain, snapshot_chain
+
     tmp_home = tempfile.mkdtemp(prefix="surgicalai_test_home_")
     monkeypatch.setenv("HOME", tmp_home)
+    saved = snapshot_chain()
     for mod in list(sys.modules):
         if (mod in ("database", "routers", "services")
                 or mod.startswith("routers.")
@@ -66,8 +70,11 @@ def isolated_db(monkeypatch):
     _database.init_db()
     from routers import session_files as _session_files
     from services import session_file_store as _store
-    yield _database, _session_files, _store
-    shutil.rmtree(tmp_home, ignore_errors=True)
+    try:
+        yield _database, _session_files, _store
+    finally:
+        restore_chain(saved)
+        shutil.rmtree(tmp_home, ignore_errors=True)
 
 
 def _row_count(database, session_id, filename):
@@ -270,8 +277,7 @@ def test_duplicate_filename_in_one_session_is_rejected_by_the_db(isolated_db):
 # ── Source guards: keep the defect from growing back ────────────────────────
 
 def _pipeline_source():
-    with open(_PIPELINE_PATH, encoding="utf-8") as fh:
-        return fh.read()
+    return pipeline_source()
 
 
 def test_pause_handler_no_longer_builds_an_idless_stub_entry():

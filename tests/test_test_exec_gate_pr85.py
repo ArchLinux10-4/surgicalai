@@ -7,6 +7,10 @@ These tests exercise the REAL shipped source of `_assemble_patched_file_map` and
 
 Run:  python -m pytest tests/test_test_exec_gate_pr85.py -q
 """
+import sys as _sys_ps
+from pathlib import Path as _Path_ps
+_sys_ps.path.insert(0, str(_Path_ps(__file__).resolve().parents[1] / 'backend' / 'tests'))
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import asyncio
 import os
@@ -15,11 +19,11 @@ import sys
 import pytest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_PIPELINE = os.path.normpath(os.path.join(_HERE, "..", "backend", "services", "pipeline.py"))
+# _PIPELINE migrated — use pipeline_source()
 
 
 def _load(*names):
-    src = open(_PIPELINE, encoding="utf-8").read()
+    src = pipeline_source()
     tree = ast.parse(src)
     ns = {}
     for node in ast.walk(tree):

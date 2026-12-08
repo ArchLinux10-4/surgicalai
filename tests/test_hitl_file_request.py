@@ -18,6 +18,10 @@ Two layers are covered:
      through the WS transport (shim + concurrent receiver) while leaving the
      single-pass / offline signatures untouched.
 """
+import sys as _sys_ps
+from pathlib import Path as _Path_ps
+_sys_ps.path.insert(0, str(_Path_ps(__file__).resolve().parents[1] / 'backend' / 'tests'))
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import asyncio
 import os
@@ -25,7 +29,7 @@ import time
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_PIPELINE = os.path.normpath(os.path.join(_HERE, "..", "backend", "services", "pipeline.py"))
+# _PIPELINE migrated — use pipeline_source()
 _CHAT = os.path.normpath(os.path.join(_HERE, "..", "backend", "routers", "chat.py"))
 
 
@@ -46,7 +50,7 @@ def _extract_nested_async(src, name):
 def _make_await_user_file(client_inbox, *, wait_timeout=1.0, over_budget=False):
     """Exec the real _await_user_file with stubbed closure globals and return
     a bound callable. All free variables it references are supplied here."""
-    src = _read(_PIPELINE)
+    src = pipeline_source()
     fn_src = _extract_nested_async(src, "_await_user_file")
     events = []
 
@@ -61,7 +65,7 @@ def _make_await_user_file(client_inbox, *, wait_timeout=1.0, over_budget=False):
         "FILE_WAIT_TIMEOUT_S": wait_timeout,
         "_pipeline_over_budget": (lambda: over_budget),
     }
-    exec(compile(fn_src, _PIPELINE, "exec"), ns)
+    exec(compile(fn_src, "<pipeline>", "exec"), ns)
     return ns["_await_user_file"], events
 
 
@@ -202,7 +206,7 @@ class AwaitUserFileFunctional(unittest.IsolatedAsyncioTestCase):
 class PipelineSourceStructure(unittest.TestCase):
 
     def setUp(self):
-        self.src = _read(_PIPELINE)
+        self.src = pipeline_source()
 
     def test_signature_has_client_inbox(self):
         self.assertIn("client_inbox=None", self.src)

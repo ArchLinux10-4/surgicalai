@@ -60,13 +60,14 @@ follow-up text from the trace, and assert (via source inspection) that
 the safety-net guard is unconditionally reachable — not just added inside
 a branch that can be skipped the same way the original bug was.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import pathlib
 import re
 
 from services.pipeline import _extract_edit_blocks, _fetch_requested_files_context
 
-_SRC_PATH = pathlib.Path(__file__).parent.parent / "services" / "pipeline.py"
-_SRC = _SRC_PATH.read_text()
+# _SRC_PATH migrated — use pipeline_source()
+_SRC = pipeline_source()
 
 # ── Verbatim follow-up response text from the real trace ────────────────────
 _REAL_FILEREQ_FOLLOWUP = (

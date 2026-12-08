@@ -1,4 +1,5 @@
 """Plan-step live forwarding. Sync tests; the container has no pytest-asyncio."""
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import asyncio
 import inspect
 from pathlib import Path
@@ -354,7 +355,7 @@ def test_step_stream_uses_are_guarded():
 def test_execute_task_still_forwards_live_edits_and_the_call_stays_single():
     chat = Path(__file__).resolve().parents[1].joinpath("routers", "chat.py").read_text()
     assert 'elif _ct in ("edit_live", "build_edit")' in chat
-    src = Path(__file__).resolve().parents[1].joinpath("services", "pipeline.py").read_text()
+    src = pipeline_source()
     scoped = src[src.index("async def run_natural_pipeline_stream"):]
     assert scoped.count("_execute_single_edit(") == 1
     assert "_edit_task = asyncio.ensure_future(_edit_coro)" in scoped

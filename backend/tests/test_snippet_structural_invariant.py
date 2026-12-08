@@ -20,6 +20,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from pipeline_source import pipeline_source  # noqa: E402
 from services.pipeline import (  # noqa: E402
     _apply_snippet_to_symbol,
     _finalize_snippet_apply,
@@ -293,7 +294,7 @@ def test_finalize_promotes_when_complete():
 
 def test_pipeline_wires_finalize_on_option_a_and_path2():
     from services import pipeline as p
-    src = inspect.getsource(p)
+    src = pipeline_source()
     assert "_finalize_snippet_apply" in src
     # Option A and Path 2 must go through finalize (via _apply_snippet_to_symbol
     # return path or explicit call).

@@ -1,0 +1,173 @@
+{
+  "order": [
+    "common",
+    "file_manifest",
+    "file_requests",
+    "file_context",
+    "model_caps",
+    "llm_calls",
+    "prompts",
+    "chat_stream",
+    "json_repair",
+    "plan_window",
+    "qa",
+    "snippet_apply",
+    "natural_pipeline",
+    "tool_specs",
+    "smart_pipeline"
+  ],
+  "allowed_imports": {
+    "common": [],
+    "file_manifest": ["common"],
+    "file_requests": ["common"],
+    "file_context": ["common", "file_manifest", "file_requests"],
+    "model_caps": ["common"],
+    "llm_calls": ["common", "model_caps"],
+    "prompts": ["common"],
+    "chat_stream": ["common", "file_context", "file_requests", "llm_calls", "model_caps", "prompts"],
+    "json_repair": ["common"],
+    "plan_window": [],
+    "qa": ["common", "json_repair", "llm_calls", "prompts"],
+    "snippet_apply": ["common"],
+    "natural_pipeline": [
+      "common", "file_context", "file_manifest", "file_requests", "json_repair",
+      "llm_calls", "model_caps", "plan_window", "prompts", "qa", "snippet_apply"
+    ],
+    "tool_specs": [],
+    "smart_pipeline": [
+      "common", "file_context", "file_manifest", "json_repair", "llm_calls",
+      "model_caps", "prompts", "qa", "snippet_apply", "tool_specs"
+    ]
+  },
+  "names": {
+    "common": [
+      "logger", "_DLOG_PATH", "_DLOG_MAX_BYTES", "_DLOG_EXPIRE_DAYS",
+      "_sse_line", "_dlog", "AsyncAnthropic", "HAS_ANTHROPIC",
+      "_google_genai", "_google_types", "HAS_GOOGLE_GENAI", "parser",
+      "HISTORY_WINDOW", "TEXT_SEARCH_WINDOW", "SYMBOL_FOCUS_WINDOW",
+      "LARGE_FILE_WINDOW", "_DEFAULT_ARCH_MODEL"
+    ],
+    "model_caps": [
+      "_MODEL_MAX_OUTPUT", "_MAX_OUTPUT_DEFAULT", "_max_output_tokens",
+      "NO_TEMPERATURE_MODELS", "REASONING_EFFORT_MODELS", "_GPT62_MODELS",
+      "_GPT_TOOLS_EFFORT_REJECTED_RE", "_chat_rejects_tools_with_effort",
+      "_GPT6_TOOLS_REQUIRE_NONE_EFFORT", "_is_claude_model", "_is_gemini_model",
+      "_is_gpt_model", "_THINKING_CAPABLE_PATTERNS", "_THINKING_EXCLUDED_MODELS",
+      "_ADAPTIVE_THINKING_MODELS", "_NO_FORCED_TOOL_CHOICE_MODELS",
+      "_NO_XHIGH_EFFORT_MODELS", "_supports_thinking", "_uses_adaptive_thinking",
+      "_STRICT_UNSUPPORTED_SCHEMA_KEYS", "_rejects_forced_tool_choice",
+      "_claude_tool_choice_kwargs", "_get_thinking_kwargs", "_get_effort_kwargs",
+      "_bounded_thinking_params", "_is_starved"
+    ],
+    "llm_calls": [
+      "_CORRECTION_INPUT_CHAR_BUDGET", "_fit_correction_messages",
+      "_stream_and_collect", "_iter_openai_stream_chunks", "_safe_claude_call",
+      "_QA_REFUSAL_FALLBACK_MODEL", "_QARefusalError", "_is_refusal_response",
+      "_safe_claude_call_refusal_fallback", "_safe_claude_call_sync",
+      "_extract_claude_text", "_resolve_key", "_get_anthropic_key",
+      "_friendly_error", "rename_openai_max_tokens", "_chat_create",
+      "_has_internal_keys", "_strip_internal_keys", "_get_client",
+      "_get_gemini_key", "_get_client_for_model", "_should_use_ollama",
+      "_ollama_chat", "_record_gemini_stream_usage", "_gemini_metered",
+      "_record_ollama_stream_usage"
+    ],
+    "prompts": [
+      "CHAT_PERSONA", "ARCHITECT_SYSTEM", "SURGEON_SYSTEM", "SURGEON_TOOL_USE_SYSTEM",
+      "CLAUDE_EDITOR_SYSTEM", "_DIAGNOSIS_KEYWORDS", "_DIAGNOSIS_SECTION",
+      "_SPREADSHEET_SECTION", "_NATURAL_DATA_SECTION", "_CODE_QUALITY_SECTION",
+      "_build_architect_system", "SMART_ARCHITECT_SYSTEM", "QA_CREATE_SYSTEM",
+      "FILE_CREATOR_SYSTEM", "QA_SYSTEM", "_NATURAL_HEAD", "_NATURAL_BEFORE_LADDER",
+      "_NATURAL_AFTER_LADDER", "_natural_tag", "_assemble_natural",
+      "grok_natural_system", "_NATURAL_TAG", "_NATURAL_TAIL", "NATURAL_SYSTEM"
+    ],
+    "file_requests": [
+      "_looks_like_filename", "_parse_filereq_content", "resolve_chat_file",
+      "file_not_found_message", "_parse_search_content", "_clean_history_version",
+      "_parse_history_content", "pick_no_edits_notice", "CONTEXT_TAG_KINDS",
+      "CLAUDE_CONTEXT_TAG_KINDS", "recover_stopped_context_tag",
+      "resolve_file_request_batch", "check_filereq_hard_limit",
+      "_FILEREQ_EXT_SWAP", "_FILEREQ_BARREL_NAMES", "build_filereq_search_variants",
+      "filereq_path_matches", "_parse_plan_content", "_recover_stopped_plan_tag",
+      "_looks_like_edit_block", "_eos_recover_blocks", "_clean_history_content",
+      "_extract_edit_blocks"
+    ],
+    "file_manifest": [
+      "_file_content_hash", "_ensure_file_manifest_table", "_mark_files_full_shown",
+      "_FILE_NEW", "_FILE_MODIFIED", "_FILE_UNCHANGED", "_FILE_LISTED_ONLY",
+      "_humanize_elapsed", "_classify_session_files", "_file_status_badge"
+    ],
+    "file_context": [
+      "_react_grep_cache", "_extract_search_terms", "_grep_relevant_sections",
+      "_resolve_search_terms", "_build_creator_user_msg",
+      "_build_codebase_context_for_creator", "_score_symbol_relevance",
+      "_smart_code_context", "_build_focused_window", "_fuzzy_find_symbol",
+      "_build_symbol_correction", "_score_file_relevance",
+      "_build_natural_file_context", "_fetch_requested_files_context",
+      "_resolve_search_multifile"
+    ],
+    "chat_stream": [
+      "run_chat", "_ASK_PLAN_GH_WRITE_TOOLS", "_gh_prompt_bits",
+      "_ask_plan_build_tool_instructions", "_ask_plan_strip_tool_tags",
+      "_ask_plan_execute_tool_round", "run_chat_stream"
+    ],
+    "json_repair": [
+      "_extract_json_from_text", "_salvage_fields_from_truncated_json",
+      "_json_unescape_string", "_regex_extract_edit_block", "_repair_json",
+      "_build_architect_checkpoint_resolved", "normalize_plan_new_file",
+      "_infer_new_file_from_raw"
+    ],
+    "plan_window": [
+      "PLAN_EXECUTE_MAX_WINDOW", "PLAN_EXECUTE_DECL_EXPAND_BUDGET",
+      "compute_plan_execute_window", "_description_idents",
+      "_camel_token_permutations", "_find_decl_lines_in_symbol",
+      "expand_plan_execute_window_for_declarations"
+    ],
+    "qa": [
+      "MAX_QA_RETRIES", "attribute_tsc_errors_to_indices", "diff_introduced_errors",
+      "wrong_symbol_reason", "run_qa_for_changes", "_run_qa_for_new_file",
+      "_run_tests_inline", "_rescue_trailing_context", "_qa_fallback_from_prose",
+      "run_qa_agent", "_log_qa_result", "ComplianceTracker",
+      "_verify_cannot_anchor_claim"
+    ],
+    "snippet_apply": [
+      "_compute_target_element", "_make_diff", "_apply_snippet_to_symbol",
+      "_locate_snippet_in_text", "_filter_correction_edits",
+      "_mw_window_content_loss", "_mw_window_content_duplication",
+      "_mw_window_content_gain", "MAX_FUZZY_SCAN_LINES", "_locate_snippet_fuzzy",
+      "_apply_fuzzy_splice", "INTENTIONAL_DELETE_MAX_SPAN",
+      "_new_code_is_delete_residue", "_is_intentional_line_deletion",
+      "_line_splice_would_lose_content", "_plan_chain_splice_method",
+      "should_defer_no_fixes_for_collapse", "_apply_snippet_by_lines",
+      "should_try_path_l_linesplice", "_apply_correction_line_splice",
+      "_number_lines", "_find_changed_window", "_find_changed_windows",
+      "_extract_local_declared_identifiers", "_extract_qa_reference_lines",
+      "_build_cross_edit_context", "_augment_windows_with_qa_refs",
+      "_apply_line_targeted_fixes", "_fragment_reason", "_bracket_balance_reason",
+      "_VOID_HTML_TAGS", "_iter_html_jsx_tag_events", "_html_jsx_tag_nets",
+      "_html_jsx_closer_counts", "_delimiter_parity_reason",
+      "_superseded_tail_reason", "_post_splice_structure_reason",
+      "_finalize_snippet_apply", "compose_symbol_edits",
+      "_apply_file_level_insertion"
+    ],
+    "tool_specs": [
+      "SURGEON_TOOLS_ANTHROPIC", "SURGEON_TOOLS_OPENAI", "AGENTIC_TOOLS_V2",
+      "_ARCH_SEARCH_TOOLS_EXT", "_GH_CTX_TOOLS_EXT", "_github_context_tools_flag",
+      "_P12_TOOLS", "_P13_TOOLS", "CORRECTION_TOOLS",
+      "_anthropic_to_openai_tools", "AGENTIC_TOOLS_V2_OPENAI",
+      "CORRECTION_TOOLS_OPENAI"
+    ],
+    "smart_pipeline": [
+      "run_architect", "_extract_new_js_code", "_is_script_injection_issue",
+      "_find_script_close_line", "_fetch_semantic_context", "run_surgeon",
+      "_build_claude_context", "analyze_and_plan_stream", "analyze_multi_file",
+      "run_impact_analysis", "analyze_and_plan", "run_file_creator",
+      "_run_claude_direct_rewrite", "_run_gpt_direct_rewrite",
+      "run_smart_pipeline_stream"
+    ],
+    "natural_pipeline": [
+      "_retry_truncated_edit", "_retry_truncated_newfile", "_PlanSymbolNotFound",
+      "_PlanStepTimeout", "_execute_single_new_file", "_execute_single_edit",
+      "run_natural_pipeline_stream"
+    ]
+  }
+}

@@ -30,11 +30,12 @@ edit_start_line/edit_end_line from the parsed correction, and must call
 _apply_snippet_by_lines for the un-windowed case BEFORE falling through
 to the full-replacement fragment check.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import pathlib
 
-_SRC_PATH = pathlib.Path(__file__).parent.parent / "services" / "pipeline.py"
-_SRC = _SRC_PATH.read_text()
+# _SRC_PATH migrated — use pipeline_source()
+_SRC = pipeline_source()
 
 
 def test_corrected_edit_start_end_line_are_extracted_from_parsed_correction():

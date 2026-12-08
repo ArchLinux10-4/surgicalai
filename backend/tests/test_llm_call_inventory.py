@@ -8,16 +8,49 @@
 import re
 from pathlib import Path
 
+from pipeline_source import is_split, pipeline_files
+
 _BACKEND = Path(__file__).resolve().parent.parent
 _SKIP_TOP = {"tests", ".venv", "venv", "node_modules"}
+_PKG_INIT = _BACKEND / "services" / "pipeline" / "__init__.py"
+# Same single entry whether the monolith is still pipeline.py or was just git-mv'd.
+_MONO_KEY = "services/pipeline/__init__.py" if _PKG_INIT.is_file() else "services/pipeline.py"
+
+_RAW_PIPELINE = (
+    {
+        "services/pipeline/llm_calls.py": (
+            "Ollama and Gemini usage recorders; metered via usage_meter", True,
+        ),
+        "services/pipeline/chat_stream.py": (
+            "Gemini native stream, wrapped in _gemini_metered", False,
+        ),
+        "services/pipeline/smart_pipeline.py": (
+            "Gemini native stream, wrapped in _gemini_metered", False,
+        ),
+    }
+    if is_split()
+    else {
+        _MONO_KEY: (
+            "Gemini native (metered via _gemini_metered) and Ollama (metered, cost 0)",
+            True,
+        ),
+    }
+)
 
 # --- 1. raw HTTP sites ------------------------------------------------------
 # file -> (reason, must_reference_usage_meter)
 RAW_HTTP_ALLOWLIST: dict[str, tuple[str, bool]] = {
-    "routers/images.py": ("Image Studio Responses API over httpx; metered via record_openai_response_usage", True),
-    "services/pipeline.py": ("Gemini native (metered via _gemini_metered) and Ollama (metered, cost 0)", True),
-    "services/offline/offline_client.py": ("Ollama offline client: local and free, intentionally unmetered", False),
-    "services/offline/offline_tools.py": ("Ollama tool loop: local and free, intentionally unmetered", False),
+    "routers/images.py": (
+        "Image Studio Responses API over httpx; metered via record_openai_response_usage",
+        True,
+    ),
+    "services/offline/offline_client.py": (
+        "Ollama offline client: local and free, intentionally unmetered", False,
+    ),
+    "services/offline/offline_tools.py": (
+        "Ollama tool loop: local and free, intentionally unmetered", False,
+    ),
+    **_RAW_PIPELINE,
 }
 
 
@@ -51,7 +84,9 @@ def test_no_unlisted_raw_llm_http():
         for i, line in enumerate(text.splitlines(), 1):
             if _is_raw_llm_line(line):
                 bad.append(f"{rel}:{i}")
-    assert not bad, f"Raw LLM call outside the allowlist; meter it via usage_meter.record_manual: {bad}"
+    assert not bad, (
+        f"Raw LLM call outside the allowlist; meter it via usage_meter.record_manual: {bad}"
+    )
 
 
 def test_allowlisted_raw_sites_that_claim_metering_really_meter():
@@ -59,12 +94,29 @@ def test_allowlisted_raw_sites_that_claim_metering_really_meter():
     for rel, (_reason, must_meter) in RAW_HTTP_ALLOWLIST.items():
         assert rel in files, f"stale allowlist entry: {rel}"
         if must_meter:
-            assert "usage_meter" in files[rel], f"{rel} is allowlisted as metered but never calls usage_meter"
+            assert "usage_meter" in files[rel], (
+                f"{rel} is allowlisted as metered but never calls usage_meter"
+            )
+    for path in pipeline_files(include_init=False):
+        for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if "generate_content_stream" in line:
+                assert "_gemini_metered(" in line, (
+                    f"{path.name}:{i} generate_content_stream must be wrapped in _gemini_metered"
+                )
 
 
 # --- 2. SDK client construction --------------------------------------------
 _SDK_CTOR = re.compile(r"\b(AsyncAnthropic|Anthropic|AsyncOpenAI|OpenAI)\(")
 _CTX_HELPERS = ("set_usage_context", "usage_scope", "usage_purpose", "usage_probe")
+_INHERIT = "inherits: runs inside chat.py generators that call set_usage_context first"
+_SDK_PIPELINE = (
+    {
+        f"services/pipeline/{m}.py": _INHERIT
+        for m in ("llm_calls", "chat_stream", "qa", "smart_pipeline", "natural_pipeline")
+    }
+    if is_split()
+    else {_MONO_KEY: _INHERIT}
+)
 
 # file -> "ctx" (sets its own context/probe scope) or a reason it inherits the request's context
 SDK_CALL_SITES: dict[str, str] = {
@@ -78,10 +130,14 @@ SDK_CALL_SITES: dict[str, str] = {
     "services/anthropic_billing.py": "ctx",  # usage_probe
     "routers/settings.py": "ctx",  # usage_probe on the key check; models.list() is free
     "routers/chat.py": "ctx",
-    "services/pipeline.py": "inherits: runs inside chat.py generators that call set_usage_context first",
-    "services/gpt_correction.py": "inherits: called from the pipeline (asyncio.to_thread copies the context)",
-    "services/grok_correction.py": "inherits: called from the pipeline (asyncio.to_thread copies the context)",
+    "services/gpt_correction.py": (
+        "inherits: called from the pipeline (asyncio.to_thread copies the context)"
+    ),
+    "services/grok_correction.py": (
+        "inherits: called from the pipeline (asyncio.to_thread copies the context)"
+    ),
     "services/grok_provider.py": "inherits: client factory used by the pipeline",
+    **_SDK_PIPELINE,
 }
 
 
@@ -97,7 +153,8 @@ def test_every_sdk_call_site_is_attributed_or_explicitly_inherits():
         elif kind == "ctx" and not any(h in text for h in _CTX_HELPERS):
             missing_ctx.append(rel)
     assert not unknown, (
-        f"New file builds an LLM SDK client: {unknown}. Set a usage context (usage_scope/set_usage_context) "
-        "or add it to SDK_CALL_SITES with the reason it inherits one; otherwise its spend is unattributed."
+        f"New file builds an LLM SDK client: {unknown}. Set a usage context "
+        "(usage_scope/set_usage_context) or add it to SDK_CALL_SITES with the reason "
+        "it inherits one; otherwise its spend is unattributed."
     )
     assert not missing_ctx, f"Listed as setting a context but does not: {missing_ctx}"

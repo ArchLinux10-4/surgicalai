@@ -6,6 +6,7 @@ NO LIVE API CALLS — everything here is mocked. This test module ALSO asserts
 (by source read) that api_retry.py and pipeline.py's existing vendor
 branches in `_friendly_error` were only ever ADDED to, never modified.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import pathlib
 import sys
 
@@ -157,7 +158,7 @@ def test_non_transient_error_raises_immediately():
 # ─────────────────────────────────────────────────────────────────────────
 
 def _pipeline_src() -> str:
-    return (_BACKEND / "services" / "pipeline.py").read_text()
+    return pipeline_source()
 
 
 def test_friendly_error_grok_billing_branch_returns_exact_copy():
