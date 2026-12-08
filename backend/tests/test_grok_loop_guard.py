@@ -8,6 +8,7 @@ tests/test_grok_native_edit_loop_integration.py so this test drives the same
 mechanics (accumulate deltas, finalize, translate) the real pipeline uses,
 without a duplicated parallel harness.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import pathlib
 import sys
 
@@ -190,7 +191,7 @@ def test_pipeline_source_wires_breaker_before_translate_call_skips_on_trip():
     breaker check happens right after finalize(), and the existing
     translate/dispatch call is now gated in an `else` branch (not called
     unconditionally as before)."""
-    src = (_BACKEND / "services" / "pipeline.py").read_text()
+    src = pipeline_source()
     assert "_grok_calls = _grok_tc_acc.finalize()" in src
     assert "_grok_check_repeated_calls(" in src
     finalize_idx = src.index("_grok_calls = _grok_tc_acc.finalize()")

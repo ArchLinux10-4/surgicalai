@@ -5,6 +5,10 @@ Covers scenarios NOT in test_qa_score_fixes.py:
   - Bug 2: diff contained in qa-ref, two diff windows overlap, no overlap
   - Bug 3: all-ok, partial-no-hard-fail, all-no-edit, hard-fail-after-splice, parse-fail-is-hard
 """
+import sys as _sys_ps
+from pathlib import Path as _Path_ps
+_sys_ps.path.insert(0, str(_Path_ps(__file__).resolve().parents[1] / 'backend' / 'tests'))
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 
 import ast
 import os
@@ -14,16 +18,8 @@ import textwrap
 import pytest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_CANDIDATES = [
-    os.path.join(_HERE, "..", "backend", "services", "pipeline.py"),
-    os.path.join(_HERE, "..", "pipeline.py"),
-]
-_PIPELINE = next((p for p in _CANDIDATES if os.path.isfile(p)), None)
-if _PIPELINE is None:
-    raise FileNotFoundError("pipeline.py not found")
-
-with open(_PIPELINE, "r") as _f:
-    _SRC = _f.read()
+_SRC = pipeline_source()
+_PIPELINE = "<pipeline>"
 
 
 def _extract_function(name):

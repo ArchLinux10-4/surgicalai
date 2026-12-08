@@ -15,10 +15,11 @@ whole-file intermediate machinery is gone so it cannot be re-wired into the bug.
 Other QA call sites are intentionally out of scope: the smart pipeline's
 direct-rewrite path legitimately compares full-file vs full-file.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import pathlib
 
-PIPELINE = pathlib.Path(__file__).with_name("pipeline.py")
+# PIPELINE migrated — use pipeline_source()
 
 
 def _natural_fn(tree):
@@ -37,7 +38,7 @@ def _arg_source(call, name, src):
 
 
 def _natural_qa_calls():
-    src = PIPELINE.read_text()
+    src = pipeline_source()
     tree = ast.parse(src)
     fn = _natural_fn(tree)
     out = []
@@ -67,7 +68,7 @@ def test_natural_pipeline_qa_calls_are_symbol_level():
 
 
 def test_dead_intermediate_machinery_removed():
-    src = PIPELINE.read_text()
+    src = pipeline_source()
     for token in ("qa_original_content", "_intermediate_contents", "_sc_proxy"):
         assert token not in src, f"dead machinery {token!r} still present — remove it"
 

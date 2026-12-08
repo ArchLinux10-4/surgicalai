@@ -31,8 +31,11 @@ from auth_test_utils import fake_request  # noqa: E402
 
 @pytest.fixture()
 def isolated_db(monkeypatch):
+    from module_isolation import restore_chain, snapshot_chain
+
     tmp_home = tempfile.mkdtemp(prefix="surgicalai_test_home_")
     monkeypatch.setenv("HOME", tmp_home)
+    saved = snapshot_chain()
     for mod in list(sys.modules):
         if (mod == "database" or mod == "routers" or mod.startswith("routers.")
                 or mod == "services.session_auth"):
@@ -40,8 +43,11 @@ def isolated_db(monkeypatch):
     import database as _database
     _database.init_db()
     from routers import session_files as _session_files
-    yield _database, _session_files
-    shutil.rmtree(tmp_home, ignore_errors=True)
+    try:
+        yield _database, _session_files
+    finally:
+        restore_chain(saved)
+        shutil.rmtree(tmp_home, ignore_errors=True)
 
 
 def _seed_file(database, session_id, file_id, filename, content):

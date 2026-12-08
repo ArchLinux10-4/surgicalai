@@ -38,6 +38,7 @@ hand-retyped logic) makes both loops:
     (including the pre-existing "already searched" message, which must NOT
     fire on a parse failure).
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import json
 import pathlib
 import re
@@ -47,7 +48,7 @@ import textwrap
 import pytest
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
-PIPELINE_SRC = (REPO_ROOT / "services" / "pipeline.py").read_text()
+PIPELINE_SRC = pipeline_source()
 sys.path.insert(0, str(REPO_ROOT))
 
 

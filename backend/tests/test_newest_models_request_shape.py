@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pathlib
 import sys
+from pipeline_source import pipeline_source  # noqa: E402
 
 _BACKEND = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(_BACKEND))
@@ -147,9 +148,7 @@ def test_gpt6_in_reasoning_allowlists():
 
 
 def test_gpt62_none_effort_rewrite_in_chat_create_source():
-    src = pathlib.Path(__file__).parent.parent.joinpath(
-        "services", "pipeline.py"
-    ).read_text(encoding="utf-8")
+    src = pipeline_source()
     assert "_GPT62_MODELS" in src
     assert "gpt62_none_effort_rewritten" in src
     assert 'kwargs["reasoning_effort"] = "low"' in src
@@ -168,9 +167,7 @@ def test_gpt55_tools_never_chat_completions_with_effort():
     for mid in ("gpt-5.2", "gpt-5", "gpt-5.1", "grok-4.1", "grok-4"):
         assert _chat_rejects_tools_with_effort(mid) is False
 
-    src = pathlib.Path(__file__).parent.parent.joinpath(
-        "services", "pipeline.py"
-    ).read_text(encoding="utf-8")
+    src = pipeline_source()
     assert "_chat_rejects_tools_with_effort" in src
     assert "gpt55_stream_tools_force_none_effort" in src
 

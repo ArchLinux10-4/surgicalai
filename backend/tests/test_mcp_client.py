@@ -2,6 +2,7 @@
 
 No real MCP server. The official package is not required for these tests.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import asyncio
 import hashlib
 import os
@@ -179,7 +180,7 @@ def test_prompts_match_the_pre_mcp_output_when_mcp_is_off():
     assert _sha(xml_edit) == _XML_EDIT
     assert _sha(xml_answer) == _XML_ANSWER
     assert _sha(ask_files) == _ASK_FILES
-    pipeline = Path("services/pipeline.py").read_text()
+    pipeline = pipeline_source()
     assert '_stop_tag_order = ["search", "filereq", "github", "plan", "history", "aws", "git", "local", "preview", "repo"]' in pipeline
     assert "mcp>=" not in Path("requirements.txt").read_text()
     assert "mcp>=2,<3" in Path("requirements-local.txt").read_text()

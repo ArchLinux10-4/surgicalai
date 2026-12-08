@@ -27,14 +27,15 @@ best count ever seen for it, the round's changes to that file must be rolled
 back to a captured pre-round snapshot rather than kept, and the event must be
 `_dlog`-ed so it's diagnosable from a log, not just inferred after the fact.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import pathlib
 
-_SRC_PATH = pathlib.Path(__file__).parent.parent / "services" / "pipeline.py"
+# _SRC_PATH migrated — use pipeline_source()
 
 
 def _src() -> str:
-    return _SRC_PATH.read_text()
+    return pipeline_source()
 
 
 def _natural_fn():

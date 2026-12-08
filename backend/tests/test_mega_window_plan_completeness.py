@@ -17,6 +17,7 @@ from services.pipeline import (  # noqa: E402
     PLAN_EXECUTE_MAX_WINDOW,
     compute_plan_execute_window,
 )
+from pipeline_source import pipeline_source  # noqa: E402
 from services.structural_qa import (  # noqa: E402
     check_plan_completeness,
     run_structural_qa,
@@ -165,4 +166,4 @@ def test_pipeline_execute_task_uses_compute_helper():
     assert "compute_plan_execute_window" in src
     assert "capped" in src
     assert "execute_task_mega_window_capped" in src
-    assert "plan_completeness_blocked" in inspect.getsource(p)
+    assert "plan_completeness_blocked" in pipeline_source()

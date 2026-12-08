@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from models.schemas import QAResult  # noqa: E402
+from pipeline_source import pipeline_source  # noqa: E402
 from services.qa_provenance import (  # noqa: E402
     append_block_sources,
     append_structural_block_sources,
@@ -108,7 +109,7 @@ def test_qaresult_schema_forwards_provenance_fields():
 def test_pipeline_wires_provenance_helpers():
     import inspect
     from services import pipeline as p
-    src = inspect.getsource(p)
+    src = pipeline_source()
     assert "append_block_sources(qa_results[_idx], \"tsc\")" in src or (
         "append_block_sources" in src and '"tsc"' in src
     )

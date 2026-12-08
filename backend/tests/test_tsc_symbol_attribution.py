@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from services.pipeline import attribute_tsc_errors_to_indices  # noqa: E402
+from pipeline_source import pipeline_source  # noqa: E402
 
 
 def _composed_two_edits():
@@ -84,7 +85,7 @@ def test_pipeline_wiring_uses_attribution_before_force_block():
     import inspect
     from services import pipeline as p
 
-    src = inspect.getsource(p)
+    src = pipeline_source()
     assert "attribute_tsc_errors_to_indices" in src
     # pre_check must not loop `for _ti in _tidxs: _force_block_on_tsc(_ti, _t_introduced`
     # blindly anymore — must use _block_map / _errs

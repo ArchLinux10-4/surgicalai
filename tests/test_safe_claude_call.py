@@ -3,6 +3,10 @@ Test the centralized _safe_claude_call wrapper and supporting helpers.
 
 Extracts real functions from pipeline.py via AST to test the exact shipped code.
 """
+import sys as _sys_ps
+from pathlib import Path as _Path_ps
+_sys_ps.path.insert(0, str(_Path_ps(__file__).resolve().parents[1] / 'backend' / 'tests'))
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import os
 import sys
@@ -10,7 +14,7 @@ import types
 import pytest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_PIPELINE = os.path.normpath(os.path.join(_HERE, "..", "backend", "services", "pipeline.py"))
+# _PIPELINE migrated — use pipeline_source()
 
 # --- Extract functions from pipeline.py without importing the whole module ---
 
@@ -27,7 +31,7 @@ _FUNCS_TO_EXTRACT = [
 ]
 
 def _extract_functions():
-    src = open(_PIPELINE, encoding="utf-8").read()
+    src = pipeline_source()
     tree = ast.parse(src)
     ns = {}
 

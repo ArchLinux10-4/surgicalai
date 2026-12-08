@@ -2,6 +2,7 @@
 
 No network. The Responses client is a fake.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -310,7 +311,7 @@ def test_parse_web_search_request_accepts_json_and_rejects_prose():
 
 
 def test_pipeline_and_grok_wiring_guards():
-    pipeline = Path("services/pipeline.py").read_text()
+    pipeline = pipeline_source()
     assert 'if _kind == "websearch"' in pipeline
     assert 'TAG_DEFS["websearch"]' in pipeline
     assert '_stop_tag_order = ["search", "filereq", "github", "plan", "history", "aws", "git", "local", "preview", "repo"]' in pipeline

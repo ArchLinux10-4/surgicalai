@@ -40,14 +40,15 @@ This fix adds:
      abort or no-edit), not just accepted/rejected code attempts, so later
      rounds are never blind to what was already tried.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import pathlib
 import re
 
 from services.pipeline import _verify_cannot_anchor_claim
 
-_SRC_PATH = pathlib.Path(__file__).parent.parent / "services" / "pipeline.py"
-_SRC = _SRC_PATH.read_text()
+# _SRC_PATH migrated — use pipeline_source()
+_SRC = pipeline_source()
 
 # ── Faithful reconstruction of the real StatutoryCostsModal.jsx import block ──
 _REAL_FILE_TEXT = """\

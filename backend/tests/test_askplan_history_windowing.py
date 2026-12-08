@@ -20,18 +20,19 @@ These tests exercise the REAL functions (_estimate_history_tokens,
 _build_mode_history) extracted verbatim from routers/chat.py via the same
 in-repo AST-extraction pattern used by tests/test_lf2_fix.py.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import os
 import types
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CHAT = os.path.normpath(os.path.join(_HERE, "..", "routers", "chat.py"))
-_PIPELINE = os.path.normpath(os.path.join(_HERE, "..", "services", "pipeline.py"))
+# _PIPELINE migrated — use pipeline_source()
 _FUNCS_TO_EXTRACT = ["_estimate_history_tokens", "_build_mode_history"]
 
 
 def _extract_helpers():
-    pipeline_src = open(_PIPELINE, encoding="utf-8").read()
+    pipeline_src = pipeline_source()
     chat_src = open(_CHAT, encoding="utf-8").read()
 
     ns = {"_dlog": lambda *a, **kw: None}

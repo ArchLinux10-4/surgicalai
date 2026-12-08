@@ -1,6 +1,7 @@
 """Build-run preview events: diff payload + pipeline hook presence."""
 from __future__ import annotations
 
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import json
 import os
 
@@ -11,7 +12,7 @@ from services.build_events import (
     execution_steps,
 )
 
-_PIPELINE = os.path.join(os.path.dirname(__file__), "..", "services", "pipeline.py")
+# _PIPELINE migrated — use pipeline_source()
 _CHAT = os.path.join(os.path.dirname(__file__), "..", "routers", "chat.py")
 
 
@@ -202,7 +203,7 @@ def test_unicode_and_crlf_anchor():
 
 
 def test_pipeline_hooks_are_present_and_guarded():
-    src = _file(_PIPELINE)
+    src = pipeline_source()
     assert 'get_setting("build_ux_events", "true")' in src
     assert "def _build_step(" in src
     assert src.count("_bs = _build_step(") == 9

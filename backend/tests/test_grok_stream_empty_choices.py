@@ -23,6 +23,7 @@ is completely unaffected.
 
 NO LIVE API CALLS — fully mocked/fake streaming iterators only.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import pathlib
 import sys
 
@@ -33,7 +34,7 @@ sys.path.insert(0, str(_BACKEND))
 
 from services import pipeline  # noqa: E402
 
-_PIPELINE_PATH = _BACKEND / "services" / "pipeline.py"
+# _PIPELINE_PATH migrated — use pipeline_source()
 
 
 class _Rec:
@@ -176,7 +177,7 @@ def test_shared_helper_handles_grok_and_gpt_models_identically(monkeypatch, mode
 # ─────────────────────────────────────────────────────────────────────────
 
 def _pipeline_src() -> str:
-    return _PIPELINE_PATH.read_text()
+    return pipeline_source()
 
 
 def test_iter_openai_stream_chunks_helper_defined_once():

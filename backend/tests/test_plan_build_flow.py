@@ -5,6 +5,8 @@ import sys
 _BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _BACKEND)
 
+from pipeline_source import pipeline_source  # noqa: E402
+
 
 def test_new_symbol_region_keeps_a_matching_anchor():
     from services.text_region_promotion import new_symbol_region
@@ -71,9 +73,7 @@ def test_oversize_planned_file_is_reported_not_staged(tmp_path, monkeypatch):
 def test_plan_loop_blocks_oversize_before_new_file_create():
     import pathlib
 
-    src = pathlib.Path(__file__).parent.parent.joinpath(
-        "services", "pipeline.py"
-    ).read_text(encoding="utf-8")
+    src = pipeline_source()
     assert "plan_step_oversize_blocked" in src
     idx_block = src.index("plan_step_oversize_blocked")
     idx_create = src.index("_execute_single_new_file(", idx_block)

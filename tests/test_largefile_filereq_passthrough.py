@@ -19,6 +19,10 @@ This test verifies:
   2. SOURCE: the file_request guard only redirects fully-loaded files and lets
      excerpt-only files pass through.
 """
+import sys as _sys_ps
+from pathlib import Path as _Path_ps
+_sys_ps.path.insert(0, str(_Path_ps(__file__).resolve().parents[1] / 'backend' / 'tests'))
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import os
 import re
@@ -26,12 +30,11 @@ import types
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_PIPELINE = os.path.normpath(os.path.join(_HERE, "..", "backend", "services", "pipeline.py"))
+# _PIPELINE migrated — use pipeline_source()
 
 
 def _load_source():
-    with open(_PIPELINE, "r") as f:
-        return f.read()
+    return pipeline_source()
 
 
 def _extract_function(src, name):
@@ -76,7 +79,7 @@ class LargeFileExcerptFunctional(unittest.TestCase):
             "_grep_relevant_sections": lambda *a, **k: "L10: do_thing()\nL11: return x",
             "_dlog": lambda *a, **k: None,
         }
-        exec(compile(fn_src, _PIPELINE, "exec"), ns)
+        exec(compile(fn_src, "<pipeline>", "exec"), ns)
         self._build = ns["_build_natural_file_context"]
 
     def _run(self):
