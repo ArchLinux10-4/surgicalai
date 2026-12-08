@@ -130,6 +130,7 @@ async function main() {
       env: {
         ...process.env,
         SURGICALAI_SMOKE: '1',
+        SURGICALAI_SMOKE_USER_DATA: userData,
         SURGICALAI_PORT: String(appPort),
       },
       stdio: 'ignore',
@@ -138,6 +139,14 @@ async function main() {
 
     const base = `http://127.0.0.1:${appPort}`
     await waitHealth(base)
+
+    const setupGate = await httpJson(`${base}/api/auth/setup-required`)
+    if (!setupGate?.setup_required) {
+      throw new Error(
+        'Smoke expected a fresh database (setup_required=true). '
+        + 'The app may be using your real userData instead of the temp profile.',
+      )
+    }
 
     const username = `smoke_${Date.now()}`
     const password = 'smokepass8'

@@ -42,6 +42,11 @@ import { createUpdateScheduler } from './updateScheduler.mjs'
 import { checkForUpdates } from './updates.mjs'
 import { installDownloadPolicy } from './downloads.mjs'
 
+// Before ready: smoke runs must not touch the real ~/Library/Application Support profile.
+if (process.env.SURGICALAI_SMOKE === '1' && process.env.SURGICALAI_SMOKE_USER_DATA) {
+  app.setPath('userData', process.env.SURGICALAI_SMOKE_USER_DATA)
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PACKAGED = app.isPackaged && !process.env.SURGICALAI_URL
 
