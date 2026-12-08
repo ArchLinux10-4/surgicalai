@@ -1400,16 +1400,6 @@ async def implement_plan(body: dict, request: Request):
     session_files = _loaded_impl["session_files"]
     project_memory = _loaded_impl["project_memory"]
 
-    from services.repositories import repository_for_session as _repo_for_session
-    _impl_repo = _repo_for_session(session_id)
-    _folder_open = bool(
-        _impl_repo and _impl_repo.get("root_path") and not _impl_repo.get("missing"))
-    if not session_files and not _folder_open:
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "no_session_files", "message": "Session has no files to implement against"},
-        )
-
     def _diff_line_counts(diff: str) -> tuple[int, int]:
         added = removed = 0
         for line in (diff or "").splitlines():

@@ -742,19 +742,17 @@ def test_omitted_fence_retry_empty_emits_plan_missing(stream_env, monkeypatch):
     assert latest_plan_run(stream_env["sid"]) is None
 
 
-def test_implement_rejects_no_session_files_without_folder(stream_env):
+def test_implement_allows_no_session_files_without_folder(stream_env):
     import asyncio
-    from fastapi import HTTPException
+    from starlette.responses import StreamingResponse
 
     sid = stream_env["sid"]
     ev = persist_plan_from_assistant_text(sid, CLAUDE_STYLE)
-    with pytest.raises(HTTPException) as exc:
-        asyncio.run(stream_env["chat"].implement_plan(
-            {"session_id": sid, "run_id": ev["run_id"]},
-            stream_env["req"],
-        ))
-    assert exc.value.status_code == 400
-    assert exc.value.detail["code"] == "no_session_files"
+    resp = asyncio.run(stream_env["chat"].implement_plan(
+        {"session_id": sid, "run_id": ev["run_id"]},
+        stream_env["req"],
+    ))
+    assert isinstance(resp, StreamingResponse)
 
 
 def test_implement_allows_open_folder_without_session_files(stream_env, tmp_path):
