@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import { toast } from '../lib/toast'
 import { AdminUsersPanel } from './AdminUsersPanel'
 import { GitHubAppPanel } from './GitHubAppPanel'
+import { WriteAccessStatus } from './WriteAccessStatus'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import { clientLog } from '../lib/clientLog'
@@ -78,6 +79,7 @@ export function SettingsModal() {
   const [githubConnecting, setGithubConnecting] = useState(false)
   const [githubStatus, setGithubStatus] = useState<any>(null)
   const [githubStatusMsg, setGithubStatusMsg] = useState('')
+  const [githubAppEnabled, setGithubAppEnabled] = useState(false)
   // models now comes from the shared appStore (see stores/appStore.ts) so
   // that verifying a key here also updates ChatPanel's inline model picker
   // immediately, without needing a page reload.
@@ -253,6 +255,7 @@ export function SettingsModal() {
     }).catch(() => {})
     refreshModels()
     try { (api as any).github.status().then((s: any) => setGithubStatus(s)).catch(() => {}) } catch(_) {}
+    try { (api as any).githubApp.config().then((d: { enabled?: boolean }) => setGithubAppEnabled(!!d?.enabled)).catch(() => setGithubAppEnabled(false)) } catch(_) {}
     try { (api as any).vercel.status().then((s: any) => setVercelStatus(s)).catch(() => {}) } catch(_) {}
     try { api.aws.status().then((s) => setAwsStatus(s)).catch(() => {}) } catch(_) {}
     try { (api as any).railway.status().then((s: any) => setRailwayStatus(s)).catch(() => {}) } catch(_) {}
@@ -1085,7 +1088,11 @@ export function SettingsModal() {
 
                 <GitHubAppPanel />
 
-                <div className="text-xs text-muted uppercase tracking-wide pt-2">Legacy: Personal Access Token</div>
+                <WriteAccessStatus />
+
+                <div className="text-xs text-muted uppercase tracking-wide pt-2">
+                  {githubAppEnabled ? 'Legacy: Personal Access Token' : 'Personal Access Token'}
+                </div>
 
                 {githubStatus?.connected ? (
                   <div className="space-y-4">
@@ -1140,6 +1147,11 @@ export function SettingsModal() {
                       <div>2. Click <strong className="text-ink">"Generate new token (classic)"</strong></div>
                       <div>3. Select the <strong className="text-ink">repo</strong> and <strong className="text-ink">read:user</strong> scopes</div>
                       <div>4. Copy the token and paste it above</div>
+                      <p className="pt-2 text-muted">
+                        The Mac app uses this token for git push, pull requests, and merge.
+                        Classic scopes: <strong className="text-ink">repo</strong>, <strong className="text-ink">workflow</strong>.
+                        Fine-grained tokens need Contents and Pull requests: Read and write on the repository.
+                      </p>
                     </div>
                   </div>
                 )}

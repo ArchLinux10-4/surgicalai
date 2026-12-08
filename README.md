@@ -105,7 +105,7 @@ The installed app starts its own server. It does not use Docker. Your existing D
 
 **Remove completely:** Drag SurgicalAI to the Trash, then delete `~/Library/Application Support/SurgicalAI/`.
 
-**Not included in the Mac app:** GitHub App sign-in (use a personal token), “Let agents use my computer”, bundled Git, or the AWS CLI. Git and AWS still work if those tools are already on your Mac.
+**Not included in the Mac app:** GitHub App sign-in (use a personal token in Settings → GitHub; the git agent uses that token for push, pull requests, and merge), “Let agents use my computer”, bundled Git, or the AWS CLI. Git and AWS still work if those tools are already on your Mac.
 
 **Offline mode:** the Mac app includes the Ollama application. Turning offline mode on opens it. Models are not downloaded until you press Download in Settings → Models. An optional **Qwen3.8 27B** entry (32 GB Mac, ~18 GB download) adds read tools and new-file proposals; smaller local models behave as before. Cloud chats are unchanged while offline mode is off.
 
@@ -221,7 +221,7 @@ surgicalai/
 
 With an open folder and GitHub connected, the agent can run git on that folder. The classifier and runner are `backend/services/git_cli.py`. Turn it on with `GIT_AGENT_TOOLS=true` or Settings → Git. Reads and commits on a branch other than the default run on their own. Push, opening a pull request, and merging wait for an approval card. `reset --hard`, force push, and rebase are refused.
 
-The GitHub App installation token is passed only in the environment of that git command. It is not written to `.git/config`. Repo hooks still run. On a Linux Docker host, files created in a bind-mounted folder are owned by the container user. Docker Desktop on macOS maps that back to your user.
+On the hosted web app, the GitHub App installation token is passed only in the environment of that git command. On the Mac app, the personal access token from Settings → GitHub is used the same way. Neither token is written to `.git/config`. Repo hooks still run. On a Linux Docker host, files created in a bind-mounted folder are owned by the container user. Docker Desktop on macOS maps that back to your user.
 
 ## Troubleshooting
 

@@ -860,6 +860,8 @@ def remote_allowed(url: str, user_id: str, repo: dict | None) -> str | None:
         installs = []
     if any((i.get("account_login") or "").lower() == owner.lower() for i in installs):
         return None
+    if _pat_for_user(user_id):
+        return None
     return "No GitHub connection for this origin."
 
 
@@ -870,6 +872,41 @@ def _token_from_client(client) -> str:
     if callable(token):
         token = token()
     return str(token or "")
+
+
+def _pat_for_user(user_id: str) -> str:
+    try:
+        from database import get_user_api_key
+        from crypto_utils import decrypt_api_key
+        enc = get_user_api_key(user_id, "github")
+        return decrypt_api_key(enc) if enc else ""
+    except Exception:
+        return ""
+
+
+def _open_with_pat(user_id: str, owner: str, repo_name: str):
+    """(repo, installation, token, error) using the stored PAT."""
+    pat = _pat_for_user(user_id)
+    if not pat:
+        return None, None, "", (
+            "GitHub is not connected. Add a personal access token in Settings → GitHub."
+        )
+    try:
+        from github import Auth, Github
+        client = Github(auth=Auth.Token(pat))
+        gh_repo = client.get_repo(f"{owner}/{repo_name}")
+        login = client.get_user().login
+    except Exception as exc:
+        return None, None, "", f"GitHub rejected the token for {owner}/{repo_name}: {exc}"
+    perms = getattr(gh_repo, "permissions", None)
+    can_push = bool(getattr(perms, "push", False) or getattr(perms, "admin", False))
+    inst = {
+        "installation_id": "",
+        "account_login": login,
+        "permission_tier": "read_write" if can_push else "read_only",
+        "auth": "pat",
+    }
+    return gh_repo, inst, pat, ""
 
 
 def open_github_repo(user_id: str, owner: str, repo_name: str):
@@ -883,13 +920,16 @@ def open_github_repo(user_id: str, owner: str, repo_name: str):
         return None
 
     client, inst, err = _find_client_for_repo(user_id, owner, repo_name, _log)
-    if err:
-        return None, None, "", err
-    try:
-        gh_repo = client.get_repo(f"{owner}/{repo_name}")
-    except Exception as exc:
-        return None, inst, "", str(exc)
-    return gh_repo, inst, _token_from_client(client), ""
+    if not err:
+        try:
+            gh_repo = client.get_repo(f"{owner}/{repo_name}")
+        except Exception as exc:
+            return None, inst, "", str(exc)
+        return gh_repo, inst, _token_from_client(client), ""
+    gh_repo, pat_inst, pat, pat_err = _open_with_pat(user_id, owner, repo_name)
+    if gh_repo is not None:
+        return gh_repo, pat_inst, pat, ""
+    return None, None, "", pat_err if _pat_for_user(user_id) else err
 
 
 def _github_coords(root: str, repo: dict | None) -> tuple[str, str]:
@@ -1095,7 +1135,7 @@ def _rewrite_argv(classified: dict) -> list[str]:
     return argv
 
 
-def explain_failure(text: str, owner: str = "", repo_name: str = "") -> tuple[str, bool]:
+def explain_failure(text: str, owner: str = "", repo_name: str = "", auth: str = "app") -> tuple[str, bool]:
     """Turn a known git or GitHub failure into one next step. The bool means stop."""
     raw = text or ""
     low = raw.lower()
@@ -1103,6 +1143,13 @@ def explain_failure(text: str, owner: str = "", repo_name: str = "") -> tuple[st
     denied = "permission to" in low and "denied" in low
     forbidden = "error: 403" in low or "http 403" in low
     if denied or forbidden:
+        if auth == "pat":
+            return (
+                f"GitHub refused the push. The token needs the repo scope "
+                f"(or fine-grained Contents and Pull requests: Read and write) for {where}. "
+                f"Nothing was pushed.",
+                True,
+            )
         return (
             f"GitHub refused the push. The SurgicalAI GitHub App needs access to {where}, "
             f"with Contents: Read and write and Pull requests: Read and write. "
@@ -1110,6 +1157,11 @@ def explain_failure(text: str, owner: str = "", repo_name: str = "") -> tuple[st
             True,
         )
     if "error: 401" in low or "authentication failed" in low or "invalid username or token" in low:
+        if auth == "pat":
+            return (
+                f"GitHub rejected the credentials for {where}. Reconnect the token in Settings → GitHub.",
+                True,
+            )
         return (
             f"GitHub rejected the credentials for {where}. Reconnect the GitHub App in Settings.",
             True,
@@ -1135,11 +1187,19 @@ def _note_repeat(session_id: str, command: str, failed: bool) -> str:
     return ""
 
 
-def _apply_failure(out: dict, *, owner: str = "", repo_name: str = "", session_id: str = "", command: str = "") -> dict:
+def _apply_failure(
+    out: dict,
+    *,
+    owner: str = "",
+    repo_name: str = "",
+    session_id: str = "",
+    command: str = "",
+    auth: str = "app",
+) -> dict:
     code = out.get("exit_code")
     stderr = out.get("stderr") or ""
     stdout = out.get("stdout") or ""
-    explained, stop = explain_failure(stderr + "\n" + stdout, owner, repo_name)
+    explained, stop = explain_failure(stderr + "\n" + stdout, owner, repo_name, auth=auth)
     if code not in (0, None) and explained:
         stderr = explained
         out["stderr"] = stderr
@@ -1191,14 +1251,41 @@ def git_readiness(root: str, user_id: str = "", repo: dict | None = None, sessio
     })
     perms: dict = {}
     inst_id = ""
+    pat_mode = False
     if file_remote:
         checks.append({"name": "repository", "ok": True, "detail": "Local remote. GitHub repository selection is not required."})
         checks.append({"name": "contents", "ok": True, "detail": "Local remote. GitHub write is not required."})
         checks.append({"name": "pull_requests", "ok": True, "detail": "Local remote. GitHub write is not required."})
     elif owner and repo_name and user_id and not origin_problem:
         _gh_repo, inst, _token, err = open_github_repo(user_id, owner, repo_name)
+        pat_mode = (inst or {}).get("auth") == "pat"
         perms, inst_id = _permissions_for(inst)
-        if err and not perms:
+        if pat_mode:
+            pat_ok = _gh_repo is not None and not err
+            can_write = pat_ok and (inst or {}).get("permission_tier") == "read_write"
+            detail_ok = f"{owner}/{repo_name} is writable with the personal access token."
+            detail_bad = (
+                err
+                or f"The token cannot write to {owner}/{repo_name}. "
+                f"Use a token with the repo scope, or fine-grained Contents and Pull requests: Read and write."
+            )
+            checks.append({
+                "name": "repository",
+                "ok": pat_ok,
+                "detail": detail_ok if pat_ok else detail_bad,
+            })
+            checks.append({
+                "name": "contents",
+                "ok": can_write,
+                "detail": detail_ok if can_write else detail_bad,
+            })
+            checks.append({
+                "name": "pull_requests",
+                "ok": can_write,
+                "detail": detail_ok if can_write else detail_bad,
+            })
+        elif err and not perms:
+            checks.append({"name": "repository", "ok": False, "detail": err})
             checks.append({"name": "contents", "ok": False, "detail": err})
             checks.append({"name": "pull_requests", "ok": False, "detail": err})
         else:
@@ -1242,9 +1329,14 @@ def git_readiness(root: str, user_id: str = "", repo: dict | None = None, sessio
         checks.append({"name": "repository", "ok": False, "detail": "This folder is not linked to a GitHub repository."})
         checks.append({"name": "contents", "ok": False, "detail": "This folder is not linked to a GitHub repository."})
         checks.append({"name": "pull_requests", "ok": False, "detail": "This folder is not linked to a GitHub repository."})
+    auth_mode = "pat" if pat_mode else "app"
     fix_url = (
-        f"https://github.com/settings/installations/{inst_id}"
-        if inst_id else "https://github.com/settings/installations"
+        "https://github.com/settings/tokens"
+        if pat_mode
+        else (
+            f"https://github.com/settings/installations/{inst_id}"
+            if inst_id else "https://github.com/settings/installations"
+        )
     )
     head = _head_branch(root) if root else ""
     default = _default_branch(root, repo) if root else ""
@@ -1278,14 +1370,16 @@ def git_readiness(root: str, user_id: str = "", repo: dict | None = None, sessio
     })
     blocking_names = {"origin", "repository", "contents", "pull_requests"}
     blocking = [c for c in checks if c["name"] in blocking_names and not c["ok"]]
+    trailer = "fix the token." if pat_mode else "grant the missing access."
     message = ""
     if blocking:
-        message = "\n".join(c["detail"] for c in blocking) + f"\nOpen {fix_url} and grant the missing access."
+        message = "\n".join(c["detail"] for c in blocking) + f"\nOpen {fix_url} and {trailer}"
     return {
         "ok": not blocking,
         "checks": checks,
         "message": message,
         "fix_url": fix_url,
+        "auth": auth_mode,
         "branch": head,
         "default_branch": default,
         "dirty": dirty,
@@ -1309,7 +1403,9 @@ def readiness_block(action: str, report: dict) -> str:
     if not hit:
         return ""
     lines = [c["detail"] for c in report["checks"] if c["name"] in hit]
-    return "\n".join(lines) + f"\nOpen {report.get('fix_url') or 'https://github.com/settings/installations'} and grant the missing access."
+    fix_url = report.get("fix_url") or "https://github.com/settings/installations"
+    trailer = "fix the token." if report.get("auth") == "pat" else "grant the missing access."
+    return "\n".join(lines) + f"\nOpen {fix_url} and {trailer}"
 
 
 def _porcelain_paths(root: str) -> list[str]:
@@ -1418,13 +1514,15 @@ def _publish_commit(root: str, message: str, env: dict, session_id: str) -> dict
     return _step("commit", True, detail or "Committed.", sha=(sha or "").strip() if code == 0 else "")
 
 
-def _publish_push(root: str, branch: str, env: dict, token: str, owner: str, repo_name: str) -> dict:
+def _publish_push(
+    root: str, branch: str, env: dict, token: str, owner: str, repo_name: str, *, auth: str = "app",
+) -> dict:
     status, stdout, stderr = _run_argv(
         [_git_bin(), "push", "-u", "origin", branch], root, env, _NETWORK_TIMEOUT,
     )
     text = _redact((stderr or stdout or "").strip(), [token] if token else [])
     if status != 0:
-        explained, stop = explain_failure(text, owner, repo_name)
+        explained, stop = explain_failure(text, owner, repo_name, auth=auth)
         return _step("push", False, explained or text or "git push failed.", stop=stop)
     verified, line = _verify_push(root, branch, token)
     return _step("push", True, line if verified else (text or f"Pushed {branch}."), verified=verified, verify_line=line)
@@ -1539,6 +1637,8 @@ def run_publish(
     token = ""
     login = ""
     gh_repo = None
+    inst: dict | None = None
+    gh_auth = "app"
     file_remote = os.environ.get("GIT_AGENT_ALLOW_FILE_REMOTE") == "1" and (
         url.startswith("/") or url.startswith("file://")
     )
@@ -1548,14 +1648,15 @@ def run_publish(
             return _apply_failure({
                 "exit_code": 1, "stdout": "", "stderr": problem, "stop": True,
                 "steps": [record(_step("push", False, problem, stop=True))],
-            }, owner=owner, repo_name=repo_name, session_id=session_id, command=command)
+            }, owner=owner, repo_name=repo_name, session_id=session_id, command=command, auth=gh_auth)
         gh_repo, inst, token, err = open_github_repo(user_id, owner, repo_name) if owner and repo_name else (None, None, "", "This folder is not linked to a GitHub repository.")
+        gh_auth = (inst or {}).get("auth") or "app"
         if err or not token:
             detail = err or "Could not get a GitHub token."
             return _apply_failure({
                 "exit_code": 1, "stdout": "", "stderr": detail, "stop": True,
                 "steps": [record(_step("push", False, detail, stop=True))],
-            }, owner=owner, repo_name=repo_name, session_id=session_id, command=command)
+            }, owner=owner, repo_name=repo_name, session_id=session_id, command=command, auth=gh_auth)
         login = (inst or {}).get("account_login") or ""
     env = build_child_env(root, network_token=token, login=login)
     verified: list[str] = []
@@ -1570,7 +1671,7 @@ def run_publish(
             raise RuntimeError(committed["detail"])
         commit = committed.get("sha") or ""
         if not file_remote:
-            pushed = _publish_push(root, branch, env, token, owner, repo_name)
+            pushed = _publish_push(root, branch, env, token, owner, repo_name, auth=gh_auth)
         else:
             status, stdout, stderr = _run_argv(
                 [_git_bin(), "push", "-u", "origin", branch], root, env, _NETWORK_TIMEOUT,
@@ -1627,10 +1728,10 @@ def run_publish(
         return _apply_failure({
             "exit_code": 0, "stdout": stdout, "stderr": "", "stop": False,
             "steps": steps, "verified": verified, "pr_url": pr_url, "commit": commit,
-        }, owner=owner, repo_name=repo_name, session_id=session_id, command=command)
+        }, owner=owner, repo_name=repo_name, session_id=session_id, command=command, auth=gh_auth)
     except Exception as exc:
         stderr = str(exc).strip() or "Publish stopped."
-        explained, stop = explain_failure(stderr, owner, repo_name)
+        explained, stop = explain_failure(stderr, owner, repo_name, auth=gh_auth)
         if any(step.get("stop") for step in steps):
             stop = True
         return _apply_failure({
@@ -1642,7 +1743,7 @@ def run_publish(
             "verified": verified,
             "pr_url": pr_url,
             "commit": commit,
-        }, owner=owner, repo_name=repo_name, session_id=session_id, command=command)
+        }, owner=owner, repo_name=repo_name, session_id=session_id, command=command, auth=gh_auth)
     finally:
         _cleanup_env(env)
 
@@ -1735,6 +1836,8 @@ def run_git_cli(
     network = action in ("fetch", "push", "pull") or classified.get("kind") == "gh"
     token = ""
     login = ""
+    gh_auth = "app"
+    inst: dict | None = None
     if network and classified.get("kind") == "git":
         url = _origin_url(root)
         problem = remote_allowed(url, user_id, repo)
@@ -1753,6 +1856,7 @@ def run_git_cli(
             if not token and not (os.environ.get("GIT_AGENT_ALLOW_FILE_REMOTE") == "1"):
                 return {"exit_code": 1, "stdout": "", "stderr": err or "Could not get a GitHub token."}
             login = (inst or {}).get("account_login") or ""
+            gh_auth = (inst or {}).get("auth") or "app"
     if classified.get("kind") == "gh":
         return _run_gh(classified, root, user_id, repo, head, default)
     env = build_child_env(root, network_token=token, login=login)
@@ -1799,7 +1903,7 @@ def run_git_cli(
             "stdout": _redact(stdout, secrets),
             "stderr": _redact(stderr, secrets),
             "verified": verified,
-        }, owner=owner, repo_name=repo_name, session_id=session_id, command=command)
+        }, owner=owner, repo_name=repo_name, session_id=session_id, command=command, auth=gh_auth)
     finally:
         _cleanup_env(env)
 
@@ -1844,7 +1948,8 @@ def _run_gh(classified: dict, root: str, user_id: str, repo: dict | None, head: 
             return {"exit_code": 1, "stdout": "", "stderr": text}
     except Exception as exc:
         message = _redact(str(exc), [token] if token else [])
-        explained, stop = explain_failure(message, owner, name)
+        gh_auth = (inst or {}).get("auth") or "app"
+        explained, stop = explain_failure(message, owner, name, auth=gh_auth)
         return {"exit_code": 1, "stdout": "", "stderr": explained or message, "stop": stop}
     verified: list[str] = []
     pr_url = ""

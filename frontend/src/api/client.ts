@@ -620,6 +620,7 @@ export const api = {
       checks: { name: string; ok: boolean; detail: string }[]
       message: string
       fix_url: string
+      auth?: string
       branch: string
       default_branch: string
     }>(`/repositories/${id}/git-readiness`),
