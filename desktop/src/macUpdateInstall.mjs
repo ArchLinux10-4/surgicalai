@@ -82,7 +82,7 @@ export async function downloadToFile(url, dest, fetchImpl = globalThis.fetch) {
   await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(dest))
 }
 
-export async function installMacUpdate({ url, version, quit, onStatus } = {}, deps = {}) {
+export async function installMacUpdate({ url, quit, onStatus } = {}, deps = {}) {
   const run = deps.execFile || execFile
   const fetchImpl = deps.fetchImpl || globalThis.fetch
   const spawnImpl = deps.spawn || spawn
@@ -91,9 +91,9 @@ export async function installMacUpdate({ url, version, quit, onStatus } = {}, de
   const work = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'surgicalai-update-'))
   const dmg = path.join(work, 'update.dmg')
   const staged = path.join(work, 'SurgicalAI.app')
-  status(`Downloading SurgicalAI ${version}…`)
+  status('downloading')
   await downloadToFile(url, dmg, fetchImpl)
-  status('Installing…')
+  status('installing')
   let mounted = ''
   try {
     const attached = await run('hdiutil', ['attach', '-nobrowse', '-readonly', dmg], {
