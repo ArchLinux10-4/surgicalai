@@ -35,6 +35,14 @@ Re-publishing the **same** version number with a new dmg does **not** help users
 
 5. **Verify** from an older installed build: **Help → Check for Updates** should offer X.Y.Z and the notes you wrote.
 
+### Pin a stable baseline (rollbacks)
+
+After a good ship, keep three pointers on the **same commit** as the `mac-vX.Y.Z` release (no need to reuse `mac-v*` tags):
+
+1. **Versioned Mac release** — `mac-vX.Y.Z` + dmg (updater uses this; treat as immutable).
+2. **Source branch** — `git push -u origin release/X.Y.Z` at that commit (safe checkout without moving tags).
+3. **`stable` tag + release** — move annotated tag `stable` to that commit, refresh [stable release](https://github.com/ArchLinux10-4/surgicalai/releases/tag/stable) notes, attach the same dmg, keep `--latest` on **stable** (not on `mac-v*`).
+
 ### When to run this workflow
 
 - Any change that should reach **packaged** users: backend, frontend, or desktop shell code copied into the dmg.
