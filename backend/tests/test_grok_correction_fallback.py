@@ -122,13 +122,9 @@ def test_gpt_correction_streaming_stays_a_pipeline_free_fallback():
     assert "stream_chat_text" in src
 
 
-def test_backend_pipeline_dead_code_file_is_unmodified():
-    """backend/pipeline.py is confirmed dead code and must be left alone."""
-    out = subprocess.run(
-        ["git", "diff", "--name-only", "HEAD", "--", "backend/pipeline.py"],
-        cwd=str(_BACKEND.parent), capture_output=True, text=True)
-    assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == ""
+def test_backend_pipeline_dead_code_file_is_gone():
+    """Root backend/pipeline.py was a dead duplicate; keep it deleted."""
+    assert not (_BACKEND / "pipeline.py").exists()
 
 
 def test_all_nine_aclient_guards_have_a_grok_branch():

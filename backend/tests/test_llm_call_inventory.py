@@ -71,8 +71,6 @@ def _source_files():
         rel = path.relative_to(_BACKEND)
         if rel.parts[0] in _SKIP_TOP or "tests" in rel.parts:
             continue
-        if str(rel) == "pipeline.py":  # dead duplicate, imported nowhere, not shipped
-            continue
         yield str(rel), path.read_text(encoding="utf-8", errors="ignore")
 
 
