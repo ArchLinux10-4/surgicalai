@@ -12,7 +12,7 @@ Implemented in [desktop/src/pure.mjs](desktop/src/pure.mjs) (`latestMacRelease`)
 - Considers only non-draft, non-prerelease releases whose tag matches `mac-vX.Y.Z` (semver)
 - Requires a release asset whose name ends with `-arm64.dmg`
 - Compares that version to `app.getVersion()` from [desktop/package.json](desktop/package.json) at **build time**
-- If the newest eligible tag is greater, the user gets a dialog that opens the dmg download (they must quit, replace the app in **Applications**, and launch again)
+- If the newest eligible tag is greater, the app downloads that dmg itself, copies `SurgicalAI.app` to `/Applications`, clears the quarantine flag, quits, and reopens. Do not send the dmg through the browser. A browser download sets `com.apple.quarantine`, and macOS then blocks the unsigned app with “Apple could not verify SurgicalAI.app”. The installer lives in [desktop/src/macUpdateInstall.mjs](desktop/src/macUpdateInstall.mjs).
 
 Re-publishing the **same** version number with a new dmg does **not** help users who are already on that version; bump **patch** (or higher) every time you ship Mac-facing fixes.
 

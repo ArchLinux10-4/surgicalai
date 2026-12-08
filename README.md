@@ -101,7 +101,7 @@ For users who should not install Docker, Python, or Node: build an Apple Silicon
 
 The installed app starts its own server. It does not use Docker. Your existing Docker or `./start.sh` setup is unchanged.
 
-**Data and updates:** Chats, settings, and saved API keys live in `~/Library/Application Support/SurgicalAI/.surgicalai` (not inside the app). When you install a newer version over the old one, that folder is kept; the app also keeps automatic database backups under `backups/` there. Use **Help → Check for Updates** in the installed app to open the latest release.
+**Data and updates:** Chats, settings, and saved API keys live in `~/Library/Application Support/SurgicalAI/.surgicalai` (not inside the app). When you install a newer version over the old one, that folder is kept; the app also keeps automatic database backups under `backups/` there. From 0.1.5 on, **Help → Check for Updates** installs the new app into **Applications** and reopens it. Do not open the disk image from the browser for an update: macOS blocks that download because the app is unsigned. The first copy, if it was downloaded in a browser, can still need **System Settings → Privacy & Security → Open Anyway** once.
 
 **Remove completely:** Drag SurgicalAI to the Trash, then delete `~/Library/Application Support/SurgicalAI/`.
 
