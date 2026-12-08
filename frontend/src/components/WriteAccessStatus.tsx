@@ -10,7 +10,8 @@ type ReadinessReport = {
   checks: { name: string; ok: boolean; detail: string }[]
 }
 
-export function WriteAccessStatus() {
+/** `refreshKey` changes when the GitHub connection changes, so the strip refetches. */
+export function WriteAccessStatus({ refreshKey = 0 }: { refreshKey?: number }) {
   const repoId = useAppStore(s => {
     const sid = s.activeSessions
     return s.sessions.find(session => session.id === sid)?.repository_id || ''
@@ -21,7 +22,7 @@ export function WriteAccessStatus() {
     let live = true
     api.repositories.gitReadiness(repoId).then(data => { if (live) setReport(data) }).catch(() => { if (live) setReport(null) })
     return () => { live = false }
-  }, [repoId])
+  }, [repoId, refreshKey])
   if (!repoId || !report) return null
   const labels: Record<string, string> = { contents: 'Contents', pull_requests: 'Pull requests', repository: 'Repository' }
   const failed = report.checks.filter(c => ['repository', 'contents', 'pull_requests'].includes(c.name) && !c.ok)
