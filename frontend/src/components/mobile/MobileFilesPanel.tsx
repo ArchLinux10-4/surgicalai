@@ -7,6 +7,7 @@ import React, { useEffect, useState } from 'react'
 import { useAppStore } from '../../stores/appStore'
 import { api } from '../../api/client'
 import { toast } from '../../lib/toast'
+import { saveBlob } from '../../lib/saveBlob'
 import type { SessionFile } from '../../types'
 import { FileFilterTabs, NewBadge, matchesFileFilter, fileCounts, isCreatedFile } from '../../lib/fileClassify'
 import { relativeTimeFromServer } from '../../lib/relativeTime'
@@ -77,11 +78,7 @@ export function MobileFilesPanel() {
     if (!activeSessions) return
     try {
       const f = await api.sessionFiles.get(activeSessions, file.id)
-      const blob = new Blob([f.content], { type: 'text/plain' })
-      const url  = URL.createObjectURL(blob)
-      const a    = document.createElement('a')
-      a.href = url; a.download = file.filename; a.click()
-      URL.revokeObjectURL(url)
+      saveBlob(new Blob([f.content], { type: 'text/plain' }), file.filename)
     } catch { toast.error('Download failed') }
   }
 

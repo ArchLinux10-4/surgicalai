@@ -27,7 +27,6 @@ export class TabManager {
     this.nudgeTimer = null
     const sess = win.webContents.session
     sess.setUserAgent(cleanUserAgent(sess.getUserAgent(), appName))
-    sess.on('will-download', (_e, item) => item.cancel())
   }
 
   configure({ pick_script: pickScript } = {}) {

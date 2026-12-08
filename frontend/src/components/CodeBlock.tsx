@@ -5,6 +5,7 @@ import { oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { useThemeStore } from '../stores/themeStore'
 import { MermaidDiagram, MermaidPendingPlaceholder } from './MermaidDiagram'
 import { PENDING_LANG } from '../lib/mermaidFence'
+import { saveBlob } from '../lib/saveBlob'
 import { Check, ContentCopy, FileDownload, KeyboardArrowDown, KeyboardArrowUp } from '@mui/icons-material';
 
 const COLLAPSE_LINES = 8
@@ -77,13 +78,7 @@ export function CodeBlock({ code, language = 'text', filename }: CodeBlockProps)
       : lang === 'yaml' || lang === 'yml' ? 'yaml'
       : 'txt'
     const name = filename || `code.${ext}`
-    const blob = new Blob([code], { type: 'text/plain' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = name
-    a.click()
-    URL.revokeObjectURL(url)
+    saveBlob(new Blob([code], { type: 'text/plain' }), name)
   }
 
   return (

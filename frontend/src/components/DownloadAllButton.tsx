@@ -1,6 +1,7 @@
 import React, { useState, useCallback } from 'react'
 import JSZip from 'jszip'
 import { FolderZip } from '@mui/icons-material'
+import { saveBlob } from '../lib/saveBlob'
 
 /* ─── types ─────────────────────────────────────────────────────────────── */
 
@@ -66,12 +67,7 @@ export function DownloadAllButton({ files, zipName }: DownloadAllButtonProps) {
       setStage('downloading')
       setProgress(100)
 
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = zipName || deriveZipName(files)
-      a.click()
-      URL.revokeObjectURL(url)
+      saveBlob(blob, zipName || deriveZipName(files))
 
       // Brief pause so user sees "Downloading…" before reset
       await new Promise(r => setTimeout(r, 800))

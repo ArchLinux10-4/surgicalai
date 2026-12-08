@@ -5,6 +5,7 @@ import { useThemeStore } from '../stores/themeStore'
 import { useAppStore } from '../stores/appStore'
 import { api } from '../api/client'
 import { toast } from '../lib/toast'
+import { saveBlob } from '../lib/saveBlob'
 import type { SmartResult, NewFile } from '../types'
 import { InlineDiffCard } from './InlineDiffCard'
 import { LivePreview, isVisualFile } from './LivePreview'
@@ -102,13 +103,8 @@ function SingleFileCard({ file, sessionId, index, onSaved }: SingleFileCardProps
   }
 
   const handleDownload = () => {
-    const blob = new Blob([file.content], { type: 'text/plain' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = file.filename.split('/').pop() || file.filename
-    a.click()
-    URL.revokeObjectURL(url)
+    const name = file.filename.split('/').pop() || file.filename
+    saveBlob(new Blob([file.content], { type: 'text/plain' }), name)
   }
 
   const handleCopy = () => {

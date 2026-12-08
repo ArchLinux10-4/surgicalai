@@ -3,6 +3,7 @@ import { hydrateToolRows } from '../lib/toolActivity'
 import { dispatchStreamChunk, type StreamHandlers } from './streamDispatch'
 import type { StreamEvent } from './streamEvents'
 import { tapStreamStart } from '../buildux/streamTap.ts'
+import { saveBlob } from '../lib/saveBlob'
 
 const BASE = (import.meta.env.VITE_API_URL ?? '') + '/api'
 
@@ -500,12 +501,7 @@ export const api = {
         throw new Error(err.detail || `HTTP ${res.status}`)
       }
       const blob = await res.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = filename
-      a.click()
-      URL.revokeObjectURL(url)
+      saveBlob(blob, filename)
     },
     /** Sidebar multi-select: one round-trip instead of N sequential DELETEs. */
     deleteSessions: (ids: string[]) =>
@@ -1251,6 +1247,11 @@ export const api = {
       request<any[]>(`/chat/${sessionId}/files`),
     get: (sessionId: string, fileId: string) =>
       request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'load this file')}`),
+    previewUrl: (sessionId: string, fileId: string) =>
+      request<{ url: string }>(
+        `/chat/${sessionId}/files/${requireFileId(fileId, 'preview this file')}/preview-url`,
+        { method: 'POST' },
+      ),
     /** Resolve the full import graph (components + CSS + npm deps) for a live
      *  preview. Pass `content` to preview an unsaved/modified version. */
     previewBundle: (sessionId: string, fileId: string, content?: string) =>
@@ -1274,12 +1275,7 @@ export const api = {
     download: async (sessionId: string, fileId: string, filename: string) => {
       const file = await request<any>(`/chat/${sessionId}/files/${fileId}`)
       const blob = new Blob([file.content ?? ''], { type: 'text/plain' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = filename
-      a.click()
-      URL.revokeObjectURL(url)
+      saveBlob(blob, filename)
     },
   },
 
@@ -1381,12 +1377,7 @@ export const api = {
         throw new Error(err.detail || `HTTP ${res.status}`)
       }
       const blob = await res.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = filename
-      a.click()
-      URL.revokeObjectURL(url)
+      saveBlob(blob, filename)
     },
   },
 

@@ -6,6 +6,7 @@ import { useThemeStore } from '../stores/themeStore'
 import { api } from '../api/client'
 import { TestRunnerPanel } from './TestRunnerPanel'
 import { toast } from '../lib/toast'
+import { saveBlob } from '../lib/saveBlob'
 import type { SmartResult, QAResult } from '../types'
 import { LivePreview, isVisualFile } from './LivePreview'
 import { useAppStore } from '../stores/appStore'
@@ -1224,11 +1225,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
         : pendingChanges
       if (changesToApply.length === 0) {
         // Nothing pending — download current file as-is
-        const blob = new Blob([fileData2.content], { type: 'text/plain' })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url; a.download = filename; a.click()
-        URL.revokeObjectURL(url)
+        saveBlob(new Blob([fileData2.content], { type: 'text/plain' }), filename)
         toast.success(`Downloaded ${filename}`)
         return
       }
@@ -1241,11 +1238,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
       })
       const result = outcome.raw
       const content = result.modified_content || fileData2.content
-      const blob = new Blob([content], { type: 'text/plain' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url; a.download = filename; a.click()
-      URL.revokeObjectURL(url)
+      saveBlob(new Blob([content], { type: 'text/plain' }), filename)
       toast.success(`Downloaded ${filename}`)
     } catch (e: any) {
       toast.error(e.message || 'Download failed')

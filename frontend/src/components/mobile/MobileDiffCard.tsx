@@ -8,6 +8,7 @@
 import React, { useState, useEffect } from 'react'
 import { api } from '../../api/client'
 import { toast } from '../../lib/toast'
+import { saveBlob } from '../../lib/saveBlob'
 import { clientLog } from '../../lib/clientLog'
 import { getApplyGate, provenanceEvidence } from '../../lib/qaApplyPolicy'
 import { applyChanges as runApply, applyFailureCopy, notifyApplied } from '../../hooks/useApplyChange'
@@ -507,13 +508,8 @@ function NewFileMobileCard({ file, sessionId, onAdded }: { file: any; sessionId:
   })
 
   const handleDownload = () => {
-    const blob = new Blob([file.content || ''], { type: 'text/plain' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = (file.filename || 'file').split('/').pop()
-    a.click()
-    URL.revokeObjectURL(url)
+    const name = (file.filename || 'file').split('/').pop() || 'file'
+    saveBlob(new Blob([file.content || ''], { type: 'text/plain' }), name)
   }
 
   const handleAdd = async () => {

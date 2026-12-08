@@ -2,6 +2,7 @@ import React, { useState, useCallback } from 'react'
 import JSZip from 'jszip'
 import { FolderZip } from '@mui/icons-material'
 import { api } from '../api/client'
+import { saveBlob } from '../lib/saveBlob'
 import type { SessionFile } from '../types'
 
 /* ─── types ─────────────────────────────────────────────────────────────── */
@@ -83,12 +84,7 @@ export function DownloadSessionButton({ sessionId, sessionFiles, compact = false
       setStage('downloading')
       setProgress('Downloading…')
 
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = deriveZipName(fileContents)
-      a.click()
-      URL.revokeObjectURL(url)
+      saveBlob(blob, deriveZipName(fileContents))
 
       // Brief pause so user sees "Downloading…" before reset
       await new Promise(r => setTimeout(r, 800))
