@@ -179,7 +179,7 @@ surgicalai/
 │   ├── models/schemas.py              # Pydantic models
 │   ├── services/
 │   │   ├── ast_parser.py              # Multi-language AST/symbol-map parser
-│   │   ├── pipeline.py                # Architect + Surgeon pipeline (Claude/GPT)
+│   │   ├── pipeline/                  # Architect + Surgeon package (facade + modules; see AGENTS.md)
 │   │   ├── surgical_editor.py         # Applies validated changes to files
 │   │   ├── task_planner.py / task_runner.py  # Agent mode (Claude-only)
 │   │   ├── offline/                   # Isolated Offline Mode (Ollama/Qwen2.5-Coder)
