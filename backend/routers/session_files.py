@@ -15,7 +15,8 @@ from fastapi.responses import Response
 from database import get_db, get_db_ctx, _dlog
 from middleware.file_validator import validate_file_size, validate_session_total
 from services.ast_parser import ASTParser
-from services.session_auth import require_session_access_from_request
+from services.session_auth import get_request_user_id, require_session_access_from_request
+from auth_utils import create_preview_token, verify_preview_token
 
 logger = logging.getLogger(__name__)
 
@@ -1526,10 +1527,33 @@ def import_folder(session_id: str, request: Request, body: dict = None):
     }
 
 
+@router.post("/{session_id}/files/{file_id}/preview-url")
+def preview_session_file_url(session_id: str, file_id: str, request: Request):
+    """Return a short-lived URL for iframe preview (browser cannot send Bearer)."""
+    require_session_access_from_request(session_id, request)
+    with get_db_ctx() as conn:
+        row = conn.execute(
+            "SELECT id FROM session_files WHERE id = ? AND session_id = ?",
+            (file_id, session_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="File not found")
+    token = create_preview_token(session_id, file_id)
+    url = f"/api/chat/{session_id}/files/{file_id}/preview?pt={token}"
+    return {"url": url}
+
+
 @router.get("/{session_id}/files/{file_id}/preview")
 def preview_session_file(session_id: str, file_id: str, request: Request):
     """Serve file content for live preview with correct Content-Type."""
-    require_session_access_from_request(session_id, request)
+    user_id = get_request_user_id(request)
+    if user_id:
+        require_session_access_from_request(session_id, request)
+    else:
+        _qs = getattr(request, "query_params", None)
+        _pt = _qs.get("pt") if _qs is not None else None
+        if not verify_preview_token(_pt, session_id, file_id):
+            raise HTTPException(status_code=401, detail="Not authenticated")
     with get_db_ctx() as conn:
         row = conn.execute(
             "SELECT filename, content FROM session_files WHERE id = ? AND session_id = ?",

@@ -30,6 +30,7 @@ import {
   waitForHealth,
 } from './server.mjs'
 import { checkForUpdates } from './updates.mjs'
+import { installDownloadPolicy } from './downloads.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PACKAGED = app.isPackaged && !process.env.SURGICALAI_URL
@@ -109,6 +110,7 @@ function createWindow({ deferLoad = false } = {}) {
   bridge = new BridgeClient(BACKEND, {
     onOpen: () => tabs?.pushState(),
   })
+  installDownloadPolicy(win.webContents.session, () => win?.webContents, { dialog })
   tabs = new TabManager(win, bridge, app.getName())
   const handler = createCommandHandler(tabs)
   bridge.handlers.onCommand = async (msg) => {

@@ -139,6 +139,9 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
   const loggedPreviewError = useRef('')
   const [bundle, setBundle] = useState<PreviewBundle | null>(null)
   const [bundleLoading, setBundleLoading] = useState(false)
+  const [htmlPreviewPath, setHtmlPreviewPath] = useState<string | null>(null)
+  const [htmlPreviewLoading, setHtmlPreviewLoading] = useState(false)
+  const [htmlUseSrcDoc, setHtmlUseSrcDoc] = useState(false)
 
   const handleRefresh = useCallback(() => {
     setSandpackError(null)
@@ -164,6 +167,34 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
     }, sessionId)
   }, [sandpackError, filename, sessionId, bundle])
   const apiBase = (import.meta as any).env?.VITE_API_URL || ''
+
+  useEffect(() => {
+    if (!isHtml || !sessionId || !fileId) {
+      setHtmlPreviewPath(null)
+      setHtmlUseSrcDoc(false)
+      return
+    }
+    let cancelled = false
+    setHtmlPreviewLoading(true)
+    setHtmlUseSrcDoc(false)
+    api.sessionFiles
+      .previewUrl(sessionId, fileId)
+      .then((r) => {
+        if (!cancelled) setHtmlPreviewPath(r.url)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setHtmlPreviewPath(null)
+          setHtmlUseSrcDoc(true)
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setHtmlPreviewLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isHtml, sessionId, fileId, refreshKey])
 
   /* ── Resolve the full import graph from the session (components + CSS + deps) ── */
   useEffect(() => {
@@ -245,21 +276,25 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
     </div>
   )
 
-  /* ── Option A: HTML via backend URL or srcdoc ─────────────────── */
+  /* ── Option A: HTML via signed backend URL or srcdoc ───────────── */
   if (isHtml) {
-    const previewUrl =
-      sessionId && fileId
-        ? `${apiBase}/api/chat/${sessionId}/files/${fileId}/preview`
+    const signedSrc =
+      htmlPreviewPath && !htmlUseSrcDoc
+        ? `${apiBase.replace(/\/$/, '')}${htmlPreviewPath}`
         : null
 
     return (
       <div className={containerCls}>
         {toolbar}
         <div style={previewStyle}>
-          {previewUrl ? (
+          {htmlPreviewLoading && sessionId && fileId && !htmlUseSrcDoc ? (
+            <div className="flex items-center justify-center h-full bg-base">
+              <span className="text-[11px] text-muted animate-pulse">Loading preview…</span>
+            </div>
+          ) : signedSrc ? (
             <iframe
               key={`${refreshKey}-url`}
-              src={previewUrl}
+              src={signedSrc}
               sandbox="allow-scripts allow-same-origin"
               style={{ width: '100%', height: '100%', border: 'none', background: 'transparent', display: 'block' }}
               title={`Preview: ${filename}`}

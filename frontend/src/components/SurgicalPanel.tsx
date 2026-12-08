@@ -3,6 +3,7 @@ import { useAppStore } from '../stores/appStore'
 import { api } from '../api/client'
 import { SurgicalChange, ImpactAnalysis } from '../types'
 import { toast } from '../lib/toast'
+import { saveBlob } from '../lib/saveBlob'
 import { applyChanges as runApply } from '../hooks/useApplyChange'
 import { DiffView } from './DiffView'
 import { Bolt, Cancel, CheckCircle, KeyboardArrowDown, KeyboardArrowRight, Warning } from '@mui/icons-material';
@@ -183,13 +184,8 @@ export function SurgicalPanel() {
       setAppliedIds(prev => new Set([...prev, changeId]))
       // Cloud mode: file was uploaded (not on server disk) — offer download
       if (!result.backup_path) {
-        const blob = new Blob([result.new_content], { type: 'text/plain' })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = activeFile.path.split('/').pop() || 'modified_file'
-        a.click()
-        URL.revokeObjectURL(url)
+        const name = activeFile.path.split('/').pop() || 'modified_file'
+        saveBlob(new Blob([result.new_content], { type: 'text/plain' }), name)
         toast.success('Change applied — modified file downloaded!')
       }
       if (activeSessions) {
@@ -225,13 +221,8 @@ export function SurgicalPanel() {
       const result = outcome.raw
       // Cloud mode: file was uploaded (not on server disk) — offer download
       if (!result.backup_path) {
-        const blob = new Blob([result.new_content], { type: 'text/plain' })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = activeFile.path.split('/').pop() || 'modified_file'
-        a.click()
-        URL.revokeObjectURL(url)
+        const name = activeFile.path.split('/').pop() || 'modified_file'
+        saveBlob(new Blob([result.new_content], { type: 'text/plain' }), name)
         toast.success('All changes applied — modified file downloaded!')
       }
       setActiveFile({ ...activeFile, content: result.new_content })

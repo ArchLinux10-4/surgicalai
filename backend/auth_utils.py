@@ -50,3 +50,32 @@ def create_access_token(user_id: str, username: str, is_admin: bool) -> str:
 def decode_token(token: str) -> dict:
     """Decode and verify JWT. Raises JWTError on failure."""
     return jwt.decode(token, get_jwt_secret(), algorithms=[ALGORITHM])
+
+
+_PREVIEW_TTL_S = 1800
+
+
+def create_preview_token(session_id: str, file_id: str, ttl_s: int = _PREVIEW_TTL_S) -> str:
+    """Short-lived token for iframe preview (no sub — not a login token)."""
+    expire = datetime.utcnow() + timedelta(seconds=ttl_s)
+    payload = {
+        "typ": "preview",
+        "sid": session_id,
+        "fid": file_id,
+        "exp": expire,
+    }
+    return jwt.encode(payload, get_jwt_secret(), algorithm=ALGORITHM)
+
+
+def verify_preview_token(token: str, session_id: str, file_id: str) -> bool:
+    if not token:
+        return False
+    try:
+        payload = jwt.decode(token, get_jwt_secret(), algorithms=[ALGORITHM])
+    except JWTError:
+        return False
+    if payload.get("typ") != "preview":
+        return False
+    if payload.get("sid") != session_id or payload.get("fid") != file_id:
+        return False
+    return True

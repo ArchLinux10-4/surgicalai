@@ -5,6 +5,7 @@ import { useAuthStore } from '../stores/authStore'
 import { api } from '../api/client'
 import { ChatSession, FileNode, Repository, SessionFile } from '../types'
 import { toast } from '../lib/toast'
+import { saveBlob } from '../lib/saveBlob'
 import { ContextPanel } from './ContextPanel'
 import { GitHubPanel } from './GitHubPanel'
 import { LinearPanel } from './LinearPanel'
@@ -951,10 +952,7 @@ function SessionFilesPanel() {
       if (file.session_id) {
         await api.sessionFiles.download(file.session_id, file.id, file.filename)
       } else if (file.content != null) {
-        const blob = new Blob([file.content], { type: 'text/plain' })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a'); a.href = url; a.download = file.filename; a.click()
-        URL.revokeObjectURL(url)
+        saveBlob(new Blob([file.content], { type: 'text/plain' }), file.filename)
       }
     } catch { /* silent */ }
   }
