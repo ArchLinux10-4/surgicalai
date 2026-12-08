@@ -79,7 +79,7 @@ export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
           )}
           {result.fix_url && !result.ok && (
             <a className="text-[#ff9900] underline" href={result.fix_url} target="_blank" rel="noreferrer">
-              Fix GitHub App access
+              Fix GitHub access
             </a>
           )}
           {!result.ok && (

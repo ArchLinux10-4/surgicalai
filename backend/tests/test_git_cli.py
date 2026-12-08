@@ -673,6 +673,74 @@ def test_permission_and_non_fast_forward_text():
     assert not ahead_stop and "git fetch" in ahead
 
 
+def test_open_repo_falls_back_to_pat(monkeypatch):
+    import services.github_context_tools as gct
+    app_err = "[GitHub App is not connected for this user. Tell the user to connect GitHub in Settings.]"
+    monkeypatch.setattr(gct, "_find_client_for_repo", lambda *a, **k: (None, None, app_err))
+    fake_repo = SimpleNamespace(permissions=SimpleNamespace(push=True, admin=False))
+    monkeypatch.setattr(
+        git_cli, "_open_with_pat",
+        lambda uid, o, r: (fake_repo, {"auth": "pat", "permission_tier": "read_write", "account_login": "u"}, "ghp_secret_pat", ""),
+    )
+    repo, inst, tok, err = git_cli.open_github_repo("user-a", "acme", "app")
+    assert err == ""
+    assert repo is fake_repo
+    assert tok == "ghp_secret_pat"
+    assert inst["auth"] == "pat"
+    assert inst["permission_tier"] == "read_write"
+
+
+def test_app_install_wins_over_pat(monkeypatch):
+    import services.github_context_tools as gct
+
+    class Client:
+        def get_repo(self, name):
+            return SimpleNamespace(full_name=name)
+
+    monkeypatch.setattr(gct, "_find_client_for_repo", lambda *a, **k: (Client(), {"installation_id": "1"}, None))
+    monkeypatch.setattr(git_cli, "_token_from_client", lambda _c: "ghs_app_token")
+    called = []
+    monkeypatch.setattr(
+        git_cli, "_open_with_pat",
+        lambda *a, **k: called.append(1) or (None, None, "", "should not run"),
+    )
+    _repo, _inst, tok, err = git_cli.open_github_repo("user-a", "acme", "app")
+    assert err == ""
+    assert tok == "ghs_app_token"
+    assert not called
+
+
+def test_no_app_no_pat_message(monkeypatch):
+    import services.github_context_tools as gct
+    monkeypatch.setattr(gct, "_find_client_for_repo", lambda *a, **k: (None, None, "GitHub App is not connected"))
+    monkeypatch.setattr(git_cli, "_pat_for_user", lambda _u: "")
+    _, _, _, err = git_cli.open_github_repo("user-a", "acme", "app")
+    assert "GitHub App" in err
+    monkeypatch.setattr(git_cli, "_pat_for_user", lambda _u: "ghp_x")
+    monkeypatch.setattr(
+        git_cli, "_open_with_pat",
+        lambda *a, **k: (None, None, "", "GitHub is not connected. Add a personal access token in Settings"),
+    )
+    _, _, _, err2 = git_cli.open_github_repo("user-a", "acme", "app")
+    assert "Settings" in err2
+    assert "GitHub App" not in err2
+
+
+def test_pat_without_push_is_read_only(tmp_path, monkeypatch):
+    src, _bare = _pair(tmp_path)
+    _git(src, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    _git(src, "switch", "-c", "feature")
+    monkeypatch.delenv("GIT_AGENT_ALLOW_FILE_REMOTE", raising=False)
+    monkeypatch.setattr(
+        git_cli, "open_github_repo",
+        lambda *a, **k: (object(), {"auth": "pat", "permission_tier": "read_only"}, "ghp_x", ""),
+    )
+    repo = {"github_owner": "acme", "github_repo": "app", "default_branch": "main"}
+    out = git_cli.run_git_cli("git push -u origin feature", root=str(src), user_id="u", repo=repo, head_branch="feature")
+    assert out["exit_code"] == 1
+    assert "read_write" in out["stderr"]
+
+
 def test_readiness_uses_the_app_grant(tmp_path, monkeypatch):
     src, _bare = _pair(tmp_path)
     _git(src, "remote", "set-url", "origin", "https://github.com/acme/app.git")
@@ -702,6 +770,80 @@ def test_readiness_uses_the_app_grant(tmp_path, monkeypatch):
     missing_repo = git_cli.git_readiness(str(src), "user-a", repo)
     assert missing_repo["ok"] is False
     assert "not installed on acme/app" in missing_repo["message"]
+
+
+def test_readiness_pat_mode(tmp_path, monkeypatch):
+    src, _bare = _pair(tmp_path)
+    _git(src, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    monkeypatch.delenv("GIT_AGENT_ALLOW_FILE_REMOTE", raising=False)
+    repo_row = {"github_owner": "acme", "github_repo": "app", "default_branch": "main"}
+    fake_repo = object()
+    monkeypatch.setattr(
+        git_cli, "open_github_repo",
+        lambda *a, **k: (fake_repo, {"auth": "pat", "permission_tier": "read_write", "installation_id": ""}, "ghp_x", ""),
+    )
+    ready = git_cli.git_readiness(str(src), "user-a", repo_row)
+    assert ready["ok"] is True
+    assert ready["auth"] == "pat"
+    assert ready["fix_url"] == "https://github.com/settings/tokens"
+    monkeypatch.setattr(
+        git_cli, "open_github_repo",
+        lambda *a, **k: (None, {"auth": "pat", "permission_tier": "read_only"}, "", "no write"),
+    )
+    denied = git_cli.git_readiness(str(src), "user-a", repo_row)
+    assert denied["ok"] is False
+    assert denied["auth"] == "pat"
+    block = git_cli.readiness_block("publish", denied)
+    assert "fix the token" in block
+
+
+def test_remote_allowed_with_pat(monkeypatch):
+    monkeypatch.setattr(git_cli, "_pat_for_user", lambda u: "ghp_x" if u == "user-a" else "")
+    assert git_cli.remote_allowed("https://github.com/acme/app.git", "user-a", None) is None
+    monkeypatch.setattr(git_cli, "_pat_for_user", lambda _u: "")
+    msg = git_cli.remote_allowed("https://github.com/acme/app.git", "user-a", None)
+    assert msg and "No GitHub connection" in msg
+
+
+def test_explain_failure_pat_wording():
+    denied, stop = git_cli.explain_failure(
+        "remote: Permission to acme/app.git denied\nfatal: HTTP 403",
+        "acme", "app", auth="pat",
+    )
+    assert stop
+    assert "token needs" in denied
+    assert "Nothing was pushed" in denied
+    auth_msg, auth_stop = git_cli.explain_failure(
+        "fatal: Authentication failed for https://github.com/acme/app.git",
+        "acme", "app", auth="pat",
+    )
+    assert auth_stop
+    assert "Settings" in auth_msg
+    assert "token" in auth_msg.lower()
+
+
+def test_pat_token_redacted_in_push_failure(tmp_path, monkeypatch):
+    src, _bare = _pair(tmp_path)
+    _git(src, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    _git(src, "switch", "-c", "feature")
+    monkeypatch.delenv("GIT_AGENT_ALLOW_FILE_REMOTE", raising=False)
+    secret = "ghp_super_secret_value_12345"
+    monkeypatch.setattr(
+        git_cli, "open_github_repo",
+        lambda *a, **k: (object(), {"auth": "pat", "permission_tier": "read_write"}, secret, ""),
+    )
+    real = git_cli._run_argv
+
+    def wrapped(argv, root, env, timeout):
+        if "push" in argv:
+            return 128, "", f"remote: Permission denied {secret}"
+        return real(argv, root, env, timeout)
+
+    monkeypatch.setattr(git_cli, "_run_argv", wrapped)
+    repo = {"github_owner": "acme", "github_repo": "app", "default_branch": "main"}
+    out = git_cli.run_git_cli("git push -u origin feature", root=str(src), user_id="u", repo=repo, head_branch="feature")
+    assert secret not in (out.get("stderr") or "")
+    assert secret not in (out.get("stdout") or "")
 
 
 def test_unpushed_pr_create_is_a_failure_without_a_card(tmp_path, monkeypatch):
