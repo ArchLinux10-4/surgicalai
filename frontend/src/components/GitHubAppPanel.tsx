@@ -1,14 +1,20 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { api } from '../api/client'
 import { toast } from '../lib/toast'
-import { GitHub, CheckCircle, Lock, Edit, LockOpen, DeleteOutline } from '@mui/icons-material'
-import { WriteAccessStatus } from './WriteAccessStatus'
+import { GitHub, CheckCircle, DeleteOutline } from '@mui/icons-material'
 
 interface Installation {
   installation_id: string
   account_login: string
   permission_tier: 'read_only' | 'read_comment' | 'read_write'
   connected_at: string
+}
+
+interface DeviceCode {
+  user_code: string
+  verification_uri: string
+  expires_in: number
+  interval: number
 }
 
 const TIER_LABELS: Record<string, string> = {
@@ -23,27 +29,40 @@ const TIER_DESCRIPTIONS: Record<string, string> = {
   read_write: 'Full access — Claude can commit files and open pull requests, same as the legacy PAT flow.',
 }
 
+type Mode = 'app' | 'device' | 'off'
+
 /**
- * GitHubAppPanel — new, opt-in "recommended" GitHub connection method.
- * Lives alongside the existing GitHubPanel (legacy PAT flow), which is
- * completely untouched and remains available for anyone who prefers it.
+ * GitHubAppPanel — the "recommended" GitHub connection method.
  *
- * Connecting requires zero typing: click Connect, pick repos on GitHub's
- * own install screen, done. No token, key, or ID is ever entered here —
- * those live only as server-side environment variables.
+ * Hosted server (App credentials on the server): click Connect, pick repos on
+ * GitHub's install screen, and GitHub sends the browser back here.
+ *
+ * Local install such as the Mac app (no App private key on the machine):
+ * device sign-in. This shows a short code, the user approves it on github.com,
+ * and the app acts with that user's own App token. No secret ships in the app.
  */
 export function GitHubAppPanel() {
-  const [enabled, setEnabled] = useState(false)
+  const [mode, setMode] = useState<Mode>('off')
   const [loadingConfig, setLoadingConfig] = useState(true)
   const [installations, setInstallations] = useState<Installation[]>([])
+  const [signedIn, setSignedIn] = useState(true)
   const [loadingStatus, setLoadingStatus] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [savingTierFor, setSavingTierFor] = useState<string | null>(null)
+  const [device, setDevice] = useState<DeviceCode | null>(null)
+  const [deviceMsg, setDeviceMsg] = useState('')
+  const intervalRef = useRef(5)
+
+  const enabled = mode !== 'off'
+  const isDevice = mode === 'device'
 
   const refreshStatus = useCallback(() => {
     setLoadingStatus(true)
     ;(api as any).githubApp.status()
-      .then((d: { installations: Installation[] }) => setInstallations(d.installations || []))
+      .then((d: { installations: Installation[]; signed_in?: boolean }) => {
+        setInstallations(d.installations || [])
+        if (typeof d.signed_in === 'boolean') setSignedIn(d.signed_in)
+      })
       .catch(() => setInstallations([]))
       .finally(() => setLoadingStatus(false))
   }, [])
@@ -51,8 +70,10 @@ export function GitHubAppPanel() {
   useEffect(() => {
     setLoadingConfig(true)
     ;(api as any).githubApp.config()
-      .then((d: { enabled: boolean }) => setEnabled(!!d.enabled))
-      .catch(() => setEnabled(false))
+      .then((d: { enabled: boolean; mode?: Mode }) => {
+        setMode(d.enabled ? (d.mode === 'device' ? 'device' : 'app') : 'off')
+      })
+      .catch(() => setMode('off'))
       .finally(() => setLoadingConfig(false))
   }, [])
 
@@ -60,6 +81,15 @@ export function GitHubAppPanel() {
     if (!enabled) return
     refreshStatus()
   }, [enabled, refreshStatus])
+
+  // Device mode: GitHub's install page is in another window, so re-read the
+  // installation list when the user comes back to the app.
+  useEffect(() => {
+    if (!isDevice || !signedIn) return
+    const onFocus = () => refreshStatus()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [isDevice, signedIn, refreshStatus])
 
   // Pick up ?github_app=connected|error from the post-install redirect.
   useEffect(() => {
@@ -78,14 +108,97 @@ export function GitHubAppPanel() {
     window.history.replaceState({}, '', clean)
   }, [refreshStatus])
 
+  // Poll GitHub until the user approves the code (or it expires).
+  useEffect(() => {
+    if (!device) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const tick = async () => {
+      if (cancelled) return
+      try {
+        const r: any = await (api as any).githubApp.devicePoll()
+        if (cancelled) return
+        if (r.status === 'connected') {
+          setDevice(null)
+          setDeviceMsg('')
+          setSignedIn(true)
+          setInstallations(r.installations || [])
+          toast.success('Signed in to GitHub')
+          return
+        }
+        if (r.status === 'slow_down') intervalRef.current = Number(r.interval) || intervalRef.current + 5
+        if (r.status === 'expired') {
+          setDevice(null)
+          setDeviceMsg('That code expired. Click Connect GitHub to get a new one.')
+          return
+        }
+        if (r.status === 'denied') {
+          setDevice(null)
+          setDeviceMsg('GitHub sign-in was cancelled. Click Connect GitHub to try again.')
+          return
+        }
+        if (r.status === 'error') {
+          setDevice(null)
+          setDeviceMsg(r.message || 'GitHub sign-in failed.')
+          return
+        }
+      } catch (e: any) {
+        if (cancelled) return
+        setDevice(null)
+        setDeviceMsg(e?.message || 'Could not reach GitHub.')
+        return
+      }
+      timer = setTimeout(tick, intervalRef.current * 1000 + 500)
+    }
+    timer = setTimeout(tick, intervalRef.current * 1000 + 500)
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [device])
+
+  const openExternal = (url: string) => {
+    window.open(url, '_blank', 'noopener,noreferrer')
+  }
+
   const handleConnect = useCallback(async () => {
     setConnecting(true)
+    setDeviceMsg('')
     try {
+      if (isDevice) {
+        const d: DeviceCode = await (api as any).githubApp.deviceStart()
+        intervalRef.current = d.interval || 5
+        setDevice(d)
+        openExternal(d.verification_uri)
+        setConnecting(false)
+        return
+      }
       const d: any = await (api as any).githubApp.installUrl()
       window.location.href = d.url
     } catch (e: any) {
       toast.error(e.message || 'Could not start GitHub connection')
       setConnecting(false)
+    }
+  }, [isDevice])
+
+  const handleInstall = useCallback(async () => {
+    try {
+      const d: any = await (api as any).githubApp.installUrl()
+      openExternal(d.url)
+    } catch (e: any) {
+      toast.error(e.message || 'Could not open GitHub')
+    }
+  }, [])
+
+  const handleSignOut = useCallback(async () => {
+    if (!window.confirm('Sign out of GitHub on this Mac? To fully revoke the app, also remove it at github.com/settings/applications.')) return
+    try {
+      await (api as any).githubApp.deviceDisconnect()
+      setInstallations([])
+      setSignedIn(false)
+      toast.success('Signed out of GitHub')
+    } catch (e: any) {
+      toast.error(e.message || 'Could not sign out')
     }
   }, [])
 
@@ -120,11 +233,54 @@ export function GitHubAppPanel() {
   }
 
   if (!enabled) {
-    // Server hasn't configured the GitHub App yet — hide the option
-    // entirely rather than showing a broken button. Legacy PAT flow below
-    // (rendered by GitHubPanel) is unaffected either way.
+    // Neither App credentials nor device sign-in is available here — hide the
+    // option entirely rather than showing a broken button. The personal access
+    // token section below is unaffected either way.
     return null
   }
+
+  const connectButton = (label: string, busyLabel: string) => (
+    <button
+      onClick={handleConnect}
+      disabled={connecting}
+      className="flex items-center gap-2 px-4 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-sm font-medium text-white transition-colors"
+    >
+      <GitHub fontSize="small" />
+      {connecting ? busyLabel : label}
+    </button>
+  )
+
+  const deviceCodeCard = device && (
+    <div className="space-y-3 rounded-md border border-emerald-700/50 bg-emerald-900/10 p-3">
+      <div className="text-xs text-gray-300">
+        GitHub opened in your browser. Enter this code there and approve:
+      </div>
+      <div className="flex items-center gap-3 flex-wrap">
+        <code className="text-lg tracking-widest font-mono text-emerald-300 bg-gray-900/60 border border-gray-700 rounded px-3 py-1.5 select-all">
+          {device.user_code}
+        </code>
+        <button
+          onClick={() => { navigator.clipboard?.writeText(device.user_code); toast.success('Code copied') }}
+          className="text-xs text-emerald-400 hover:text-emerald-300"
+        >
+          Copy code
+        </button>
+        <button
+          onClick={() => openExternal(device.verification_uri)}
+          className="text-xs text-emerald-400 hover:text-emerald-300"
+        >
+          Open GitHub again
+        </button>
+        <button
+          onClick={() => { setDevice(null); setDeviceMsg('') }}
+          className="text-xs text-gray-400 hover:text-gray-200"
+        >
+          Cancel
+        </button>
+      </div>
+      <div className="text-[11px] text-gray-500">Waiting for you to approve on GitHub…</div>
+    </div>
+  )
 
   return (
     <div className="rounded-lg border border-gray-700 bg-gray-800/50 p-4 space-y-4">
@@ -136,14 +292,57 @@ export function GitHubAppPanel() {
         </span>
       </div>
       <p className="text-xs text-gray-400">
-        No tokens or keys to copy or paste. Click Connect, choose which repos to share on
-        GitHub's own screen, and you're done — GitHub handles the login for you.
+        {isDevice
+          ? 'Sign in with a short code, then choose which repos to share on GitHub’s own screen. No token to copy or paste.'
+          : 'No tokens or keys to copy or paste. Click Connect, choose which repos to share on GitHub\'s own screen, and you\'re done — GitHub handles the login for you.'}
       </p>
 
-      <WriteAccessStatus />
+      {deviceMsg && !device && (
+        <div className="text-xs px-3 py-2 rounded text-amber-200 bg-amber-500/10 border border-amber-800">{deviceMsg}</div>
+      )}
 
-      {loadingStatus ? (
+      {deviceCodeCard}
+
+      {device ? null : loadingStatus && installations.length === 0 ? (
         <div className="text-xs text-gray-500">Loading connections…</div>
+      ) : isDevice && !signedIn ? (
+        <div className="space-y-3">
+          <ol className="text-xs text-gray-400 space-y-1 list-decimal list-inside">
+            <li>Click "Connect GitHub" below — GitHub opens in your browser</li>
+            <li>Enter the code shown here and approve</li>
+            <li>Choose which accounts and repos the app may use</li>
+          </ol>
+          {connectButton('Connect GitHub', 'Starting…')}
+          <p className="text-xs text-gray-500">
+            Starts out read-only — Claude can look at your code but can't change anything
+            until you turn on write access below.
+          </p>
+        </div>
+      ) : isDevice && installations.length === 0 ? (
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 text-xs text-emerald-300">
+            <CheckCircle fontSize="small" /> Signed in to GitHub
+          </div>
+          <p className="text-xs text-gray-400">
+            Now install the app on the account or organization you want to use, and pick its repositories.
+            When you return here the list updates by itself.
+          </p>
+          <div className="flex items-center gap-4 flex-wrap">
+            <button
+              onClick={handleInstall}
+              className="flex items-center gap-2 px-4 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-sm font-medium text-white transition-colors"
+            >
+              <GitHub fontSize="small" />
+              Install on GitHub
+            </button>
+            <button onClick={refreshStatus} className="text-xs text-emerald-400 hover:text-emerald-300">
+              I've installed it — refresh
+            </button>
+            <button onClick={handleSignOut} className="text-xs text-gray-400 hover:text-gray-200">
+              Sign out
+            </button>
+          </div>
+        </div>
       ) : installations.length === 0 ? (
         <div className="space-y-3">
           <ol className="text-xs text-gray-400 space-y-1 list-decimal list-inside">
@@ -151,14 +350,7 @@ export function GitHubAppPanel() {
             <li>Sign in to GitHub if asked, then pick the repos to share</li>
             <li>You'll land back here, fully connected — nothing else to configure</li>
           </ol>
-          <button
-            onClick={handleConnect}
-            disabled={connecting}
-            className="flex items-center gap-2 px-4 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-sm font-medium text-white transition-colors"
-          >
-            <GitHub fontSize="small" />
-            {connecting ? 'Redirecting to GitHub…' : 'Connect GitHub'}
-          </button>
+          {connectButton('Connect GitHub', 'Redirecting to GitHub…')}
           <p className="text-xs text-gray-500">
             Starts out read-only — Claude can look at your code but can't change anything
             until you turn on write access below.
@@ -188,13 +380,23 @@ export function GitHubAppPanel() {
                     <option value="read_comment">{TIER_LABELS.read_comment}</option>
                     <option value="read_write">{TIER_LABELS.read_write}</option>
                   </select>
-                  <button
-                    onClick={() => handleDisconnect(inst.installation_id, inst.account_login)}
-                    title="Disconnect"
-                    className="p-1.5 rounded text-gray-400 hover:text-red-400 hover:bg-red-900/20 transition-colors"
-                  >
-                    <DeleteOutline fontSize="small" />
-                  </button>
+                  {isDevice ? (
+                    <button
+                      onClick={() => openExternal(`https://github.com/settings/installations/${inst.installation_id}`)}
+                      title="Choose repositories on GitHub"
+                      className="text-xs text-emerald-400 hover:text-emerald-300 whitespace-nowrap"
+                    >
+                      Repos…
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => handleDisconnect(inst.installation_id, inst.account_login)}
+                      title="Disconnect"
+                      className="p-1.5 rounded text-gray-400 hover:text-red-400 hover:bg-red-900/20 transition-colors"
+                    >
+                      <DeleteOutline fontSize="small" />
+                    </button>
+                  )}
                 </div>
                 <div className="text-[11px] text-gray-500 max-w-[220px] text-right">
                   {TIER_DESCRIPTIONS[inst.permission_tier]}
@@ -202,13 +404,25 @@ export function GitHubAppPanel() {
               </div>
             </div>
           ))}
-          <button
-            onClick={handleConnect}
-            disabled={connecting}
-            className="text-xs text-emerald-400 hover:text-emerald-300"
-          >
-            + Connect another account/org
-          </button>
+          <div className="flex items-center gap-4 flex-wrap">
+            <button
+              onClick={isDevice ? handleInstall : handleConnect}
+              disabled={connecting}
+              className="text-xs text-emerald-400 hover:text-emerald-300"
+            >
+              + Connect another account/org
+            </button>
+            {isDevice && (
+              <>
+                <button onClick={refreshStatus} className="text-xs text-gray-400 hover:text-gray-200">
+                  Refresh
+                </button>
+                <button onClick={handleSignOut} className="text-xs text-gray-400 hover:text-gray-200">
+                  Sign out
+                </button>
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>

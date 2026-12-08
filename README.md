@@ -105,7 +105,9 @@ The installed app starts its own server. It does not use Docker. Your existing D
 
 **Remove completely:** Drag SurgicalAI to the Trash, then delete `~/Library/Application Support/SurgicalAI/`.
 
-**Not included in the Mac app:** GitHub App sign-in (use a personal token in Settings → GitHub; the git agent uses that token for push, pull requests, and merge), “Let agents use my computer”, bundled Git, or the AWS CLI. Git and AWS still work if those tools are already on your Mac.
+**GitHub in the Mac app:** Settings → GitHub has the same GitHub App panel as the hosted app. The App's private key is never shipped, so the Mac app signs in with GitHub's device flow instead: click **Connect GitHub**, enter the short code on github.com, then install the App on your account or org and choose repositories. The app then acts with your own App token, limited to the repositories you chose and the permissions the App was granted. New connections start read-only; switch to **Read + write** to let the git agent push, open pull requests, and merge. A personal access token still works as a fallback. This needs **Enable Device Flow** turned on and **user-to-server token expiration** opted out in the GitHub App's settings (the Mac app cannot refresh expiring tokens, which would need the App's client secret).
+
+**Not included in the Mac app:** “Let agents use my computer”, bundled Git, or the AWS CLI. Git and AWS still work if those tools are already on your Mac.
 
 **Offline mode:** the Mac app includes the Ollama application. Turning offline mode on opens it. Models are not downloaded until you press Download in Settings → Models. An optional **Qwen3.8 27B** entry (32 GB Mac, ~18 GB download) adds read tools and new-file proposals; smaller local models behave as before. Cloud chats are unchanged while offline mode is off.
 
@@ -221,7 +223,7 @@ surgicalai/
 
 With an open folder and GitHub connected, the agent can run git on that folder. The classifier and runner are `backend/services/git_cli.py`. Turn it on with `GIT_AGENT_TOOLS=true` or Settings → Git. Reads and commits on a branch other than the default run on their own. Push, opening a pull request, and merging wait for an approval card. `reset --hard`, force push, and rebase are refused.
 
-On the hosted web app, the GitHub App installation token is passed only in the environment of that git command. On the Mac app, the personal access token from Settings → GitHub is used the same way. Neither token is written to `.git/config`. Repo hooks still run. On a Linux Docker host, files created in a bind-mounted folder are owned by the container user. Docker Desktop on macOS maps that back to your user.
+On the hosted web app, the GitHub App installation token is passed only in the environment of that git command. On the Mac app, the token from device sign-in (or, as a fallback, the personal access token from Settings → GitHub) is used the same way. No token is written to `.git/config`. Repo hooks still run. On a Linux Docker host, files created in a bind-mounted folder are owned by the container user. Docker Desktop on macOS maps that back to your user.
 
 ## Troubleshooting
 

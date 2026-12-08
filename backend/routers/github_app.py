@@ -43,6 +43,8 @@ from auth_utils import get_jwt_secret
 from services.github_app_auth import (
     is_github_app_configured, get_app_slug, get_installation_client,
     get_installation_account_info, get_integration,
+    is_device_mode, device_start, device_poll, save_device_token,
+    device_token_for_user, clear_device_token, sync_device_installations,
 )
 
 router = APIRouter()
@@ -104,8 +106,9 @@ def github_app_config():
     (recommended)' button. No secrets included."""
     configured = is_github_app_configured()
     slug = get_app_slug()
-    _dlog("github_app_config_requested", configured=configured, slug=slug)
-    return {"enabled": configured, "app_slug": slug}
+    mode = "device" if is_device_mode() else ("app" if configured else "off")
+    _dlog("github_app_config_requested", configured=configured, slug=slug, mode=mode)
+    return {"enabled": configured, "app_slug": slug, "mode": mode}
 
 
 @router.get("/install-url")
@@ -120,8 +123,13 @@ def github_app_install_url(request: Request):
     if not is_github_app_configured():
         _dlog("github_app_install_url_not_configured", user_id=user_id)
         raise HTTPException(status_code=503, detail="GitHub App is not configured on this server yet.")
-    state = _make_install_state(user_id)
     slug = get_app_slug()
+    if is_device_mode():
+        # No server callback reaches a local app. The user installs on GitHub,
+        # then the panel refreshes its list (button or window focus).
+        _dlog("github_app_install_url_issued", user_id=user_id, slug=slug, mode="device")
+        return {"url": f"https://github.com/apps/{slug}/installations/new"}
+    state = _make_install_state(user_id)
     url = f"https://github.com/apps/{slug}/installations/new?state={state}"
     _dlog("github_app_install_url_issued", user_id=user_id, slug=slug)
     return {"url": url}
@@ -183,9 +191,122 @@ def github_app_status(request: Request):
     user_id = _get_user_id(request)
     if not user_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
+    if is_device_mode():
+        token = device_token_for_user(user_id)
+        if token:
+            try:
+                installations = sync_device_installations(user_id, token)
+            except Exception as e:
+                _dlog("github_device_status_sync_failed", user_id=user_id, error=str(e))
+                installations = list_github_app_installations(user_id)
+        else:
+            installations = list_github_app_installations(user_id)
+        _dlog("github_app_status_requested", user_id=user_id, count=len(installations), mode="device")
+        return {"installations": installations, "mode": "device", "signed_in": bool(token)}
     installations = list_github_app_installations(user_id)
     _dlog("github_app_status_requested", user_id=user_id, count=len(installations))
+    return {"installations": installations, "mode": "app", "signed_in": True}
+
+
+# ── Device sign-in (local installs without the App private key) ──────────────
+
+_DEVICE_PENDING: dict = {}
+
+
+def _require_device_mode(user_id: str) -> None:
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not is_device_mode():
+        raise HTTPException(status_code=404, detail="Device sign-in is not used on this server.")
+
+
+@router.post("/device/start")
+def github_device_start(request: Request):
+    """Begin GitHub device sign-in. The UI shows user_code and opens verification_uri."""
+    import time
+    user_id = _get_user_id(request)
+    _require_device_mode(user_id)
+    try:
+        data = device_start()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    _DEVICE_PENDING[user_id] = {
+        "device_code": data["device_code"],
+        "expires_at": time.time() + int(data.get("expires_in") or 900),
+        "interval": int(data.get("interval") or 5),
+    }
+    return {
+        "user_code": data.get("user_code"),
+        "verification_uri": data.get("verification_uri") or "https://github.com/login/device",
+        "expires_in": int(data.get("expires_in") or 900),
+        "interval": int(data.get("interval") or 5),
+    }
+
+
+@router.post("/device/poll")
+def github_device_poll(request: Request):
+    """One poll. Returns status pending, slow_down, expired, denied, error, or connected."""
+    import time
+    user_id = _get_user_id(request)
+    _require_device_mode(user_id)
+    pending = _DEVICE_PENDING.get(user_id)
+    if not pending:
+        return {"status": "expired"}
+    if time.time() > pending["expires_at"]:
+        _DEVICE_PENDING.pop(user_id, None)
+        return {"status": "expired"}
+    try:
+        result = device_poll(pending["device_code"])
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+    status = result.get("status")
+    if status == "ok":
+        _DEVICE_PENDING.pop(user_id, None)
+        save_device_token(user_id, result["token"])
+        try:
+            installations = sync_device_installations(user_id, result["token"])
+        except Exception as e:
+            _dlog("github_device_first_sync_failed", user_id=user_id, error=str(e))
+            installations = []
+        return {"status": "connected", "installations": installations}
+    if status in ("expired", "denied", "error"):
+        _DEVICE_PENDING.pop(user_id, None)
+    out = {"status": status}
+    if result.get("message"):
+        out["message"] = result["message"]
+    if result.get("interval"):
+        out["interval"] = result["interval"]
+    return out
+
+
+@router.post("/device/sync")
+def github_device_sync(request: Request):
+    """Re-read which accounts and repositories the App is installed on."""
+    user_id = _get_user_id(request)
+    _require_device_mode(user_id)
+    token = device_token_for_user(user_id)
+    if not token:
+        raise HTTPException(status_code=409, detail="GitHub is not signed in.")
+    try:
+        installations = sync_device_installations(user_id, token)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"GitHub did not answer: {e}")
     return {"installations": installations}
+
+
+@router.delete("/device")
+def github_device_disconnect(request: Request):
+    """Forget this machine's GitHub App sign-in and the linked installations."""
+    user_id = _get_user_id(request)
+    _require_device_mode(user_id)
+    for row in list_github_app_installations(user_id):
+        delete_github_app_installation(user_id, str(row.get("installation_id")))
+    clear_device_token(user_id)
+    _DEVICE_PENDING.pop(user_id, None)
+    return {
+        "ok": True,
+        "note": "Signed out on this Mac. To revoke the App completely, remove it at github.com/settings/applications.",
+    }
 
 
 class TierRequest(BaseModel):
