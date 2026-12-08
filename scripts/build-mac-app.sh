@@ -83,6 +83,14 @@ fi
 echo "Packaging Electron app..."
 (cd "$T/repo/desktop" && npm ci && npx electron-builder --mac --arm64)
 
+BUILT_DMG="$(ls -1 "$T/repo/desktop/dist/"*.dmg 2>/dev/null | head -1)"
+if [ -z "$BUILT_DMG" ]; then
+  echo "No dmg produced by electron-builder"
+  exit 1
+fi
+echo "Running Mac app smoke test on $BUILT_DMG..."
+node "$ROOT/scripts/smoke-mac-app.mjs" "$BUILT_DMG"
+
 mkdir -p "$ROOT/desktop/dist"
 rm -f "$ROOT/desktop/dist"/*.dmg
 cp "$T/repo/desktop/dist/"*.dmg "$ROOT/desktop/dist/"

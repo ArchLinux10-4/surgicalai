@@ -5,6 +5,14 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
+import {
+  BOOT_FAILED,
+  BOOT_OK,
+  PENDING_UPDATE,
+  PREVIOUS_APP_DIR,
+  clearBootMarkers,
+  ROLLED_BACK,
+} from './bootMarkers.mjs'
 
 const execFile = promisify(execFileCb)
 
@@ -33,43 +41,139 @@ export function mountPointFromHdiutil(output) {
   return ''
 }
 
-export function swapScript({ pid, dest, src }) {
+function swapScriptBody({
+  pid,
+  dest,
+  src,
+  stateDir,
+  to,
+  enforceDest = true,
+}) {
   if (!/^\d+$/.test(String(pid))) throw new Error('Bad process id.')
-  if (dest !== INSTALL_DEST) {
+  if (enforceDest && dest !== INSTALL_DEST) {
     throw new Error('Refusing to replace any app except /Applications/SurgicalAI.app.')
   }
   if (!String(src).endsWith('/SurgicalAI.app')) {
     throw new Error('Staged app is not SurgicalAI.app.')
   }
+  const prev = path.join(stateDir, PREVIOUS_APP_DIR, 'SurgicalAI.app')
+  const bootOk = path.join(stateDir, BOOT_OK)
+  const bootFailed = path.join(stateDir, BOOT_FAILED)
+  const pending = path.join(stateDir, PENDING_UPDATE)
+  const rolledBack = path.join(stateDir, ROLLED_BACK)
   return `#!/bin/bash
 set -u
 pid=${shellQuote(String(pid))}
 dest=${shellQuote(dest)}
 src=${shellQuote(src)}
+stateDir=${shellQuote(stateDir)}
+to=${shellQuote(String(to || ''))}
+prev=${shellQuote(prev)}
+bootOk=${shellQuote(bootOk)}
+bootFailed=${shellQuote(bootFailed)}
+pending=${shellQuote(pending)}
+rolledBack=${shellQuote(rolledBack)}
 log="$HOME/Library/Logs/SurgicalAI/update.log"
 mkdir -p "$(dirname "$log")"
 exec >>"$log" 2>&1
-echo "swap start $(date)"
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+echo "swap start $(date) to=$to"
+
+pid_max="\${SAI_PID_WAIT:-30}"
+for _ in $(seq 1 "$pid_max"); do
   if ! kill -0 "$pid" 2>/dev/null; then
     break
   fi
   sleep 0.5
 done
 sleep 1
+
 if [[ ! -d "$src" ]]; then
   osascript -e 'display dialog "The update could not be found after restart." buttons {"OK"} with title "SurgicalAI"'
   exit 1
 fi
-rm -rf "$dest"
-if ! ditto "$src" "$dest"; then
-  osascript -e 'display dialog "SurgicalAI could not be replaced in Applications." buttons {"OK"} with title "SurgicalAI"'
+
+prevDir="$(dirname "$prev")"
+rm -rf "$prevDir"
+mkdir -p "$prevDir"
+if ! mv "$dest" "$prev"; then
+  osascript -e 'display dialog "Could not back up the current app." buttons {"OK"} with title "SurgicalAI"'
   exit 1
 fi
+
+rollback_copy_fail() {
+  rm -rf "$dest"
+  if mv "$prev" "$dest"; then
+    open "$dest"
+  fi
+  osascript -e 'display dialog "SurgicalAI could not be replaced in Applications." buttons {"OK"} with title "SurgicalAI"'
+  exit 1
+}
+
+if ! ditto "$src" "$dest"; then
+  rollback_copy_fail
+fi
 xattr -dr com.apple.quarantine "$dest" || true
+rm -f "$bootOk" "$bootFailed"
+echo "{\\"from\\":\\"\\",\\"to\\":\\"$to\\"}" > "$pending"
 open "$dest"
-echo "swap done $(date)"
+
+watch_secs="\${SAI_WATCH_SECONDS:-180}"
+poll="\${SAI_POLL_INTERVAL:-1}"
+deadline=$(( $(date +%s) + watch_secs ))
+
+rollback_update() {
+  local reason="$1"
+  echo "rollback: $reason $(date)"
+  pkill -f "$dest/Contents" 2>/dev/null || true
+  sleep 1
+  rm -rf "$dest"
+  if mv "$prev" "$dest"; then
+    rm -f "$pending"
+    printf '%s\\n' "{\\"version\\":\\"$to\\",\\"reason\\":\\"$reason\\"}" > "$rolledBack"
+    open "$dest"
+  fi
+  exit 0
+}
+
+boot_ok_matches() {
+  [[ -f "$bootOk" ]] || return 1
+  grep -q "\\"$to\\"" "$bootOk" 2>/dev/null
+}
+
+while [[ $(date +%s) -lt $deadline ]]; do
+  if boot_ok_matches; then
+    echo "boot-ok seen $(date)"
+    exit 0
+  fi
+  if [[ -f "$bootFailed" ]]; then
+    rollback_update "boot-failed"
+  fi
+  if ! pgrep -f "$dest/Contents/MacOS/" >/dev/null 2>&1; then
+    if boot_ok_matches; then
+      echo "boot-ok after process exit $(date)"
+      exit 0
+    fi
+    echo "process ended without a marker, keeping new app and previous-app $(date)"
+    exit 0
+  fi
+  sleep "$poll"
+done
+
+if pgrep -f "$dest/Contents/MacOS/" >/dev/null 2>&1; then
+  rollback_update "hang"
+fi
+echo "watch ended $(date)"
+exit 0
 `
+}
+
+export function swapScript(params) {
+  return swapScriptBody({ ...params, enforceDest: true })
+}
+
+/** Test harness: custom dest, short timings via env (SAI_WATCH_SECONDS, SAI_PID_WAIT, SAI_POLL_INTERVAL). */
+export function swapScriptForTest(params) {
+  return swapScriptBody({ ...params, enforceDest: false })
 }
 
 export async function downloadToFile(url, dest, fetchImpl = globalThis.fetch) {
@@ -82,7 +186,10 @@ export async function downloadToFile(url, dest, fetchImpl = globalThis.fetch) {
   await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(dest))
 }
 
-export async function installMacUpdate({ url, quit, onStatus } = {}, deps = {}) {
+export async function installMacUpdate(
+  { url, version, fromVersion, stateDir, quit, onStatus } = {},
+  deps = {},
+) {
   const run = deps.execFile || execFile
   const fetchImpl = deps.fetchImpl || globalThis.fetch
   const spawnImpl = deps.spawn || spawn
@@ -116,17 +223,33 @@ export async function installMacUpdate({ url, quit, onStatus } = {}, deps = {}) 
       try {
         await run('hdiutil', ['detach', mounted, '-force'])
       } catch {
-        /* the image is already staged */
+        /* staged */
       }
     }
+  }
+  const dir = String(stateDir || '')
+  if (dir) {
+    try {
+      clearBootMarkers(dir)
+    } catch { /* */ }
   }
   const script = path.join(work, 'swap.sh')
   await fs.promises.writeFile(
     script,
-    swapScript({ pid: process.pid, dest: INSTALL_DEST, src: staged }),
+    swapScript({
+      pid: process.pid,
+      dest: INSTALL_DEST,
+      src: staged,
+      stateDir: dir || path.join(os.homedir(), '.surgicalai-placeholder'),
+      to: version || '',
+    }),
     { mode: 0o755 },
   )
-  const child = spawnImpl('bash', [script], { detached: true, stdio: 'ignore' })
+  const child = spawnImpl('bash', [script], {
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env },
+  })
   child.unref()
   if (quit) quit()
 }

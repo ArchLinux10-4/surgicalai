@@ -17,9 +17,17 @@ export interface SurgicalDesktop {
   captureBrowser: () => Promise<string>
   focusBrowser: () => void
   onShortcut: (fn: (name: string) => void) => () => void
+  bootOk?: () => void
+  bootFailed?: (message: string) => void
+  checkForUpdates?: () => Promise<void>
 }
 
 export const desktop = (globalThis as { surgicalDesktop?: SurgicalDesktop }).surgicalDesktop
+
+declare global {
+  // eslint-disable-next-line no-var
+  var surgicalDesktop: SurgicalDesktop | undefined
+}
 
 export interface BrowserStatus {
   enabled: boolean

@@ -35,12 +35,26 @@ test('swapScript installs only Applications and clears quarantine', () => {
     pid: 42,
     dest: INSTALL_DEST,
     src: '/tmp/surgicalai-update-x/SurgicalAI.app',
+    stateDir: '/tmp/surgicalai-state',
+    to: '0.1.21',
   })
   assert.match(script, /\/Applications\/SurgicalAI\.app/)
   assert.match(script, /xattr -dr com\.apple\.quarantine/)
   assert.match(script, /^open /m)
-  assert.throws(() => swapScript({ pid: '42; rm -rf /', dest: INSTALL_DEST, src: '/tmp/SurgicalAI.app' }))
-  assert.throws(() => swapScript({ pid: 1, dest: '/tmp/SurgicalAI.app', src: '/tmp/SurgicalAI.app' }))
+  assert.throws(() => swapScript({
+    pid: '42; rm -rf /',
+    dest: INSTALL_DEST,
+    src: '/tmp/SurgicalAI.app',
+    stateDir: '/tmp/s',
+    to: '1.0.0',
+  }))
+  assert.throws(() => swapScript({
+    pid: 1,
+    dest: '/tmp/SurgicalAI.app',
+    src: '/tmp/SurgicalAI.app',
+    stateDir: '/tmp/s',
+    to: '1.0.0',
+  }))
 })
 
 test('update status switches to installing only after the download is written', async (t) => {

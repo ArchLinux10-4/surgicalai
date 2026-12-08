@@ -54,3 +54,15 @@ test('missing dmg asset yields null url', () => {
   assert.equal(hit.url, null)
   assert.equal(hit.page, 'https://page')
 })
+
+test('latestMacRelease honors skipVersions', () => {
+  const releases = [{
+    tag_name: 'mac-v0.3.0',
+    draft: false,
+    prerelease: false,
+    body: '',
+    assets: [{ name: 'SurgicalAI-0.3.0-arm64.dmg', browser_download_url: 'https://x' }],
+  }]
+  assert.equal(latestMacRelease(releases, '0.1.0', { skipVersions: ['0.3.0'] }), null)
+  assert.equal(latestMacRelease(releases, '0.1.0', { skipVersions: [] }).version, '0.3.0')
+})
