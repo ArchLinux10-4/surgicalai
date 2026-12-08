@@ -52,6 +52,8 @@ import type { ToolRow } from '../types'
 import { thinkingPreview } from '../lib/thinkingPreview'
 import { useStickToBottom } from '../lib/useStickToBottom'
 import { ScrollToLatestButton } from './ScrollToLatestButton'
+import { filterModels } from '../lib/modelSearch'
+import type { AvailableModel } from '../stores/appStore'
 
 function snapshotTools(sessionId: string): ToolRow[] | undefined {
   const rows = finalizeTrail(useAppStore.getState().toolActivity[sessionId]?.rows ?? [])
@@ -1111,6 +1113,9 @@ export function ChatPanel() {
   // note there) so verifying a provider key in SettingsModal updates this
   // picker immediately, without needing a page reload.
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
+  const [modelQuery, setModelQuery] = useState('')
+  const [modelHighlightId, setModelHighlightId] = useState('')
+  const modelRowRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const { scrollRef, contentRef, showJump, repin } = useStickToBottom()
   // ── Agent Mode toggle (multi-agent task breakdown) ───────────────────────
   // Mode selector: Edit (default) | Ask | Plan | Agent.
@@ -1202,6 +1207,41 @@ export function ChatPanel() {
   // downgrades to a normal single-pass edit instead of multi-agent tasks.
   const agentRequiresClaudeForCurrentModel =
     effectiveMode === 'agent' && currentModelProvider === 'openai'
+  const architectModels = useMemo(
+    () => availableModels.filter((m) => m.role === 'architect'),
+    [availableModels],
+  )
+  const modelPickerRows = useMemo(
+    () => filterModels(architectModels, modelQuery),
+    [architectModels, modelQuery],
+  )
+  const isModelPickerLocked = useCallback(
+    (m: AvailableModel) => m.provider === 'openai' && effectiveMode === 'agent',
+    [effectiveMode],
+  )
+  const pickerSelectedModelId = useMemo(() => {
+    if (settings?.ollama_enabled) {
+      return settings.architect_model?.startsWith('ollama:')
+        ? settings.architect_model
+        : `ollama:${settings.ollama_model || 'qwen2.5-coder:7b'}`
+    }
+    return settings?.architect_model || ''
+  }, [settings?.ollama_enabled, settings?.architect_model, settings?.ollama_model])
+  const closeModelPicker = useCallback(() => {
+    setModelPickerOpen(false)
+    setModelQuery('')
+  }, [])
+  useEffect(() => {
+    if (!modelPickerOpen) return
+    const unlocked = modelPickerRows.filter((m) => !isModelPickerLocked(m))
+    const pick = unlocked.find((m) => m.id === pickerSelectedModelId) || unlocked[0]
+    setModelHighlightId(pick?.id || '')
+  }, [modelPickerOpen, modelQuery, modelPickerRows, pickerSelectedModelId, isModelPickerLocked])
+  useEffect(() => {
+    if (!modelHighlightId) return
+    const el = modelRowRefs.current[modelHighlightId]
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [modelHighlightId, modelPickerRows])
   // "Research" checkbox — all four modes. Claude uses its own web search.
   // GPT and Grok use OpenAI web search, so they need an OpenAI key. Ask/Plan
   // still also honors the legacy global Settings toggle (OR'd server-side).
@@ -1494,6 +1534,7 @@ export function ChatPanel() {
   // Keyboard shortcuts
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (modelPickerOpen) return
       if ((e.ctrlKey || e.metaKey) && e.key === 'k') { e.preventDefault(); textareaRef.current?.focus() }
       if ((e.ctrlKey || e.metaKey) && e.key === 'n') { e.preventDefault(); newChat() }
       if ((e.ctrlKey || e.metaKey) && e.key === 'p') { e.preventDefault(); fileInputRef.current?.click() }
@@ -1513,7 +1554,7 @@ export function ChatPanel() {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [isStreaming])
+  }, [isStreaming, modelPickerOpen])
 
   // Load available models for inline model picker (shared store — see
   // stores/appStore.ts refreshModels)
@@ -2464,12 +2505,44 @@ export function ChatPanel() {
 
   const handleModelChange = async (modelId: string) => {
     if (!settings) return
-    setModelPickerOpen(false)
+    closeModelPicker()
     try {
       await api.settings.update({ ...settings, architect_model: modelId })
       const updated = await api.settings.get()
       setSettings(updated)
     } catch { toast.error('Failed to update model') }
+  }
+
+  const onModelPickerKeyDown = (e: React.KeyboardEvent) => {
+    const unlocked = modelPickerRows.filter((m) => !isModelPickerLocked(m))
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      closeModelPicker()
+      return
+    }
+    if (!unlocked.length) return
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const idx = unlocked.findIndex((m) => m.id === modelHighlightId)
+      const base = idx >= 0 ? idx : 0
+      const next = e.key === 'ArrowDown'
+        ? (base + 1) % unlocked.length
+        : (base - 1 + unlocked.length) % unlocked.length
+      setModelHighlightId(unlocked[next].id)
+      return
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      const hit = unlocked.find((m) => m.id === modelHighlightId) || unlocked[0]
+      if (hit) {
+        void handleModelChange(hit.id)
+        if (settings?.ollama_enabled && hit.installed === false) {
+          setSettingsInitialTab('models')
+          setSettingsOpen(true)
+        }
+      }
+    }
   }
 
   const newChat = async () => {
@@ -3030,7 +3103,13 @@ export function ChatPanel() {
           {/* Inline model picker */}
           <div className="relative">
             <button
-              onClick={() => setModelPickerOpen(v => !v)}
+              type="button"
+              onClick={() => {
+                setModelPickerOpen((v) => {
+                  if (v) setModelQuery('')
+                  return !v
+                })
+              }}
               className="text-[11px] font-mono text-muted/70 hover:text-accent bg-overlay/40 hover:bg-overlay px-1.5 py-0.5 rounded transition-colors leading-none flex items-center gap-1 max-w-[180px]"
               title={
                 agentRequiresClaudeForCurrentModel
@@ -3054,59 +3133,90 @@ export function ChatPanel() {
             </button>
             {modelPickerOpen && (
               <>
-                <div className="fixed inset-0 z-40" onClick={() => setModelPickerOpen(false)} />
-                <div className="absolute right-0 top-full mt-1 z-50 bg-surface border border-border rounded-lg shadow-xl py-1 min-w-[220px] max-h-[300px] overflow-y-auto">
+                <div className="fixed inset-0 z-40" onClick={closeModelPicker} />
+                <div
+                  className="absolute right-0 top-full mt-1 z-50 bg-surface border border-border rounded-lg shadow-xl w-[280px] max-h-[360px] flex flex-col overflow-hidden"
+                  onKeyDown={onModelPickerKeyDown}
+                >
                   {effectiveMode === 'agent' && (
-                    <div className="px-3 py-1.5 mb-1 border-b border-border/60 text-[10px] text-muted/80 leading-snug">
+                    <div className="shrink-0 px-3 py-1.5 border-b border-border/60 text-[10px] text-muted/80 leading-snug">
                       Agent Mode (multi-agent task breakdown) works with Claude models only.
                     </div>
                   )}
-                  {availableModels.filter(m => m.role === 'architect').map(m => {
-                    const isGpt = m.provider === 'openai'
-                    const locked = isGpt && effectiveMode === 'agent'
-                    const lockLabel = 'Needs Claude'
-                    const lockTitle = `Agent Mode requires a Claude model. Selecting ${m.id} would silently run as a normal single-pass edit instead of multi-agent tasks.`
-                    const offlineSelected = settings?.ollama_enabled
-                      ? m.id === (settings.architect_model?.startsWith('ollama:')
-                        ? settings.architect_model
-                        : `ollama:${settings.ollama_model || 'qwen2.5-coder:7b'}`)
-                      : settings?.architect_model === m.id
-                    return (
+                  <div className="relative shrink-0 px-2 py-1.5 border-b border-border">
+                    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted pointer-events-none">
+                      <Search sx={{ fontSize: 13 }} className="opacity-60" />
+                    </span>
+                    <input
+                      type="text"
+                      autoFocus
+                      placeholder="Search models"
+                      aria-label="Search models"
+                      value={modelQuery}
+                      onChange={(e) => setModelQuery(e.target.value)}
+                      onKeyDown={onModelPickerKeyDown}
+                      className="w-full pl-8 pr-7 py-1 text-[12px] rounded border bg-background border-border focus:outline-none focus:border-accent/50"
+                    />
+                    {modelQuery && (
                       <button
-                        key={m.id}
-                        onClick={() => {
-                          if (locked) return
-                          handleModelChange(m.id)
-                          if (settings?.ollama_enabled && m.installed === false) {
-                            setSettingsInitialTab('models')
-                            setSettingsOpen(true)
-                          }
-                        }}
-                        disabled={locked}
-                        title={locked ? lockTitle : undefined}
-                        className={`w-full text-left px-3 py-1.5 text-[12px] transition-colors ${
-                          locked
-                            ? 'opacity-45 cursor-not-allowed select-none'
-                            : 'hover:bg-overlay'
-                        } ${offlineSelected ? 'text-accent font-medium' : 'text-ink'}`}
+                        type="button"
+                        tabIndex={-1}
+                        className="absolute right-4 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                        onClick={() => setModelQuery('')}
                       >
-                        <div className="font-mono flex items-center gap-1">
-                          {m.provider === 'ollama' ? m.name : m.id}
-                          {m.provider === 'ollama' && m.installed === false && (
-                            <span className="ml-auto text-[9px] uppercase tracking-wide text-muted shrink-0">Not downloaded</span>
-                          )}
-                          <ModelCostIndicator cost={m.cost} />
-                          {locked && (
-                            <span className="ml-auto flex items-center gap-0.5 text-[9px] uppercase tracking-wide text-muted shrink-0">
-                              <Lock sx={{ fontSize: 11 }} className="text-muted" />
-                              {lockLabel}
-                            </span>
-                          )}
-                        </div>
-                        {m.description && <div className="text-[10px] text-muted/70 mt-0.5 truncate">{m.description}</div>}
+                        <Close sx={{ fontSize: 13 }} />
                       </button>
-                    )
-                  })}
+                    )}
+                  </div>
+                  <div className="min-h-0 overflow-y-auto py-1">
+                    {modelPickerRows.length === 0 ? (
+                      <div className="flex items-center justify-center py-6 text-[11px] text-muted">No matches</div>
+                    ) : modelPickerRows.map((m) => {
+                      const locked = isModelPickerLocked(m)
+                      const lockLabel = 'Needs Claude'
+                      const lockTitle = `Agent Mode requires a Claude model. Selecting ${m.id} would silently run as a normal single-pass edit instead of multi-agent tasks.`
+                      const offlineSelected = pickerSelectedModelId === m.id
+                      const highlighted = modelHighlightId === m.id
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          ref={(el) => { modelRowRefs.current[m.id] = el }}
+                          onMouseEnter={() => { if (!locked) setModelHighlightId(m.id) }}
+                          onClick={() => {
+                            if (locked) return
+                            void handleModelChange(m.id)
+                            if (settings?.ollama_enabled && m.installed === false) {
+                              setSettingsInitialTab('models')
+                              setSettingsOpen(true)
+                            }
+                          }}
+                          disabled={locked}
+                          title={locked ? lockTitle : undefined}
+                          className={`w-full text-left px-3 py-1.5 text-[12px] transition-colors ${
+                            locked
+                              ? 'opacity-45 cursor-not-allowed select-none'
+                              : 'hover:bg-overlay'
+                          } ${highlighted ? 'bg-overlay' : ''} ${offlineSelected ? 'text-accent font-medium' : 'text-ink'}`}
+                        >
+                          <div className="font-mono flex items-center gap-1">
+                            {m.provider === 'ollama' ? m.name : m.id}
+                            {m.provider === 'ollama' && m.installed === false && (
+                              <span className="ml-auto text-[9px] uppercase tracking-wide text-muted shrink-0">Not downloaded</span>
+                            )}
+                            <ModelCostIndicator cost={m.cost} />
+                            {locked && (
+                              <span className="ml-auto flex items-center gap-0.5 text-[9px] uppercase tracking-wide text-muted shrink-0">
+                                <Lock sx={{ fontSize: 11 }} className="text-muted" />
+                                {lockLabel}
+                              </span>
+                            )}
+                          </div>
+                          {m.description && <div className="text-[10px] text-muted/70 mt-0.5 truncate">{m.description}</div>}
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
               </>
             )}
