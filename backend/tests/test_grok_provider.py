@@ -14,6 +14,7 @@ NO LIVE API CALLS. The xAI endpoint is never contacted — everything here is
 mocked. Live-endpoint verification is an explicit, documented open gap pending
 a real xAI API key.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import pathlib
 import sys
 
@@ -22,14 +23,14 @@ import pytest
 _BACKEND = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(_BACKEND))
 
-_PIPELINE_PATH = _BACKEND / "services" / "pipeline.py"
+# _PIPELINE_PATH migrated — use pipeline_source()
 _GROK_PROVIDER_PATH = _BACKEND / "services" / "grok_provider.py"
 
 from services import grok_provider as gp  # noqa: E402
 
 
 def _pipeline_src() -> str:
-    return _PIPELINE_PATH.read_text()
+    return pipeline_source()
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -191,11 +192,22 @@ def test_get_grok_client_propagates_missing_key_error(monkeypatch):
 # ─────────────────────────────────────────────────────────────────────────
 
 def test_pipeline_imports_grok_matcher_from_new_module_not_duplicated():
-    """pipeline.py must import _is_grok_model from services.grok_provider
-    rather than redefining it, keeping pipeline.py edits minimal."""
+    """pipeline must import _is_grok_model from services.grok_provider
+    rather than redefining it, keeping pipeline edits minimal."""
     src = _pipeline_src()
-    assert "from services.grok_provider import _is_grok_model, get_grok_client" in src
+    init = (_BACKEND / "services" / "pipeline" / "__init__.py").read_text(encoding="utf-8")
+    # Facade keeps the original one-line import; submodules may be multi-line.
+    assert (
+        "from services.grok_provider import _is_grok_model, get_grok_client" in init
+        or "from services.grok_provider import _is_grok_model, get_grok_client" in src
+        or (
+            "from services.grok_provider import (" in src
+            and "_is_grok_model," in src
+            and "get_grok_client" in src
+        )
+    )
     assert "def _is_grok_model" not in src
+    assert "def _is_grok_model" not in init
 
 
 def test_get_client_for_model_has_additive_grok_branch():

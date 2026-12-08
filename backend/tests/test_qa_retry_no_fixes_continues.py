@@ -29,14 +29,15 @@ must `continue` (not `break`) unless it is on the final retry round
 (`_qa_retry_round >= MAX_QA_RETRIES - 1`), where breaking is correct
 because there is no next round to use.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import pathlib
 
-_SRC_PATH = pathlib.Path(__file__).parent.parent / "services" / "pipeline.py"
+# _SRC_PATH migrated — use pipeline_source()
 
 
 def _natural_fn():
-    src = _SRC_PATH.read_text()
+    src = pipeline_source()
     tree = ast.parse(src)
     for node in ast.walk(tree):
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "run_natural_pipeline_stream":

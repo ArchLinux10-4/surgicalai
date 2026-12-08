@@ -17,6 +17,10 @@ Fix 3: Overlap supersede for broader edits
     82eb1056 turn 7: lines 52–1955 rejected as overlapping 1827–1920 →
     correction introduced duplicate ); })} → syntax error → QA score 1).
 """
+import sys as _sys_ps
+from pathlib import Path as _Path_ps
+_sys_ps.path.insert(0, str(_Path_ps(__file__).resolve().parents[1] / 'backend' / 'tests'))
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import os
 import re
@@ -25,21 +29,8 @@ import textwrap
 import pytest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_CANDIDATES = [
-    os.path.join(_HERE, "..", "backend", "services", "pipeline.py"),
-    os.path.join(_HERE, "..", "pipeline.py"),
-]
-_PIPELINE = None
-for _c in _CANDIDATES:
-    if os.path.isfile(_c):
-        _PIPELINE = os.path.abspath(_c)
-        break
-
-if not _PIPELINE:
-    raise FileNotFoundError(
-        f"pipeline.py not found. Searched:\n" +
-        "\n".join(f"  {os.path.abspath(c)}" for c in _CANDIDATES)
-    )
+_PIPELINE_SRC = pipeline_source()
+_PIPELINE = "<pipeline>"
 
 # ── AST-based extraction ────────────────────────────────────────────────────
 _FUNCS_TO_EXTRACT = [
@@ -50,7 +41,7 @@ _FUNCS_TO_EXTRACT = [
 ]
 
 def _extract_functions():
-    src = open(_PIPELINE, encoding="utf-8").read()
+    src = _PIPELINE_SRC
     tree = ast.parse(src)
     lines = src.splitlines(keepends=True)
 
@@ -95,28 +86,28 @@ class TestFix1PlanGrouping:
     """Verify plan grouping code structures exist in pipeline.py."""
 
     def test_grouped_plan_variable_exists(self):
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         assert "_grouped_plan" in src, "Plan grouping variable not found"
 
     def test_effective_plan_variable_exists(self):
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         assert "_effective_plan" in src, "Effective plan variable not found"
 
     def test_effective_plan_used_in_loop(self):
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         assert "for plan_idx, plan_item in enumerate(_effective_plan):" in src
 
     def test_plan_items_grouped_dlog_exists(self):
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         assert 'plan_items_grouped' in src
 
     def test_descriptions_merged_with_and_also(self):
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         assert 'AND ALSO' in src, "Merged descriptions should use AND ALSO separator"
 
     def test_original_edit_plan_data_not_in_loop(self):
         """Ensure the loop iterates over _effective_plan, not raw edit_plan_data."""
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         # The old line was: for plan_idx, plan_item in enumerate(edit_plan_data):
         # It should NOT exist anymore
         assert "for plan_idx, plan_item in enumerate(edit_plan_data):" not in src
@@ -256,22 +247,22 @@ class TestFix3OverlapSupersede:
     """Verify the overlap supersede logic exists in pipeline.py."""
 
     def test_supersede_check_exists(self):
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         assert "line_range_overlap_supersede" in src
 
     def test_supersede_clears_prior_ranges(self):
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         # The fix should clear prior ranges when superseding
         assert "_ln_applied_ranges[_akey] = []" in src
 
     def test_supersede_checks_all_contained(self):
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         # Must check that ALL prior ranges are contained, not just one
         assert "_all_contained" in src or "all_contained" in src
 
     def test_overlap_reason_cleared_on_supersede(self):
         """When supersede is detected, _overlap_reason must be set to None."""
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         # Find the supersede block and verify it clears the overlap reason
         idx = src.find("line_range_overlap_supersede")
         assert idx > 0
@@ -282,7 +273,7 @@ class TestFix3OverlapSupersede:
 
     def test_augment_windows_call_exists_in_correction(self):
         """Fix 2 must be wired into the correction path."""
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         assert "_augment_windows_with_qa_refs(" in src
 
 
@@ -295,7 +286,7 @@ class TestIntegration:
 
     def test_all_three_fixes_coexist(self):
         """All three fixes must be present in the same file."""
-        src = open(_PIPELINE).read()
+        src = pipeline_source()
         assert "plan_items_grouped" in src, "Fix 1 missing"
         assert "_augment_windows_with_qa_refs" in src, "Fix 2 missing"
         assert "line_range_overlap_supersede" in src, "Fix 3 missing"

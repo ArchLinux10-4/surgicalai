@@ -3,23 +3,30 @@ Tests for _infer_new_file_from_raw — GPT raw-content fallback for <new_file> b
 Covers: header-line detection, user-request filename extraction, content signature
 detection, and rejection of garbage/too-short content.
 """
-import sys, os, re
+import re
+import sys
+from pathlib import Path
 
-# Extract _infer_new_file_from_raw directly from pipeline.py source
-# without importing the full module (which pulls in database, openai, etc.)
-_pipeline_path = os.path.join(
-    os.path.dirname(__file__), "..", "backend", "services", "pipeline.py"
-)
+_sys_ps = sys
+_sys_ps.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend" / "tests"))
+from pipeline_source import pipeline_source  # noqa: E402
+
 
 def _load_func():
-    with open(_pipeline_path) as _f:
-        _src = _f.read()
-    _func_start = _src.index("\ndef _infer_new_file_from_raw(")
-    _func_end = _src.index("\n\nasync def _run_claude_direct_rewrite(")
-    _func_src = _src[_func_start:_func_end]
+    import ast
+    _src = pipeline_source()
+    tree = ast.parse(_src)
+    lines = _src.splitlines(keepends=True)
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "_infer_new_file_from_raw":
+            _func_src = "".join(lines[node.lineno - 1:node.end_lineno])
+            break
+    else:
+        raise RuntimeError("_infer_new_file_from_raw not found")
     _ns = {"re": re}
-    exec(compile(_func_src, "pipeline.py", "exec"), _ns)
+    exec(compile(_func_src, "<pipeline>", "exec"), _ns)
     return _ns["_infer_new_file_from_raw"]
+
 
 _infer_new_file_from_raw = _load_func()
 

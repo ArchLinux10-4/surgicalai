@@ -1,3 +1,4 @@
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import asyncio
 import json
 import sys
@@ -167,6 +168,6 @@ def test_ollama_request_options_qwen3(monkeypatch):
 
 
 def test_pipeline_wires_ollama_request_options():
-    pipeline = (_BACKEND / "services" / "pipeline.py").read_text(encoding="utf-8")
+    pipeline = pipeline_source()
     assert pipeline.count("ollama_request_options(") >= 3
     assert pipeline.count("/api/chat") >= 3

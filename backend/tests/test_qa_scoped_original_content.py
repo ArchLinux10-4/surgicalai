@@ -27,11 +27,12 @@ prior change in this run already touched that exact span, which is the
 cross-change-ordering case "Fix 1" was built to handle. This preserves
 Fix 1's intent while fixing the common single-symbol-edit case.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import pathlib
 
-_SRC_PATH = pathlib.Path(__file__).parent.parent / "services" / "pipeline.py"
-_SRC = _SRC_PATH.read_text()
+# _SRC_PATH migrated — use pipeline_source()
+_SRC = pipeline_source()
 
 _ANCHOR_START = "# QA sees the file state AFTER all previous changes to this file"
 _ANCHOR_END = "diff = _make_diff(symbol.code, new_code, symbol.name)"

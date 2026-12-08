@@ -1,3 +1,4 @@
+from pipeline_source import pipeline_source  # noqa: E402
 """
 Regression guard for the missing-diff-card bug: a single-line symbol edit
 (e.g. one-line arrow functions/const declarations) produced a unified diff
@@ -36,13 +37,8 @@ Testing that file would validate dead code, not the fix.
 import re
 import os
 
-_SERVICES_PIPELINE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "services", "pipeline.py"
-)
-
-
 def _load_make_diff():
-    src = open(_SERVICES_PIPELINE).read()
+    src = pipeline_source()
     m = re.search(r"\ndef _make_diff\(.*?\n(?=\ndef |\n# ---)", src, re.S)
     assert m, "could not locate _make_diff in services/pipeline.py"
     ns = {"difflib": __import__("difflib")}

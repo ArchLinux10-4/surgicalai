@@ -1,0 +1,2501 @@
+{
+ "entries": [
+  {
+   "kind": "Assign",
+   "names": [
+    "logger"
+   ],
+   "hash": "c18c79c11b7006e7a5ddd73e367f09f37e44f78745c29dcdf91131d0e1c9dca7",
+   "lineno": 24
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_DLOG_PATH"
+   ],
+   "hash": "0b8d1c1376cbdb158d0dbeefe940ca73ff4b5faa46e36e2df31ab81c45355c95",
+   "lineno": 36
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_DLOG_MAX_BYTES"
+   ],
+   "hash": "bf45d6d74f6191fc54ceec6ba347992913854c1bf24a24ccf8da3e98343bd2ff",
+   "lineno": 37
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_DLOG_EXPIRE_DAYS"
+   ],
+   "hash": "6f9f76ff15cbc99fb9a0822a836ec4d5bb2e33fcce278ade2bfd9e75cb8042c2",
+   "lineno": 38
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_sse_line"
+   ],
+   "hash": "622a0ca0c03fa5464d670ba69e495db87c056bbe8d5ae88c75f318d42a90c0d9",
+   "lineno": 40
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_dlog"
+   ],
+   "hash": "d7d99ac14114da68edf095d1c0b9e54a0498fa8fb5fb04ba7ca207535e8f741d",
+   "lineno": 47
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_file_content_hash"
+   ],
+   "hash": "1021b682b2f4731e6cdcedaa67a36d8819e0b86dcf4bc27105e7b34bf1e0838d",
+   "lineno": 72
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_ensure_file_manifest_table"
+   ],
+   "hash": "be11ca8e9d9993f9dd4c7391e81c63a4fda83d3dc0d282c01ca430da45b9dc8a",
+   "lineno": 77
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_mark_files_full_shown"
+   ],
+   "hash": "e6a8a54ac5c1f82746e753e00e9d649d4638bbc3cb9cb1e3125dc968369fd714",
+   "lineno": 122
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_FILE_NEW"
+   ],
+   "hash": "40a589cc788f15d109a1aaaad5657db6b223d23d811f1a41e5d076b78ab6ae62",
+   "lineno": 151
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_FILE_MODIFIED"
+   ],
+   "hash": "943ea3ec234344c3ccaa733c61ba5298aab5e815469ff86a1444cd2fabd021e3",
+   "lineno": 152
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_FILE_UNCHANGED"
+   ],
+   "hash": "341588a406526251487675cb3b0182936ddcf6127da5f2eda5661c5d2a4e95a2",
+   "lineno": 153
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_FILE_LISTED_ONLY"
+   ],
+   "hash": "e9c399bf1d96287598d25a0fefa01cc2aac2cf125406b016035b5abc25ceb7e8",
+   "lineno": 154
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_humanize_elapsed"
+   ],
+   "hash": "c2288b65fcdd7aff5eaaa08775a591c526b533066fd94475b89ad456d60c8eb1",
+   "lineno": 165
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_classify_session_files"
+   ],
+   "hash": "198a3012be1551bad89bd5e3b4a62b054b26c6ad9dd5336b23fd0b57689a9b22",
+   "lineno": 209
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_file_status_badge"
+   ],
+   "hash": "3b890dd22c1e0f6d0466e88143a9f1f1dcabda6bde9fc7b9853d9120f7f25b0d",
+   "lineno": 333
+  },
+  {
+   "kind": "Try",
+   "names": [
+    "AsyncAnthropic",
+    "HAS_ANTHROPIC",
+    "HAS_ANTHROPIC"
+   ],
+   "hash": "e786c880af1dd53df02560b2f795a58c483f1bfa48e311184d8a381e71fa0bde",
+   "lineno": 369
+  },
+  {
+   "kind": "Try",
+   "names": [
+    "_google_genai",
+    "_google_types",
+    "HAS_GOOGLE_GENAI",
+    "_google_genai",
+    "_google_types",
+    "HAS_GOOGLE_GENAI"
+   ],
+   "hash": "5ca165f855c80f8f14384ff534bb14ca50140ecbdbb5b113b1ad30475da636f5",
+   "lineno": 375
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "parser"
+   ],
+   "hash": "4101a34127e1afb4c316978198c821093b0ff582e8368eab9ed752523807a3f7",
+   "lineno": 384
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_MODEL_MAX_OUTPUT"
+   ],
+   "hash": "2ad3d3e675ec5388e0307cb59428b6dc948caea26348fb2e27e1d06d8be0159f",
+   "lineno": 388
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_MAX_OUTPUT_DEFAULT"
+   ],
+   "hash": "516b7159862384da4300224d2c08b575862e01fbc00861cff1d823cceeefdebc",
+   "lineno": 399
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_max_output_tokens"
+   ],
+   "hash": "043cba6b92f3bbd12aa7529cee2168a47ec656838b7fedcb9347657897c43c1f",
+   "lineno": 402
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_CORRECTION_INPUT_CHAR_BUDGET"
+   ],
+   "hash": "e8fd9a65fb3e7bb590855bc172c71f8a50017f3e70303a65b7ac3f973ea79606",
+   "lineno": 433
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_fit_correction_messages"
+   ],
+   "hash": "78915a406d2bc735b7a859b028de128e754204032d495747dfee2a0d73fcb7cf",
+   "lineno": 436
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "NO_TEMPERATURE_MODELS"
+   ],
+   "hash": "6f9194f515d1f8e32a2176af1cadeed52397328a943b93c186af067d875afa08",
+   "lineno": 484
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "REASONING_EFFORT_MODELS"
+   ],
+   "hash": "1a1f6171ad286dcab4fa3cb04a5aff04386e6f6c1508ba60054ebfdef99d27b5",
+   "lineno": 499
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_GPT62_MODELS"
+   ],
+   "hash": "295918ffef114b33985a16a1f91143d09d6132ad3631aaa93c71b13e237aceae",
+   "lineno": 513
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_GPT_TOOLS_EFFORT_REJECTED_RE"
+   ],
+   "hash": "d046785bc6fe8151fa48658ec4e33fccc9d5043c2f1e5ac0a281548e993a1c70",
+   "lineno": 515
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_chat_rejects_tools_with_effort"
+   ],
+   "hash": "55234dd31fdb738e56260337dc03a6b0c76080f333290b54d569d9f40623cc6f",
+   "lineno": 518
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_GPT6_TOOLS_REQUIRE_NONE_EFFORT"
+   ],
+   "hash": "adab0d8817b1f814a0358b0def08262521956568d4e4c2f7dca1e4c669715d93",
+   "lineno": 529
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "HISTORY_WINDOW"
+   ],
+   "hash": "43dce395c84a962b612440bc58a4dd9945f03b6cd306f3e7d7080ac2441324ee",
+   "lineno": 532
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "TEXT_SEARCH_WINDOW"
+   ],
+   "hash": "653328d62c2a2b2970d1656adac2e161be95bf7709e6bab8cc117fff05c04e91",
+   "lineno": 533
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "SYMBOL_FOCUS_WINDOW"
+   ],
+   "hash": "b340b725505636f9bbc5fdc95a705b56bf5e975ca1a80a7049d79ad6c2ba5ae8",
+   "lineno": 534
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "LARGE_FILE_WINDOW"
+   ],
+   "hash": "95c1b5362f881222f1e8076fb80d91fcd58c54ffbed9863c18e8454f4375a683",
+   "lineno": 535
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "PLAN_EXECUTE_MAX_WINDOW"
+   ],
+   "hash": "07fa171324436c88253402cefc6809ab3e50dbd88d0a3472cca76a6aa7eeb3a0",
+   "lineno": 540
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "PLAN_EXECUTE_DECL_EXPAND_BUDGET"
+   ],
+   "hash": "9e3604c40bd45c4d229c838eb8e16f1eb51c47f3ce5331edf5e36888fc5495ad",
+   "lineno": 544
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "compute_plan_execute_window"
+   ],
+   "hash": "bc4b70831e23975e3e58cb4168265ad17592f812f17bc7421752c30f6d612f19",
+   "lineno": 547
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_description_idents"
+   ],
+   "hash": "07067d57cfcd6fb9bb81e1064c1f80c865e787ebca4f4b7f06104caa5a860792",
+   "lineno": 650
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_camel_token_permutations"
+   ],
+   "hash": "4e01d5816f778201e30442264a1a3debe1e48311cc0c94cafd8212c8986947ce",
+   "lineno": 681
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_find_decl_lines_in_symbol"
+   ],
+   "hash": "767935d5d08899946e20eef2c0cb43879c8528507f723d9a426b26da94c97010",
+   "lineno": 703
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "expand_plan_execute_window_for_declarations"
+   ],
+   "hash": "1e5f6750d5fef708afef16188d704bfed8cf252316b6eb1dd1f23f599198a954",
+   "lineno": 737
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "CHAT_PERSONA"
+   ],
+   "hash": "7cab6c91a0a45e2122bf042a9883b409e939c66bdfdc3beda921d3d0a4fc2cfc",
+   "lineno": 865
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "CHAT_PERSONA"
+   ],
+   "hash": "8df7a2405a4cc53e3eeb7145105dd5c9d037d538d424d4a120a69c1e4aeb755f",
+   "lineno": 875
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_stream_and_collect"
+   ],
+   "hash": "2df5992b40d2a1e83a5fce87b23fea0a972ab653c40944ee10fb2249fdffa893",
+   "lineno": 882
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_looks_like_filename"
+   ],
+   "hash": "f3205dde2c5021286bed239db55db0de6d0aec5657d608b932960930ab46efa7",
+   "lineno": 900
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_parse_filereq_content"
+   ],
+   "hash": "9b481d3d1083618d786ff69744433b40b66e903caeb62e805eb840d01eed938b",
+   "lineno": 929
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "resolve_chat_file"
+   ],
+   "hash": "19197d768e48ed717fe6ddd07a60763168a8a78d1105c0676aee68eb09a16e62",
+   "lineno": 984
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "file_not_found_message"
+   ],
+   "hash": "7471fe51e1015d6913344d945f6c225ac92df0b462f9d7243786f95dbca89a1d",
+   "lineno": 1000
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_parse_search_content"
+   ],
+   "hash": "fed45a0349fb85a913233575bfdaffceec849427fbe04d30bb108b135e015e30",
+   "lineno": 1014
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_clean_history_version"
+   ],
+   "hash": "ed23b0bf54e183a7154b5fe18047e595016f76e9939df2d64d70f9c8369bdaf8",
+   "lineno": 1022
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_parse_history_content"
+   ],
+   "hash": "dd51199d5a608a418d6a26a227a39a80ea04ef5a7202d9f74ebebf1dab470bec",
+   "lineno": 1044
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "pick_no_edits_notice"
+   ],
+   "hash": "3b2692b2454b693f6a61b98dd762418ac4d7b26a7506c279f9b62e4e211e1c4f",
+   "lineno": 1081
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "CONTEXT_TAG_KINDS"
+   ],
+   "hash": "abe8142b3831d62face4ea0b3024630e4fcd7867a4f4b9584ca6c320adf94db4",
+   "lineno": 1131
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "CLAUDE_CONTEXT_TAG_KINDS"
+   ],
+   "hash": "b337855d8dcd7783005c6d0314ce92dd6fb65d36c78827faadfa68b477d9d8f6",
+   "lineno": 1136
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "recover_stopped_context_tag"
+   ],
+   "hash": "bc692d89c22a3b7a1a3aabf169c0cfbdbcd669ca8c53c6594444ee2562c6769f",
+   "lineno": 1139
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "resolve_file_request_batch"
+   ],
+   "hash": "d018e23fe52a08e5e657951cfae7933b311862175d5c404371a6d565e2fdd48d",
+   "lineno": 1154
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "check_filereq_hard_limit"
+   ],
+   "hash": "7c54203cd256862dce6f82cd20d8f99840c24610de9533c3bbfebb95172d4eb2",
+   "lineno": 1202
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_FILEREQ_EXT_SWAP"
+   ],
+   "hash": "def8052ce7140f056a78e108bb2cdbebd46e869f8e5b89dd6e5874ea033b7dc7",
+   "lineno": 1236
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_FILEREQ_BARREL_NAMES"
+   ],
+   "hash": "e2060d46b4cb8e9bff6651319418b50f3b42d7a60d737099f82767bf54b06d67",
+   "lineno": 1237
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "build_filereq_search_variants"
+   ],
+   "hash": "377178aaf916200ee9c5120a36285ecf0f84dacf2eb2a93d2d9eaeb422e438e7",
+   "lineno": 1240
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "filereq_path_matches"
+   ],
+   "hash": "1f7c19fa5ec2021c23c50f4009edc87d9e3ab7d30d154db6af2979cf25f0c6b6",
+   "lineno": 1286
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_parse_plan_content"
+   ],
+   "hash": "c73717b7d4af637487cec2407790eb88d9f6017345724287e39578667bf9042a",
+   "lineno": 1303
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_recover_stopped_plan_tag"
+   ],
+   "hash": "b567db2eaa451d89c97ae62d90e770e6517804b719b468ea2cf68c3646df43dd",
+   "lineno": 1312
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_looks_like_edit_block"
+   ],
+   "hash": "f24a4f1bb78694b9089c89c34fbc8071bcafc83f962a827247bf0832cfbee770",
+   "lineno": 1334
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_eos_recover_blocks"
+   ],
+   "hash": "e01da0c1f3535a1a866adc1d90656dc32fe67976d1bf9afdb02a1b509af270e3",
+   "lineno": 1358
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_is_claude_model"
+   ],
+   "hash": "7d6c4b0732da14d81a6440e0a5f76e3ad76557cb5606e5f7e3fe7817dd7e11e0",
+   "lineno": 1397
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_is_gemini_model"
+   ],
+   "hash": "7bce9448e8cb979de0e0b243602142516fdd40280e51e78a2be09bbf9d226b95",
+   "lineno": 1402
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_is_gpt_model"
+   ],
+   "hash": "1627c3ce8c92032c8cd4160646933b016bdff030f347c500e9c08a4442a8ada7",
+   "lineno": 1407
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_iter_openai_stream_chunks"
+   ],
+   "hash": "1803b6a4e4a6d3f2cad26fa1e50b6db2b0ae5ae74a74a00996478d23aa7e1f07",
+   "lineno": 1434
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_THINKING_CAPABLE_PATTERNS"
+   ],
+   "hash": "736992a8416a3f2b3c34aec2a0346516a9d2349ff0796dbde33fafb73ed6df84",
+   "lineno": 1532
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_THINKING_EXCLUDED_MODELS"
+   ],
+   "hash": "a7b85e319485098f0a0cd59423d2eab8909febe938582ae55cc29a6d5f7c89eb",
+   "lineno": 1538
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_ADAPTIVE_THINKING_MODELS"
+   ],
+   "hash": "61fdfe72a8b1ea117555be5e1be023dcd8a62f7a74abf6f238642fa55cc0e772",
+   "lineno": 1547
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_NO_FORCED_TOOL_CHOICE_MODELS"
+   ],
+   "hash": "5be5fab3612ab6dbede340fbc94e0063275acc3620d211866c16994dc8a29849",
+   "lineno": 1556
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_NO_XHIGH_EFFORT_MODELS"
+   ],
+   "hash": "e9d6da3a4a6364931a6a1df04aa29c06aeeb8fcb41d361ebbbd2929e7b15885d",
+   "lineno": 1563
+  },
+  {
+   "kind": "AnnAssign",
+   "names": [
+    "_DEFAULT_ARCH_MODEL"
+   ],
+   "hash": "fb7c576e1fad674908f9b5fbdc2b04208eda0279440fe3400db60a335c25ee6d",
+   "lineno": 1567
+  },
+  {
+   "kind": "AnnAssign",
+   "names": [
+    "_react_grep_cache"
+   ],
+   "hash": "026052aadfb6fb0a990212125db0d928db4e9e0ca37f8ee4b5fe432987143b35",
+   "lineno": 1573
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_extract_search_terms"
+   ],
+   "hash": "dba29afdb0605558524a98aafc8ccb2ef6aad1bc5be18116e69cd1200db02aa9",
+   "lineno": 1575
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_grep_relevant_sections"
+   ],
+   "hash": "e2a25485b0463aefd65e8032caa795c95574ee1c50ffe2c6bb3063b722387f1a",
+   "lineno": 1615
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_supports_thinking"
+   ],
+   "hash": "7d6d0c80e1d3e5adae37114b9cad916703f2a44e84656122efa490491eb8edfc",
+   "lineno": 1732
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_uses_adaptive_thinking"
+   ],
+   "hash": "e796084f9aef8eb7ee04e06b03640bd689a73c83d70ca5f5bd86b4a41ecec268",
+   "lineno": 1747
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_STRICT_UNSUPPORTED_SCHEMA_KEYS"
+   ],
+   "hash": "60eaf5e09b04213d26bcd964a99287e2df2e0d0266d80b69c0d05918f5c34737",
+   "lineno": 1754
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_rejects_forced_tool_choice"
+   ],
+   "hash": "a5221e2c5e5a679184113ab9a43788e249fa619abfe8824532a886ec3927b136",
+   "lineno": 1759
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_claude_tool_choice_kwargs"
+   ],
+   "hash": "0ad6a14b79f1f23c477122ee1aabbad38d019b623bd9b51a2b83e4d98ec1277b",
+   "lineno": 1767
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_get_thinking_kwargs"
+   ],
+   "hash": "09846f3558d47879764ca738c842ef9cb59efe3339cb495f53b1b6f5e3e5d3a9",
+   "lineno": 1828
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_get_effort_kwargs"
+   ],
+   "hash": "18d8ae4323e4694c13309b4139a056f322b228410d97c746eeec744de402fe88",
+   "lineno": 1851
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_bounded_thinking_params"
+   ],
+   "hash": "9d852b31b79689ac8d554b1865f8980af3cc6f40d479b2ec6e8e16f070263af3",
+   "lineno": 1883
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_is_starved"
+   ],
+   "hash": "ce471f3254744634d2ccc162fcca32f54e8d92d914a2374f341b47392ea6c800",
+   "lineno": 1929
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_safe_claude_call"
+   ],
+   "hash": "302a931a652f53fd098cca823eb6ec0f1ec080e131ab66fd9ad52e25a53c9e35",
+   "lineno": 1939
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_QA_REFUSAL_FALLBACK_MODEL"
+   ],
+   "hash": "d92b7bad4e765fb7eae30403fe8d6c8dc72f7840b1e10e5235e475e6fce9f1dc",
+   "lineno": 2017
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "MAX_QA_RETRIES"
+   ],
+   "hash": "45a329c5b5ccd4de6049d62b98346d837eafe0293088211aaaa05d761750d3d0",
+   "lineno": 2023
+  },
+  {
+   "kind": "ClassDef",
+   "names": [
+    "_QARefusalError"
+   ],
+   "hash": "da41802c9f285e14fcc5f968f303d104e49aa54601cac7935e1c981a29f354ad",
+   "lineno": 2026
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_is_refusal_response"
+   ],
+   "hash": "816a13fe71ce84c10cf850c690bb58e1b3cc8dc16150c14d9beb4b3e4281d255",
+   "lineno": 2030
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_safe_claude_call_refusal_fallback"
+   ],
+   "hash": "7b5b4b320c4ae6d47153a77e39c8fcc33b18be505c18608cfc8256e0d0f45f0a",
+   "lineno": 2035
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_safe_claude_call_sync"
+   ],
+   "hash": "1f8b5447f964641c571da538678fd8b9e056fa3a9e5a6216a00da59e47d58af8",
+   "lineno": 2053
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_extract_claude_text"
+   ],
+   "hash": "6227b86a832dd05ddb01d09b2d52b8807045e7015f56f570821bb9324d54e10a",
+   "lineno": 2118
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_resolve_key"
+   ],
+   "hash": "826da365d6c2a814d7fa2f69bdc9e3599237105e7da9578a82415325d6928c0a",
+   "lineno": 2135
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_get_anthropic_key"
+   ],
+   "hash": "29fbc188a295b6236673f8d6cca1999375499e47e8483f9e46436fd1560aa813",
+   "lineno": 2147
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_friendly_error"
+   ],
+   "hash": "62857dcb5bb0886e43272b4ac1bbbc0bb5b5cb7cf3d82aa92ce84ed75505bfaf",
+   "lineno": 2154
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "rename_openai_max_tokens"
+   ],
+   "hash": "461775f7e929ade52bb9f5d9349c56ff15550b00a5c35cbb8f765001af93c206",
+   "lineno": 2265
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_chat_create"
+   ],
+   "hash": "0789e83fd35c2fdb7dd15b4ab6a6d66d4ca8a4fba0ad7972e78fd0b48ca887d2",
+   "lineno": 2285
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_has_internal_keys"
+   ],
+   "hash": "7be61b951f7f049438a3b5c0c0752087d2714662ca0363e1a97981aa21346a9f",
+   "lineno": 2509
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_strip_internal_keys"
+   ],
+   "hash": "c9ccfbc9a2affa288897c1403303b5cf9db9f8fd90f0700cb52e168f33570aeb",
+   "lineno": 2513
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_get_client"
+   ],
+   "hash": "1119456a0754fc8f2356fa3dcf21cc6d05866896458460c882f780db46f3eaff",
+   "lineno": 2522
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_get_gemini_key"
+   ],
+   "hash": "e3707743ee426abd482e7c1e24e1620091e24c51bddbb2f66c22ab90351fe31d",
+   "lineno": 2529
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_get_client_for_model"
+   ],
+   "hash": "d9b5fe33824e62cb636eabb31860f4c7938b37135bda8edd92b827ccf31bf8e5",
+   "lineno": 2541
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_compute_target_element"
+   ],
+   "hash": "a29b646e8aa96e2a9f4103a00ebc244c71ca08f9b2ccb4f95e3cd713d6d53a67",
+   "lineno": 2567
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_make_diff"
+   ],
+   "hash": "7802bebba72ceacb1507150f50058acb20f700da36e3a2b16ceed3e439566307",
+   "lineno": 2618
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_should_use_ollama"
+   ],
+   "hash": "19fa714fd35763d61b610810b319c0e527a59bb925b72cbf842a4d1a85dd8410",
+   "lineno": 2670
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_ollama_chat"
+   ],
+   "hash": "d6b7ee75a2f6f89888076f43fa86b49684670c7f739a062c4f1e30dbb1754aa7",
+   "lineno": 2679
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_record_gemini_stream_usage"
+   ],
+   "hash": "5ebe0d074f8f1afa596cf200e9f3400f3634352b424e5d5ba27b2d2cf89d3343",
+   "lineno": 2714
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_gemini_metered"
+   ],
+   "hash": "0edd977b4736f9207b3f944216792b490a282faa63853b4c4e5a60d06f87b797",
+   "lineno": 2725
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_record_ollama_stream_usage"
+   ],
+   "hash": "600c8603cf8d4526191c59013c2f477312785376d64559c5fec6f1adef0661ef",
+   "lineno": 2737
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "ARCHITECT_SYSTEM"
+   ],
+   "hash": "a483e5db925cbfcc09d99ad6e0e5e3c3a276e2b5f629139160877c9565223228",
+   "lineno": 2757
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "SURGEON_SYSTEM"
+   ],
+   "hash": "122661ae954b0fae5efefaf52c29f0e67e63377e7109e6377c6bdf1837102a56",
+   "lineno": 2790
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "SURGEON_TOOL_USE_SYSTEM"
+   ],
+   "hash": "f44d4a79aa2fabd73305895aca77e89dc667c1ab0a62896f742e2b8e3cad880b",
+   "lineno": 2848
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "SURGEON_TOOLS_ANTHROPIC"
+   ],
+   "hash": "c9c98f49bebb3014d4c638218c2fbc7909a6a0cec3e7b7f309775b9024cfba11",
+   "lineno": 2885
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "SURGEON_TOOLS_OPENAI"
+   ],
+   "hash": "e3107866b047d323e8146f38bf5f30c5b43eb939c176e6f6fded1cef3b6b6fdf",
+   "lineno": 2934
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "AGENTIC_TOOLS_V2"
+   ],
+   "hash": "01fc7ecc0f6a8b63bba1a3ecd1a03885299e96befa2eda4c77b3321a226dfb89",
+   "lineno": 2997
+  },
+  {
+   "kind": "Try",
+   "names": [
+    "_ARCH_SEARCH_TOOLS_EXT",
+    "_ARCH_SEARCH_TOOLS_EXT"
+   ],
+   "hash": "29f811d87a956b0634cf69c4177bc2f6ec6b768d40a6a76839bca6002ea07670",
+   "lineno": 3089
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "AGENTIC_TOOLS_V2"
+   ],
+   "hash": "911b3563470ffcf0004bb1b6c348d46fcf0e76239a04012e2e3ac130fa3bc223",
+   "lineno": 3093
+  },
+  {
+   "kind": "Try",
+   "names": [
+    "_GH_CTX_TOOLS_EXT",
+    "_GH_CTX_TOOLS_EXT"
+   ],
+   "hash": "b3250553b886ea77604b935d8ef8e528c1f294918e773c11e3a97e3417d42da1",
+   "lineno": 3100
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_github_context_tools_flag"
+   ],
+   "hash": "6482a9a588cf35e6e94f90d7ae603e0da1b4f8af28f57c46f48de6c4e9244367",
+   "lineno": 3105
+  },
+  {
+   "kind": "If",
+   "names": [
+    "AGENTIC_TOOLS_V2"
+   ],
+   "hash": "e83a13644e7b8880df0e34ede9792ba041e1c9df4ed877ff7efe317ff91727d2",
+   "lineno": 3106
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_P12_TOOLS"
+   ],
+   "hash": "e39fb11d0c2ba7d23f810a95fb7e5ed4ba8c288fe21e51c8008b7b8b6dae89f7",
+   "lineno": 3113
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "AGENTIC_TOOLS_V2"
+   ],
+   "hash": "5e95683ade3617354a685efdca2d2e583bb617884e5639a0dadf4c4e46fd0706",
+   "lineno": 3142
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_P13_TOOLS"
+   ],
+   "hash": "de768bb5d969d55fd1bf698ae9bb86964b13d63de9d3d0c67a7276984209cc3a",
+   "lineno": 3147
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "AGENTIC_TOOLS_V2"
+   ],
+   "hash": "52833d98f05ecab7265788cda90a85973b54e139a25989e4e2dec2cae43e2347",
+   "lineno": 3184
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "CORRECTION_TOOLS"
+   ],
+   "hash": "b66c1d808cf4a11181831e595d5970094329109ddb735309ce2b3bae277e8ba2",
+   "lineno": 3188
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_anthropic_to_openai_tools"
+   ],
+   "hash": "0cf2e931a0da1b31c09d474d69bf3b7293c406b2231df8d7f124dbb59f601977",
+   "lineno": 3249
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "AGENTIC_TOOLS_V2_OPENAI"
+   ],
+   "hash": "9f624d5de571728fc7abc0f5ebcd291250b1479fb21b0a9d2bd6a0e30e51e1f6",
+   "lineno": 3264
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "CORRECTION_TOOLS_OPENAI"
+   ],
+   "hash": "67cb1cfd7583e9d8814df31d0f4b48881f97cf8bec270273a7371185c185d8a2",
+   "lineno": 3265
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "run_architect"
+   ],
+   "hash": "9b408a8297fabb89b3fc55fe5cdeb51e6f9f3b7bb1d7b2213fe084b675e19c18",
+   "lineno": 3271
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_extract_new_js_code"
+   ],
+   "hash": "28a95e744e1f85b1cdfcdcd96b433a7986be516e81d4333f734edcf62c2c45d9",
+   "lineno": 3476
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_is_script_injection_issue"
+   ],
+   "hash": "54afa23cdbd363e32fc0bc1f565c553300f355039923aedcd4a26eba8be6479b",
+   "lineno": 3513
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_find_script_close_line"
+   ],
+   "hash": "430e65945defe3966d16fc5d05d6aacad97a10669193acaa2a4528051a73b0e0",
+   "lineno": 3542
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_fetch_semantic_context"
+   ],
+   "hash": "10b545245840833c211b29fb3511677d611709a4b86dbe8f6c4ed1fba8cb6896",
+   "lineno": 3563
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "run_surgeon"
+   ],
+   "hash": "5836e04cf84f051b61bfd4ab918bbf99942673e352e7162c696b087280fb4706",
+   "lineno": 3704
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "run_chat"
+   ],
+   "hash": "6484de62f9be6846d9667ed26d8b02e724e6fcca41c25780cd99b85572d450f0",
+   "lineno": 4567
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_ASK_PLAN_GH_WRITE_TOOLS"
+   ],
+   "hash": "04bfab768c8a70b0914b26a4c96addf54881a4692628e770a8f16e6ee0e1db85",
+   "lineno": 4636
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_gh_prompt_bits"
+   ],
+   "hash": "3c6c1d06d03d8c47f0f870b6b7943f731c8f8b05c1fb3720ba2ef66e8c0efe19",
+   "lineno": 4639
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_ask_plan_build_tool_instructions"
+   ],
+   "hash": "9544fc8190805e47d3dc474358a146d275a55133257eadbe0d1a0a32e27b0d62",
+   "lineno": 4681
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_ask_plan_strip_tool_tags"
+   ],
+   "hash": "885256f6f679391a00c36cdd5c91737bc068fc7aebe31b50f1fce5ee56072951",
+   "lineno": 4792
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_ask_plan_execute_tool_round"
+   ],
+   "hash": "1fb21ae7ccfdedf1c436689a7c351987670d5004b25e563ee043da80178ee167",
+   "lineno": 4809
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "run_chat_stream"
+   ],
+   "hash": "3d8851a4cd18fd59348b6f6f11bdb2789929096ff9b713287d79b4e3591fa584",
+   "lineno": 4995
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "CLAUDE_EDITOR_SYSTEM"
+   ],
+   "hash": "2f961dc9daff4d279fce9bed4d87e87c00909da594e4681919f87d8d9d080e02",
+   "lineno": 6270
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_build_claude_context"
+   ],
+   "hash": "289a294b6b5b1fe7456f590a6ec6fa4841bcffcb9c47286258594e9c82a049e2",
+   "lineno": 6348
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_apply_snippet_to_symbol"
+   ],
+   "hash": "80ede02ed3a27f9f7ca8272eac1ebc937b9e0dc5a9f20c6e04878bed561249a2",
+   "lineno": 6483
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_locate_snippet_in_text"
+   ],
+   "hash": "366d382bc933d4c311ba49086976f722cd1f6892d5d098d1ceb999ac738dd718",
+   "lineno": 6594
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_filter_correction_edits"
+   ],
+   "hash": "b88b1b905946643603e32eb7d8531931a304d2f199148f6e4e4fd3f5fd5e0f2d",
+   "lineno": 6688
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_mw_window_content_loss"
+   ],
+   "hash": "ac7a54ba4a75e3c04bfcaa9fe43635a90067f2954cf6151c7e3701b4e26fd434",
+   "lineno": 6728
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_mw_window_content_duplication"
+   ],
+   "hash": "047fb29f355888ae745158900fdb4dc5e8fe1220fa980296928b0818f088eae9",
+   "lineno": 6764
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_mw_window_content_gain"
+   ],
+   "hash": "c7ccdcb2830d10b87705fd8ce93fb0de13fc35424e68fae3acf3fe8ac413cb96",
+   "lineno": 6866
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "MAX_FUZZY_SCAN_LINES"
+   ],
+   "hash": "93391d0a3792983de7da3a7a9585e212f0021c21d1b3720ce2c3320fffd59fb2",
+   "lineno": 6900
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_locate_snippet_fuzzy"
+   ],
+   "hash": "36c46e464e52cf497c997124a8b9873ef33d788b0acd0c54a2375be49afe0ed3",
+   "lineno": 6903
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_apply_fuzzy_splice"
+   ],
+   "hash": "1abbf6bace534cc8fbba2ba060d5bc05fa0416431ead9d7a387c43d7f6b8994c",
+   "lineno": 6982
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "INTENTIONAL_DELETE_MAX_SPAN"
+   ],
+   "hash": "ba305d4285851851241a31b5105d95474644a3f4b4a89f8edcbb9e8871890fc5",
+   "lineno": 7016
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_new_code_is_delete_residue"
+   ],
+   "hash": "8565c26b6e52011b58439ef308fd21b6443aafff3016c5cb23435756e429bc66",
+   "lineno": 7019
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_is_intentional_line_deletion"
+   ],
+   "hash": "2be5eabf16f46d91ee5e4665bf0bac411ec51407e6bd49ab9ec554c7c9333cf0",
+   "lineno": 7048
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_line_splice_would_lose_content"
+   ],
+   "hash": "81c2beb964a01abf4ace13686a97f7d15911f32cc8a3bf72c631781108585e48",
+   "lineno": 7068
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_plan_chain_splice_method"
+   ],
+   "hash": "85e8bf4390197c90576ba05f1ceaeaf3b345a68a7e71f82615b7a94ef5cb2f37",
+   "lineno": 7081
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "should_defer_no_fixes_for_collapse"
+   ],
+   "hash": "340465b797a3b13f3c00c226b20bd5941ca2027a30637abb47290f21b86fb7a5",
+   "lineno": 7104
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_apply_snippet_by_lines"
+   ],
+   "hash": "82ab4765f704ec5199ee0ca1718aafa0d88bb23c8f28e9fb83b15343f1a591bb",
+   "lineno": 7127
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "should_try_path_l_linesplice"
+   ],
+   "hash": "f50e132fbe8c93138472b502e6ffbd5bc4aeb1b9ba00db91fc735f14c070aa24",
+   "lineno": 7223
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_apply_correction_line_splice"
+   ],
+   "hash": "64c503e47003468d4f455fcadb6902781843e37292e2c9b007f188a804d2b3c8",
+   "lineno": 7245
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_number_lines"
+   ],
+   "hash": "7e342d45a7048cc989700b32cceb2b7d160be498ca22561e92c7663bbece0365",
+   "lineno": 7295
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_find_changed_window"
+   ],
+   "hash": "59cbcee50a711dcba4a0b3704f3d2a58c3a245ff3aebb98e9a6e678313d7a6e0",
+   "lineno": 7312
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_find_changed_windows"
+   ],
+   "hash": "919b96b4a7f3ac45eb71c1284cbd63425a63ea8558588c9d97e7423f0a73c056",
+   "lineno": 7437
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_extract_local_declared_identifiers"
+   ],
+   "hash": "e0a22f7909d535f614ae65e66f87610ca4a644159873cea406a84262e3c70836",
+   "lineno": 7589
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_extract_qa_reference_lines"
+   ],
+   "hash": "536019ba016ec5ea7118ffcaf60de270083f7447dd770dcdaad2361c6e967ffe",
+   "lineno": 7647
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_build_cross_edit_context"
+   ],
+   "hash": "6533212d78e3fc3b7cddf4bad9f64c1eb810de9142261b5e28081d03a6603123",
+   "lineno": 7835
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_augment_windows_with_qa_refs"
+   ],
+   "hash": "033cc90e420ae6acf795d6e75c2abb58b59fb6bbd98619bff9f296da5beeac7b",
+   "lineno": 7885
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_apply_line_targeted_fixes"
+   ],
+   "hash": "05650a776cb9b29a645292ce26f8018f1d9e9b683d3e23d70264a7c658bcb97a",
+   "lineno": 8030
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_fragment_reason"
+   ],
+   "hash": "a6185e4fe111c2a7e6c8d840b5f4b88c6a9709fe1ae6021ba6291fded988d70b",
+   "lineno": 8255
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_bracket_balance_reason"
+   ],
+   "hash": "d2fb5ea14cda7e3cc4d8be700259e771400a263b26b9b45b19485c62c31f7e87",
+   "lineno": 8301
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_VOID_HTML_TAGS"
+   ],
+   "hash": "8b240f940c5e2b3abdeeb0d7336f2b81dd62df06336c26aef42ac06d1f4ca6ba",
+   "lineno": 8428
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_iter_html_jsx_tag_events"
+   ],
+   "hash": "dbd0552e27acb005ad1f21836428c4885109949b9d04ed2d6866ad8265b9f965",
+   "lineno": 8434
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_html_jsx_tag_nets"
+   ],
+   "hash": "68be6b586b3f437212ab59942898a1e7e7a037bc2f506b3e79c6d7f83ff2e32b",
+   "lineno": 8450
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_html_jsx_closer_counts"
+   ],
+   "hash": "78a6e93c94543483057791e02fea0b0a646617a8627c2cf7c0e8294baccc8683",
+   "lineno": 8460
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_delimiter_parity_reason"
+   ],
+   "hash": "3ea760a17346bc829874a797ab78d4302f354fe73ad2fb4fc9034b8a49c7dede",
+   "lineno": 8468
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_superseded_tail_reason"
+   ],
+   "hash": "a3a262918ff2b7cb4fbcbbe6278fe1e738a512f5d29dbace0815b8afbb846ce6",
+   "lineno": 8498
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_post_splice_structure_reason"
+   ],
+   "hash": "6d7302fd1163b211c052df21ea1d61b66d08c5eb7aed2250ac0242c1c31c1319",
+   "lineno": 8560
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_finalize_snippet_apply"
+   ],
+   "hash": "4196c77cfdecb4560bae2e4e7d1ac4c9c4dd48cbebb33be7268831854ff2a6f3",
+   "lineno": 8574
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "compose_symbol_edits"
+   ],
+   "hash": "cbeb483c906d9665ece410be6192ea84233bd19162fba344ec9e1f6711f1cc2a",
+   "lineno": 8609
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "attribute_tsc_errors_to_indices"
+   ],
+   "hash": "f65ddd0f00aa0f365bb48926cf0251050cf1e0634a22b89d0b97c75d4bc06a5d",
+   "lineno": 8636
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "diff_introduced_errors"
+   ],
+   "hash": "7112833656e0fb7489e250e9a8d64ccb6284fc0e55bf5aa64e41c977a1e74997",
+   "lineno": 8710
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "wrong_symbol_reason"
+   ],
+   "hash": "ac815f080f7e747a4af34402d663dc1b4a3bf9a56bac195e6b0823a5a36ebc7b",
+   "lineno": 8732
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_apply_file_level_insertion"
+   ],
+   "hash": "b2b419a413fef5cb04b5aa322046bf5396d32a5972c24d2f95af2bc11bdc387e",
+   "lineno": 8774
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_resolve_search_terms"
+   ],
+   "hash": "4e196dce334c9acd12ae9ac37b79985b8694e42e045e2d4afc6216547bbafaea",
+   "lineno": 8848
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_extract_json_from_text"
+   ],
+   "hash": "ef5203cb5cc70e2cc8d10096c928f7eee79c9c9073f97d3ae4d902e8c894a1e5",
+   "lineno": 8909
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "run_qa_for_changes"
+   ],
+   "hash": "874b2de31dc1906813aaab167f3b3d62691a5fac56312ea2728cd99d8c12ba5e",
+   "lineno": 8954
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "analyze_and_plan_stream"
+   ],
+   "hash": "160cd5273108e3171f5b1eaed775f6708283e0d30d9b8d10676dec8da8624525",
+   "lineno": 9143
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "analyze_multi_file"
+   ],
+   "hash": "1f31339dc715c044d14394fe86a4e9e0c8dd787548d2a73af6ce0a313dcbe85f",
+   "lineno": 10330
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "run_impact_analysis"
+   ],
+   "hash": "779086f86ecfc35d2f0ef151fcb8dce7ac47aae8123b50d9a939c9b9bebdcc9e",
+   "lineno": 10466
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "analyze_and_plan"
+   ],
+   "hash": "860d8494a73aba08ef5a9d24b1c820facc0ba35e3bfdf55c53957659522a4bdc",
+   "lineno": 10529
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_DIAGNOSIS_KEYWORDS"
+   ],
+   "hash": "129ea20fcbcbfadd9bbf8b0dab1ce6ab62267446c8ab962dbb0bbba1f309ae86",
+   "lineno": 10659
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_DIAGNOSIS_SECTION"
+   ],
+   "hash": "a369036c329cf52a22987954ccd743b3fc5d844de4345221940ce1fccc2e79cf",
+   "lineno": 10665
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_SPREADSHEET_SECTION"
+   ],
+   "hash": "ce3f25bb65b27551f33389f92c6fe15f31f419d9c911cb4aaf6f37064289852c",
+   "lineno": 10691
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_NATURAL_DATA_SECTION"
+   ],
+   "hash": "3fcd4b44bc28b74645868beeab55a0e5d8caec407e8b40f517c57de0d7095bf3",
+   "lineno": 10717
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_CODE_QUALITY_SECTION"
+   ],
+   "hash": "e5ca763ea67197d3273ec08d669245112fc9d12f310c172a4ba143e1cd431f64",
+   "lineno": 10767
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_build_architect_system"
+   ],
+   "hash": "aed758430de32b94b936e2e76cf7012423dda2309699bac15f28f4a86e552ea9",
+   "lineno": 10836
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "SMART_ARCHITECT_SYSTEM"
+   ],
+   "hash": "a2425fbbd6c14a8a5bf81ce2cf0781b73feb8cc62cee19c71a6b23aa537c6daa",
+   "lineno": 10863
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "QA_CREATE_SYSTEM"
+   ],
+   "hash": "83e3fa4707939ab5a2414bb1f473961790b6f89a91fbfacf5f7c640c541013c8",
+   "lineno": 11059
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_run_qa_for_new_file"
+   ],
+   "hash": "6abe18e4b2e064ae5b5bf126e17b81390b0a0596e843371163fc925658380a4b",
+   "lineno": 11085
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_run_tests_inline"
+   ],
+   "hash": "6137b40638fc760a9a5162bb8a1236a9f5d17f1193cd2128542047165c04b1a4",
+   "lineno": 11175
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "FILE_CREATOR_SYSTEM"
+   ],
+   "hash": "741c0f6be94521f847b51a8a44f17758c158bee4a73285933b639f8a8eb4759e",
+   "lineno": 11297
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "run_file_creator"
+   ],
+   "hash": "661399da4993139cd9d74bcfe83d9ad1cdd626d8ac4728e712b9cb9cfe5921e6",
+   "lineno": 11324
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_build_creator_user_msg"
+   ],
+   "hash": "c4a0328b27dbb993a21d9f3ecfb3483db1a0f9c9786206a39df448ca168b7c9c",
+   "lineno": 11415
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_build_codebase_context_for_creator"
+   ],
+   "hash": "a95c824050a1c2b03608ffff1cd8cc7392b6fa0a8a260cbd01f258509b46426b",
+   "lineno": 11428
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_rescue_trailing_context"
+   ],
+   "hash": "7324c9dac893304f59ba67a78f892ef2310fadfcc91caa1b7b9e97099da9208b",
+   "lineno": 11474
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_extract_json_from_text"
+   ],
+   "hash": "71b3e3d888b0cba6cc27a71b8a7964ed461f6a0a4d716e2f96daaf2628a0db8f",
+   "lineno": 11555
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_salvage_fields_from_truncated_json"
+   ],
+   "hash": "195fe4002d9f244a29b9cf59b2eb334e5b590bc9ff389550e151ca9b4e631b55",
+   "lineno": 11631
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_qa_fallback_from_prose"
+   ],
+   "hash": "6d45155de4b552605884237c89e986ebbba63740811eb58fc11c3881bfbaa117",
+   "lineno": 11689
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "QA_SYSTEM"
+   ],
+   "hash": "f7f007748fc0e1281e2f658d8b7f04dc1e24fcc1c2a0b742b3b5c7315c132605",
+   "lineno": 11804
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "run_qa_agent"
+   ],
+   "hash": "138e5ff66df702fa55fc5ef3d4c663131226bf836c99a2a0bb15afb893f24e63",
+   "lineno": 11880
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_log_qa_result"
+   ],
+   "hash": "9585a4d0630261d76a0a9d370bdde29c659ff71d46cbd3392918789a004046f8",
+   "lineno": 12252
+  },
+  {
+   "kind": "ClassDef",
+   "names": [
+    "ComplianceTracker"
+   ],
+   "hash": "72fb0c521f8459a3d1a6738cb7c1252256bb6d2804349acc11f341c2f97e52d9",
+   "lineno": 12288
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_json_unescape_string"
+   ],
+   "hash": "2c8b85583b6ce5b4bf3b2879a5d916c757dd67b654f8c6406d9b7adbced04af7",
+   "lineno": 12379
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_regex_extract_edit_block"
+   ],
+   "hash": "004525d47e9525f354b3c8acd183054a1cae7a527dc9c3c264be5336ff9de5df",
+   "lineno": 12421
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_repair_json"
+   ],
+   "hash": "23a62b84465d7f2e4438277c0be1c0c4562233d5de76410e18a6a44e221218a3",
+   "lineno": 12575
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_build_architect_checkpoint_resolved"
+   ],
+   "hash": "5f01ce87db72951c10108677b3bf1edc1b73ab0e3603262ad260cf42cc995bcf",
+   "lineno": 12607
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "normalize_plan_new_file"
+   ],
+   "hash": "1363b110c03be83ce9116a9cc29f1668784d449edf0dddd410099fda522a532c",
+   "lineno": 12658
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_infer_new_file_from_raw"
+   ],
+   "hash": "6cb48eae93aee92f883256d2bee9e17e623f84d9938185dad3166d71aa53aaa4",
+   "lineno": 12704
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_run_claude_direct_rewrite"
+   ],
+   "hash": "7027a285a24e5041bb96a21b05b14614c676da61a2b48eca3c261c47cbde7869",
+   "lineno": 12775
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_run_gpt_direct_rewrite"
+   ],
+   "hash": "f733db40fa3f30bd58df9a82247cd8f85c7c62ac22fbd0903e06d787516eb9cb",
+   "lineno": 12906
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "run_smart_pipeline_stream"
+   ],
+   "hash": "7c142ffeb91013b49731a4b4fa3e6c394eb1719cd97052a187cbfad71c8161d3",
+   "lineno": 13022
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_NATURAL_HEAD"
+   ],
+   "hash": "9bfc10303b39a9ae0cf954d66725069e7294379b956eb4a4fd096c44052c2177",
+   "lineno": 16518
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_NATURAL_BEFORE_LADDER"
+   ],
+   "hash": "e8c0a3f1a816cab0a77502597dfd29e2bcb50b696ae8163ddeedb1aba152cfd3",
+   "lineno": 16529
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_NATURAL_AFTER_LADDER"
+   ],
+   "hash": "7fe2bbb7e77b4a2bb1c9c4ae703edf1dccfe53f3bab1aa68af67e374e7dbf064",
+   "lineno": 16576
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_natural_tag"
+   ],
+   "hash": "7a3804c98dd63e64fdc618fd0d04e8891ba516b9b6a507857a6ff036933be7ad",
+   "lineno": 16788
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_assemble_natural"
+   ],
+   "hash": "27cf1fd2d92921ddca0ca64b7746a376e7f3a9f648c16a916d1391cd59f8ce16",
+   "lineno": 16806
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "grok_natural_system"
+   ],
+   "hash": "9dfa50e5b161e0ebc2eddac0a22efd2bd1724ebc06ee6af274c50ecf751d543a",
+   "lineno": 16810
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_NATURAL_TAG"
+   ],
+   "hash": "9dac6fb9102c1f281090bcfea11d283b1661781a492b571c184b9365a1d576eb",
+   "lineno": 16820
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_NATURAL_TAIL"
+   ],
+   "hash": "dc3fa54e78d6af42ea90ff5487198de5c2b881b388bda9f1ed1967d461494277",
+   "lineno": 16821
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "NATURAL_SYSTEM"
+   ],
+   "hash": "5353cc08086802309dbb021b9c64310a532fa485368daf29df2b5fa1691f3a9e",
+   "lineno": 16822
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_score_symbol_relevance"
+   ],
+   "hash": "cf7f8f15473150dde3632d798acbf7227b2fe3daba6dccad09750f170b9f4958",
+   "lineno": 16830
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_smart_code_context"
+   ],
+   "hash": "cd9389e7b908d3fbe3d81abac223816dfeeee565828ac914fe9bb351512b2654",
+   "lineno": 16871
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_build_focused_window"
+   ],
+   "hash": "24bf3c6d3196e0958a8f10ab4cca8a8723d87ff17056e51da58928283b8e38c9",
+   "lineno": 16954
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_fuzzy_find_symbol"
+   ],
+   "hash": "9ab6728d40000d408ab81c4c389e7f779fa9681fab0f921b73103e94b9288712",
+   "lineno": 17067
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_build_symbol_correction"
+   ],
+   "hash": "51d3334d6e69af894edaf59cd9e702c3cf1f4658761ba994f74dd86ee01ec731",
+   "lineno": 17158
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_score_file_relevance"
+   ],
+   "hash": "c73a5dff79fedda90d227e1099f343fb8206d9640e274042f4565b2622a77779",
+   "lineno": 17299
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_build_natural_file_context"
+   ],
+   "hash": "233d9b18f2c38ce389ef92c55b5b13702b44e75c54a95be44f02678eb2db0c5d",
+   "lineno": 17393
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_clean_history_content"
+   ],
+   "hash": "087406396760a24fbcdeb487fc44b11f0f9b558722b9f2b08272a054910653af",
+   "lineno": 17685
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_extract_edit_blocks"
+   ],
+   "hash": "d65c6a40a0f08f07cd39299eb52ee5856d127d93b1beb5d0ac62c355df46d685",
+   "lineno": 17766
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_fetch_requested_files_context"
+   ],
+   "hash": "fc7b0d2b6a5706cfefc525d7ff8079e90fde699a9be9c5849fdfac4d862fb236",
+   "lineno": 17790
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_verify_cannot_anchor_claim"
+   ],
+   "hash": "c5dd0db89f912fc3ff2f88bb4d0ca92585b49176c43065eb8a5e44ea72080560",
+   "lineno": 17822
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_resolve_search_multifile"
+   ],
+   "hash": "a7c1c3da3bc6e2be57ee80a7847d55310204ed7d9fb4313563f26f3f46b79286",
+   "lineno": 17853
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_retry_truncated_edit"
+   ],
+   "hash": "4a3b3e8fe655466795f84ec071bd72baf91f8d4a4335392cf318d3a119020af0",
+   "lineno": 18030
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_retry_truncated_newfile"
+   ],
+   "hash": "911068c5cbbf125576bee013ed8378158d4611f08328c0d96a77a7c4649545fa",
+   "lineno": 18152
+  },
+  {
+   "kind": "ClassDef",
+   "names": [
+    "_PlanSymbolNotFound"
+   ],
+   "hash": "f1f3a6c69c54ed14527c6abebc9ef561a17d1d2274347dfae1a6d7641649944a",
+   "lineno": 18256
+  },
+  {
+   "kind": "ClassDef",
+   "names": [
+    "_PlanStepTimeout"
+   ],
+   "hash": "f97ed6737fedd72ee08adb35f1184534268ef82f1759b6c440d41b673aa17754",
+   "lineno": 18260
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_execute_single_new_file"
+   ],
+   "hash": "62f1dcf13974bd9f287715be69c2286ab4acd1e956d0f48d2d17d73613935863",
+   "lineno": 18264
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_execute_single_edit"
+   ],
+   "hash": "84c7e689c8b8565dad808bd5dda9335137dc6430db0a8605541489d25478240e",
+   "lineno": 18326
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "run_natural_pipeline_stream"
+   ],
+   "hash": "e3b3de6615d70bf881ca478759c421f1d9ddde114d245b1a8b9e3618c88a0416",
+   "lineno": 18655
+  }
+ ],
+ "imports": [
+  {
+   "module": null,
+   "name": "ast",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "asyncio",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "copy",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "json",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "re",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "uuid",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "difflib",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "time",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "logging",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "pathlib",
+   "name": "Path",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "typing",
+   "name": "Optional",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "openai",
+   "name": "OpenAI",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "httpx",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "json",
+   "asname": "_json_mod",
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "datetime",
+   "asname": "_dt",
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "os",
+   "asname": "_os",
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "uuid",
+   "asname": "_uuid_dlog",
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "random",
+   "asname": "_rnd_dlog",
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "hashlib",
+   "asname": "_hashlib",
+   "level": 0
+  },
+  {
+   "module": "database",
+   "name": "get_setting",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "database",
+   "name": "get_user_api_key",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "crypto_utils",
+   "name": "decrypt_api_key",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "models.schemas",
+   "name": "SurgicalOperation",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "models.schemas",
+   "name": "ArchitectPlan",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "models.schemas",
+   "name": "ChangeTarget",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "models.schemas",
+   "name": "ChangeType",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "models.schemas",
+   "name": "SurgicalChange",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "models.schemas",
+   "name": "SurgicalAnalyzeResponse",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "models.schemas",
+   "name": "SymbolMap",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "models.schemas",
+   "name": "SymbolInfo",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "models.schemas",
+   "name": "SymbolType",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.ast_parser",
+   "name": "ASTParser",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.diagram_spec",
+   "name": "DIAGRAM_RULES",
+   "asname": "_DIAGRAM_RULES",
+   "level": 0
+  },
+  {
+   "module": "services.prose_break",
+   "name": "separate_turn_prose",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.grok_provider",
+   "name": "_is_grok_model",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.grok_provider",
+   "name": "get_grok_client",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.grok_provider",
+   "name": "strip_unsupported_params",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.prompt_cache",
+   "name": "claude_cache_control",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.prompt_cache",
+   "name": "claude_system_blocks",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.prompt_cache",
+   "name": "openai_prompt_cache_kwargs",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.grok_provider",
+   "name": "grok_429_user_message",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.grok_provider",
+   "name": "GROK_429_BILLING",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.grok_agent_tools",
+   "name": "build_grok_agent_tools",
+   "asname": "_grok_build_tools",
+   "level": 0
+  },
+  {
+   "module": "services.grok_agent_tools",
+   "name": "StreamedToolCallAccumulator",
+   "asname": "_GrokToolCallAccumulator",
+   "level": 0
+  },
+  {
+   "module": "services.grok_agent_tools",
+   "name": "translate_tool_calls",
+   "asname": "_grok_translate_tool_calls",
+   "level": 0
+  },
+  {
+   "module": "services.grok_agent_tools",
+   "name": "normalize_dispatch_pair",
+   "asname": "_grok_normalize_dispatch_pair",
+   "level": 0
+  },
+  {
+   "module": "services.grok_agent_tools",
+   "name": "build_grok_system_suffix",
+   "asname": "_grok_build_system_suffix",
+   "level": 0
+  },
+  {
+   "module": "services.grok_agent_tools",
+   "name": "build_grok_agent_instruction",
+   "asname": "_grok_build_agent_instruction",
+   "level": 0
+  },
+  {
+   "module": "services.grok_agent_tools",
+   "name": "format_tool_call_progress",
+   "asname": "_grok_format_tool_progress",
+   "level": 0
+  },
+  {
+   "module": "services.grok_agent_tools",
+   "name": "aiter_sync",
+   "asname": "_grok_aiter_sync",
+   "level": 0
+  },
+  {
+   "module": "services.grok_agent_tools",
+   "name": "extract_reasoning_delta",
+   "asname": "_grok_extract_reasoning_delta",
+   "level": 0
+  },
+  {
+   "module": "services.grok_agent_tools",
+   "name": "summarize_translation_progress",
+   "asname": "_grok_summarize_translation_progress",
+   "level": 0
+  },
+  {
+   "module": "services.grok_retry",
+   "name": "grok_chat_create_with_billing_guard",
+   "asname": "_grok_chat_create_with_billing_guard",
+   "level": 0
+  },
+  {
+   "module": "services.grok_retry",
+   "name": "GrokBillingCapError",
+   "asname": "_GrokBillingCapError",
+   "level": 0
+  },
+  {
+   "module": "services.grok_retry",
+   "name": "grok_api_error_fields",
+   "asname": "_grok_api_error_fields",
+   "level": 0
+  },
+  {
+   "module": "services.grok_retry",
+   "name": "grok_request_fields",
+   "asname": "_grok_request_fields",
+   "level": 0
+  },
+  {
+   "module": "services.gpt_retry",
+   "name": "api_call_with_billing_guard",
+   "asname": "_gpt_api_call_with_billing_guard",
+   "level": 0
+  },
+  {
+   "module": "services.gpt_retry",
+   "name": "GPTBillingCapError",
+   "asname": "_GPTBillingCapError",
+   "level": 0
+  },
+  {
+   "module": "services.gpt_retry",
+   "name": "gpt_429_user_message",
+   "asname": "_gpt_429_user_message",
+   "level": 0
+  },
+  {
+   "module": "services.gpt_retry",
+   "name": "GPT_429_BILLING",
+   "asname": "_GPT_429_BILLING",
+   "level": 0
+  },
+  {
+   "module": "services.anthropic_billing",
+   "name": "AnthropicCreditExhaustedError",
+   "asname": "_AnthropicCreditExhaustedError",
+   "level": 0
+  },
+  {
+   "module": "services.anthropic_billing",
+   "name": "raise_if_anthropic_credit_error",
+   "asname": "_raise_if_anthropic_credit_error",
+   "level": 0
+  },
+  {
+   "module": "services.anthropic_billing",
+   "name": "anthropic_credit_user_message",
+   "asname": "_anthropic_credit_user_message",
+   "level": 0
+  },
+  {
+   "module": "services.anthropic_billing",
+   "name": "save_credit_pause",
+   "asname": "_save_credit_pause",
+   "level": 0
+  },
+  {
+   "module": "services.anthropic_billing",
+   "name": "credit_pause_public_view",
+   "asname": "_credit_pause_public_view",
+   "level": 0
+  },
+  {
+   "module": "services.anthropic_billing",
+   "name": "get_credit_pause",
+   "asname": "_get_credit_pause",
+   "level": 0
+  },
+  {
+   "module": "services.grok_ask_plan_native",
+   "name": "run_grok_ask_plan_native_stream",
+   "asname": "_grok_run_ask_plan_native_stream",
+   "level": 0
+  },
+  {
+   "module": "services.grok_loop_guard",
+   "name": "check_repeated_calls",
+   "asname": "_grok_check_repeated_calls",
+   "level": 0
+  },
+  {
+   "module": "services.claude_web_search",
+   "name": "build_web_search_tool",
+   "asname": "_build_claude_web_search_tool",
+   "level": 0
+  },
+  {
+   "module": "services.claude_web_search",
+   "name": "ClaudeWebSearchStreamTracker",
+   "asname": "_ClaudeWebSearchStreamTracker",
+   "level": 0
+  },
+  {
+   "module": null,
+   "name": "uuid",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "typing",
+   "name": "Optional",
+   "asname": null,
+   "level": 0
+  },
+  {
+   "module": "services.agent_tool_spec",
+   "name": "code_tools_text",
+   "asname": "_code_tools_text",
+   "level": 0
+  },
+  {
+   "module": "services.agent_tool_spec",
+   "name": "edit_ladder",
+   "asname": "_edit_ladder",
+   "level": 0
+  },
+  {
+   "module": "services.agent_tool_spec",
+   "name": "limits_block",
+   "asname": "_limits_block",
+   "level": 0
+  },
+  {
+   "module": "services.agent_tool_spec",
+   "name": "DEFAULT_MAX_TURNS",
+   "asname": "_DEFAULT_MAX_TURNS",
+   "level": 0
+  },
+  {
+   "module": "services.best_practices",
+   "name": "BUILD_BEST_PRACTICES",
+   "asname": null,
+   "level": 0
+  }
+ ]
+}

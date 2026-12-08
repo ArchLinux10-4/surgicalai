@@ -17,6 +17,7 @@ from services.mega_symbol_tool_routing import (  # noqa: E402
     prompt_mega_symbol_tool_routing_rules,
 )
 from services import grok_agent_tools as gat  # noqa: E402
+from pipeline_source import pipeline_source  # noqa: E402
 
 
 def _lines_dashboard(fname, sym):
@@ -124,7 +125,7 @@ def test_xml_prompt_rules_helper():
 def test_pipeline_wires_mega_reroute_and_force_merge():
     import inspect
     from services import pipeline as p
-    src = inspect.getsource(p)
+    src = pipeline_source()
     assert "mega_symbol_plan_reroute" in src
     assert "plan_items_mega_symbol_force_merge_snippets" in src
     assert "MEGA-SYMBOL EXCEPTION" in src

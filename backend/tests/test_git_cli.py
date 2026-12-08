@@ -1,6 +1,7 @@
 """Git agent tools: classification, a temp repo, and approval cards. No live GitHub."""
 from __future__ import annotations
 
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import asyncio
 import os
 import subprocess
@@ -618,7 +619,7 @@ def test_push_files_refuses_the_default_branch(monkeypatch):
 
 
 def test_wiring_matches_local():
-    pipeline = Path(_BACKEND, "services", "pipeline.py").read_text(encoding="utf-8")
+    pipeline = pipeline_source()
     native = Path(_BACKEND, "services", "grok_ask_plan_native.py").read_text(encoding="utf-8")
     steering = Path(_BACKEND, "services", "steering.py").read_text(encoding="utf-8")
     assert pipeline.count("resolve_local_call") == pipeline.count("resolve_aws_call")
@@ -631,7 +632,7 @@ def test_wiring_matches_local():
 
 
 def test_wiring_matches_aws():
-    pipeline = Path(_BACKEND, "services", "pipeline.py").read_text(encoding="utf-8")
+    pipeline = pipeline_source()
     native = Path(_BACKEND, "services", "grok_ask_plan_native.py").read_text(encoding="utf-8")
     steering = Path(_BACKEND, "services", "steering.py").read_text(encoding="utf-8")
     assert pipeline.count("resolve_git_call") == pipeline.count("resolve_aws_call")

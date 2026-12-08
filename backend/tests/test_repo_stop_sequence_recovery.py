@@ -1,4 +1,5 @@
 """Stop-sequence recovery for repo and preview context tags (session 9d41e153)."""
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import os
 import sys
 
@@ -58,9 +59,7 @@ def test_unknown_kind_returns_none():
 
 
 def test_pipeline_uses_shared_context_tag_kinds():
-    root = os.path.join(os.path.dirname(__file__), "..", "services", "pipeline.py")
-    with open(root, encoding="utf-8") as f:
-        src = f.read()
+    src = pipeline_source()
     assert "CONTEXT_TAG_KINDS" in src
     assert "CLAUDE_CONTEXT_TAG_KINDS" in src
     assert '"filereq", "github", "history", "aws", "git", "websearch", "mcp", "local"' not in src

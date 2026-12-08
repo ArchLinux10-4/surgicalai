@@ -3,6 +3,9 @@
 Source-level checks (no live API calls) plus behaviour checks on the small
 pipeline helpers that decide thinking / effort / tool_choice per model.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
+
+_PIPELINE = pipeline_source()
 import pathlib
 import re
 import sys
@@ -12,7 +15,7 @@ import pytest
 _BACKEND = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(_BACKEND))
 
-_PIPELINE = (_BACKEND / "services" / "pipeline.py").read_text()
+# _PIPELINE migrated — use pipeline_source()
 _TASK_RUNNER = (_BACKEND / "services" / "task_runner.py").read_text()
 _SECOND_QA = (_BACKEND / "services" / "grok_second_qa.py").read_text()
 

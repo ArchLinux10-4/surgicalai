@@ -17,6 +17,7 @@ Gotcha -> mitigation -> cited source:
 
 NO LIVE API CALLS — mocked payloads only.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import pathlib
 import sys
 
@@ -27,7 +28,7 @@ sys.path.insert(0, str(_BACKEND))
 
 from services import grok_provider as gp  # noqa: E402
 
-_PIPELINE_PATH = _BACKEND / "services" / "pipeline.py"
+# _PIPELINE_PATH migrated — use pipeline_source()
 
 
 class _Rec:
@@ -155,7 +156,7 @@ def test_gotcha3_detector_reports_true_if_a_grok_id_were_ever_added():
 
 
 def test_gotcha3_pipeline_has_defensive_comment_at_injection_site():
-    src = _PIPELINE_PATH.read_text()
+    src = pipeline_source()
     idx = src.index('if base_model in REASONING_EFFORT_MODELS and "reasoning_effort" not in kwargs:')
     preceding = src[max(0, idx - 900):idx]
     assert "NOTE (Grok)" in preceding
@@ -453,7 +454,7 @@ def test_existing_generic_tool_json_error_handling_covers_grok_unchanged():
     model, including Grok — and keys only off the OpenAI-shaped
     `_cotc.function.arguments`. So Grok tool calls are already covered with no
     code change. Proven by source read rather than asserted in prose."""
-    src = _PIPELINE_PATH.read_text()
+    src = pipeline_source()
     assert "agent_mode_gpt_correction_args_json_error" in src
     idx = src.index("agent_mode_gpt_correction_args_json_error")
     window = src[max(0, idx - 1200):idx]
@@ -469,7 +470,7 @@ def test_agent_mode_non_claude_branch_routes_grok_to_xai_client():
     raw OpenAI client (`_get_client(user_id)`), which would have sent a
     `grok-4.5` request to api.openai.com. Grok is now routed to the xAI client
     there; the non-Grok path is unchanged."""
-    src = _PIPELINE_PATH.read_text()
+    src = pipeline_source()
     idx = src.index("_agent_use_claude = _is_claude_model(architect_model)")
     block = src[idx:idx + 1600]
     assert "if _is_grok_model(architect_model):" in block

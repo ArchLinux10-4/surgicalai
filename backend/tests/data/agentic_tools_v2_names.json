@@ -1,0 +1,11 @@
+[
+ "search_codebase",
+ "request_file",
+ "submit_plan",
+ "find_callers",
+ "find_usages",
+ "get_lines",
+ "push_session_file",
+ "check_deploy",
+ "create_spreadsheet"
+]

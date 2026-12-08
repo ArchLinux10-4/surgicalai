@@ -51,6 +51,9 @@ def isolated_db(monkeypatch):
     # getattr() without consulting sys.modules again. The `routers` package
     # itself must be dropped too so the whole chain re-binds to the fresh
     # `database` module.
+    from module_isolation import restore_chain, snapshot_chain
+
+    saved = snapshot_chain()
     for mod in list(sys.modules):
         if (mod == "database" or mod == "routers" or mod.startswith("routers.")
                 or mod == "services.session_auth"):
@@ -58,8 +61,11 @@ def isolated_db(monkeypatch):
     import database as _database
     _database.init_db()
     from routers import session_files as _session_files
-    yield _database, _session_files
-    shutil.rmtree(tmp_home, ignore_errors=True)
+    try:
+        yield _database, _session_files
+    finally:
+        restore_chain(saved)
+        shutil.rmtree(tmp_home, ignore_errors=True)
 
 
 def _seed_file(database, session_id: str, file_id: str, filename: str, content: str):

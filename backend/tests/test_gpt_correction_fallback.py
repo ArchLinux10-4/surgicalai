@@ -24,13 +24,14 @@ This test file verifies:
      exact DI pattern services/gpt_reasoning.py already uses (see that
      module's docstring: "zero circular-import risk").
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import asyncio
 import pathlib
 import re
 
 import pytest
 
-_PIPELINE_PATH = pathlib.Path(__file__).parent.parent / "services" / "pipeline.py"
+# _PIPELINE_PATH migrated — use pipeline_source()
 _GPT_CORRECTION_PATH = pathlib.Path(__file__).parent.parent / "services" / "gpt_correction.py"
 
 import sys
@@ -39,7 +40,7 @@ from services import gpt_correction as gc  # noqa: E402
 
 
 def _pipeline_src() -> str:
-    return _PIPELINE_PATH.read_text()
+    return pipeline_source()
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -75,14 +76,19 @@ def test_every_claude_only_call_site_has_aclient_none_guard(callable_name, expec
     GPT fallback `else:` branch importing services.gpt_correction — i.e. the
     Claude call site count must exactly match the guard count (no orphaned,
     still-unguarded call sites left behind)."""
+    import ast
     src = _pipeline_src()
-    # Only count call sites at/after run_natural_pipeline_stream (the
+    # Only count call sites inside run_natural_pipeline_stream (the
     # confirmed live path with a nullable `aclient`). Sites in other
     # functions (e.g. analyze_and_plan_stream's multi-turn Surgeon stub,
     # run_smart_pipeline_stream's lint self-heal) are explicitly out of
     # scope for this fix and must be left untouched.
-    start = src.index("async def run_natural_pipeline_stream")
-    scoped_src = src[start:]
+    scoped_src = None
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "run_natural_pipeline_stream":
+            scoped_src = "\n".join(src.splitlines()[node.lineno - 1:node.end_lineno])
+            break
+    assert scoped_src is not None, "run_natural_pipeline_stream not found"
 
     call_pattern = re.compile(rf"\b{re.escape(callable_name)}\(")
     calls = call_pattern.findall(scoped_src)

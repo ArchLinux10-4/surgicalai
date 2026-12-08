@@ -8,12 +8,16 @@ Verifies:
 
 Replaces the old monolithic starvation recovery tests (b88174c and prior).
 """
+import sys as _sys_ps
+from pathlib import Path as _Path_ps
+_sys_ps.path.insert(0, str(_Path_ps(__file__).resolve().parents[1] / 'backend' / 'tests'))
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import os
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_PIPELINE = os.path.normpath(os.path.join(_HERE, "..", "backend", "services", "pipeline.py"))
+# _PIPELINE migrated — use pipeline_source()
 
 # ---------------------------------------------------------------------------
 # Extract helper functions from pipeline.py
@@ -41,7 +45,7 @@ _FUNCS_TO_EXTRACT = [
 
 
 def _extract_functions():
-    src = open(_PIPELINE, encoding="utf-8").read()
+    src = pipeline_source()
     tree = ast.parse(src)
     ns = {"_dlog": lambda *a, **kw: None}
 
@@ -82,7 +86,7 @@ class TestPhase1SearchConstants(unittest.TestCase):
     """Verify Phase 1 constants and structure exist."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_phase1_max_search_rounds_exists(self):
         """PHASE1_MAX_SEARCH_ROUNDS must be defined."""
@@ -130,7 +134,7 @@ class TestPhase1SearchDedup(unittest.TestCase):
     """Verify Phase 1 deduplicates search terms."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_searched_terms_tracked(self):
         """searched_terms must accumulate across rounds."""
@@ -150,7 +154,7 @@ class TestPhase1FileRequest(unittest.TestCase):
     """Verify Phase 1 file request handling."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_tier1_guard_exists(self):
         """Tier-1 guard must prevent re-fetching files already in context."""
@@ -173,7 +177,7 @@ class TestPhase1GitHub(unittest.TestCase):
     """Verify Phase 1 GitHub request handling."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_github_budget_constants(self):
         """GitHub round and attempt limits must exist."""
@@ -197,7 +201,7 @@ class TestPhase2EditStreaming(unittest.TestCase):
     """Verify Phase 2 edit streaming structure."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_phase2_complete_dlog_exists(self):
         """Phase 2 must log completion with stats."""
@@ -235,7 +239,7 @@ class TestPhase2DeadlineChecks(unittest.TestCase):
     """Verify Phase 2 deadline and stall detection."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_phase_deadline_constant_exists(self):
         """STREAMING_PHASE_DEADLINE_S must be defined."""
@@ -306,7 +310,7 @@ class TestPhase2TotalFailure(unittest.TestCase):
     """Verify Phase 2 total failure handling (no recovery needed)."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_total_failure_dlog_exists(self):
         self.assertIn("starvation_total_failure", self.src)
@@ -336,7 +340,7 @@ class TestPhaseDecompositionStructure(unittest.TestCase):
     """
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_two_phases_exist(self):
         """Both PHASE 1 and PHASE 2 sections must exist."""
@@ -385,7 +389,7 @@ class TestPhase1TagParsing(unittest.TestCase):
     """Verify Phase 1 tag parsing only handles search-phase tags."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_p1_tags_defined(self):
         """Phase 1 tag set must include search and filereq."""
@@ -407,7 +411,7 @@ class TestPhase2TagParsing(unittest.TestCase):
     """Verify Phase 2 tag parsing handles all tags correctly."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_edit_blocks_collected(self):
         """Phase 2 must collect edit blocks."""
@@ -488,7 +492,7 @@ class TestAgentModeCodePresence(unittest.TestCase):
     """Verify the Agent Mode starvation recovery code exists in pipeline.py."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_starvation_detection_log_exists(self):
         self.assertIn("agent_thinking_starvation_detected", self.src)
@@ -526,7 +530,7 @@ class TestNoEditsTextOnlyNotice(unittest.TestCase):
     """When model produces text but no edit blocks, user must see a notice."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_no_edits_text_only_sends_user_notice(self):
         self.assertIn("no_edits_text_only_notice", self.src)
@@ -548,7 +552,7 @@ class TestPhase1NoActionNudge(unittest.TestCase):
     """Fix 1: Phase 1 no-action should nudge, not exit immediately."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_consecutive_no_action_counter_exists(self):
         """_consecutive_no_action counter is initialized before Phase 1 loop."""
@@ -591,7 +595,7 @@ class TestPhase1PostSearchHint(unittest.TestCase):
     """Fix 2: After search results, hint about file_request if no full files yet."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_grep_snippet_hint_exists(self):
         """Post-search message includes hint about grep snippets when no files requested."""
@@ -616,7 +620,7 @@ class TestPhase2FileRequestSafetyNet(unittest.TestCase):
     """Fix 3: Phase 2 fulfills one file_request as safety net instead of ignoring."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_phase2_filereq_flag_exists(self):
         """_phase2_filereq_used flag is initialized."""
@@ -673,7 +677,7 @@ class TestPhase2ThinkingStallDeadStream(unittest.TestCase):
     0 edits)."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_activity_ts_initialized(self):
         self.assertIn("_round_last_activity_ts = time.time()", self.src)
@@ -773,7 +777,7 @@ class TestCorrectionBudgeterWiredIn(unittest.TestCase):
     """The old blind [:8000] chop must be gone and the budgeter wired into all 4 sites."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_no_blind_8000_char_chop_remains(self):
         # The exact bomb pattern: per-correction-message content chopped to 8k.
@@ -799,7 +803,7 @@ class TestCorrectionBudgeterWiredIn(unittest.TestCase):
 class TestRailwayDeadlineGates(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.src = open(_PIPELINE, encoding="utf-8").read()
+        cls.src = pipeline_source()
 
     # ── Killer 1: plan-exec cannot overrun the wall ──────────────────────
     def test_single_edit_accepts_max_wait(self):
@@ -883,7 +887,7 @@ class TestZeroTextCeiling(unittest.TestCase):
     never burn the full phase deadline producing nothing."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     # ── Constants ────────────────────────────────────────────────────────
     def test_no_text_ceiling_constant_exists(self):
@@ -981,7 +985,7 @@ class TestStreamingHeartbeat(unittest.TestCase):
     recurrence of the 942d3232 black hole is instantly diagnosable."""
 
     def setUp(self):
-        self.src = open(_PIPELINE, encoding="utf-8").read()
+        self.src = pipeline_source()
 
     def test_claude_heartbeat_dlog_exists(self):
         self.assertIn('_dlog("streaming_heartbeat"', self.src)

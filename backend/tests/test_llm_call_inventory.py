@@ -15,7 +15,9 @@ _SKIP_TOP = {"tests", ".venv", "venv", "node_modules"}
 # file -> (reason, must_reference_usage_meter)
 RAW_HTTP_ALLOWLIST: dict[str, tuple[str, bool]] = {
     "routers/images.py": ("Image Studio Responses API over httpx; metered via record_openai_response_usage", True),
-    "services/pipeline.py": ("Gemini native (metered via _gemini_metered) and Ollama (metered, cost 0)", True),
+    "services/pipeline/llm_calls.py": ("Ollama and Gemini usage recorders; metered via usage_meter", True),
+    "services/pipeline/chat_stream.py": ("Gemini native stream, wrapped in _gemini_metered", False),
+    "services/pipeline/smart_pipeline.py": ("Gemini native stream, wrapped in _gemini_metered", False),
     "services/offline/offline_client.py": ("Ollama offline client: local and free, intentionally unmetered", False),
     "services/offline/offline_tools.py": ("Ollama tool loop: local and free, intentionally unmetered", False),
 }
@@ -38,8 +40,6 @@ def _source_files():
         rel = path.relative_to(_BACKEND)
         if rel.parts[0] in _SKIP_TOP or "tests" in rel.parts:
             continue
-        if str(rel) == "pipeline.py":  # dead duplicate, imported nowhere, not shipped
-            continue
         yield str(rel), path.read_text(encoding="utf-8", errors="ignore")
 
 
@@ -60,6 +60,11 @@ def test_allowlisted_raw_sites_that_claim_metering_really_meter():
         assert rel in files, f"stale allowlist entry: {rel}"
         if must_meter:
             assert "usage_meter" in files[rel], f"{rel} is allowlisted as metered but never calls usage_meter"
+    for rel in ("services/pipeline/chat_stream.py", "services/pipeline/smart_pipeline.py"):
+        text = files[rel]
+        for i, line in enumerate(text.splitlines(), 1):
+            if "generate_content_stream" in line:
+                assert "_gemini_metered(" in line, f"{rel}:{i} generate_content_stream must be wrapped in _gemini_metered"
 
 
 # --- 2. SDK client construction --------------------------------------------
@@ -78,7 +83,11 @@ SDK_CALL_SITES: dict[str, str] = {
     "services/anthropic_billing.py": "ctx",  # usage_probe
     "routers/settings.py": "ctx",  # usage_probe on the key check; models.list() is free
     "routers/chat.py": "ctx",
-    "services/pipeline.py": "inherits: runs inside chat.py generators that call set_usage_context first",
+    "services/pipeline/llm_calls.py": "inherits: runs inside chat.py generators that call set_usage_context first",
+    "services/pipeline/chat_stream.py": "inherits: runs inside chat.py generators that call set_usage_context first",
+    "services/pipeline/qa.py": "inherits: runs inside chat.py generators that call set_usage_context first",
+    "services/pipeline/smart_pipeline.py": "inherits: runs inside chat.py generators that call set_usage_context first",
+    "services/pipeline/natural_pipeline.py": "inherits: runs inside chat.py generators that call set_usage_context first",
     "services/gpt_correction.py": "inherits: called from the pipeline (asyncio.to_thread copies the context)",
     "services/grok_correction.py": "inherits: called from the pipeline (asyncio.to_thread copies the context)",
     "services/grok_provider.py": "inherits: client factory used by the pipeline",

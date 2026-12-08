@@ -2,10 +2,11 @@
 Regression guard for the degenerate-fragment detector that prevents a small
 snippet (supplied without old_code) from destructively replacing a large symbol.
 """
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import re, types
 
 # Load just _fragment_reason from pipeline.py without importing the whole module.
-src = open("pipeline.py").read()
+src = pipeline_source()
 m = re.search(r"\ndef _fragment_reason\(.*?\n(?=\ndef |\n# ---)", src, re.S)
 assert m, "could not locate _fragment_reason"
 ns = {}

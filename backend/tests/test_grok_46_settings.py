@@ -9,12 +9,13 @@ installed in lightweight venvs (same pattern as pipeline source guards).
 """
 from __future__ import annotations
 
+from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import ast
 import os
 import re
 
 _SETTINGS = os.path.join(os.path.dirname(__file__), "..", "routers", "settings.py")
-_PIPELINE = os.path.join(os.path.dirname(__file__), "..", "services", "pipeline.py")
+# _PIPELINE migrated — use pipeline_source()
 _SETTINGS_MODAL = os.path.join(
     os.path.dirname(__file__), "..", "..", "frontend", "src", "components", "SettingsModal.tsx",
 )
@@ -26,8 +27,7 @@ def _settings_src() -> str:
 
 
 def _pipeline_src() -> str:
-    with open(_PIPELINE, encoding="utf-8") as f:
-        return f.read()
+    return pipeline_source()
 
 
 def _extract_model_dicts(src: str) -> list[dict]:
