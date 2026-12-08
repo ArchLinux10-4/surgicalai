@@ -1,0 +1,38 @@
+{
+ "flag_off": [
+  "search_codebase",
+  "request_file",
+  "submit_plan",
+  "find_callers",
+  "find_usages",
+  "get_lines",
+  "push_session_file",
+  "check_deploy",
+  "create_spreadsheet"
+ ],
+ "flag_on": [
+  "search_codebase",
+  "request_file",
+  "submit_plan",
+  "find_callers",
+  "find_usages",
+  "get_lines",
+  "list_prs",
+  "get_pr",
+  "get_pr_diff",
+  "get_pr_comments",
+  "list_issues",
+  "get_issue",
+  "get_issue_comments",
+  "diff_branches",
+  "list_branches",
+  "list_commits",
+  "list_files",
+  "read_file",
+  "search_code",
+  "push_files",
+  "push_session_file",
+  "check_deploy",
+  "create_spreadsheet"
+ ]
+}

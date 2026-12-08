@@ -1,0 +1,31 @@
+[
+ [
+  "progress",
+  [
+   "content",
+   "type"
+  ]
+ ],
+ [
+  "progress",
+  [
+   "content",
+   "type"
+  ]
+ ],
+ [
+  "token",
+  [
+   "content",
+   "type"
+  ]
+ ],
+ [
+  "done",
+  [
+   "content",
+   "model",
+   "type"
+  ]
+ ]
+]
