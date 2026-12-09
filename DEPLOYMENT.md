@@ -13,6 +13,22 @@ Read this before you merge, release, or tell anyone a change is "live". **Mergin
 
 Pick every row that must change. **Any change under `backend/`, `frontend/`, or `desktop/` that users should experience requires both hosted web and a Mac release**, because the `.app` bundles backend + frontend inside the dmg.
 
+## Which script
+
+The code is already on `main`. Run one of these from the repo root.
+
+| You want | Run this |
+|---|---|
+| Pick an action from a menu (recommended) | `./scripts/menu.sh` |
+| Mac app: build, test, and publish the dmg | `./scripts/publish-mac-release.sh` |
+| Docker: pull GitHub `main`, then rebuild | `./docker-pull-github-and-rebuild.sh` |
+| Docker: rebuild the code already in this folder | `./docker-rebuild-local.sh` |
+| Website (Vercel and Railway) | No script. Merging to `main` updates it. |
+
+`./scripts/publish-mac-release.sh` reads the version from `desktop/package.json`. Bump that and merge it before you run the script. You can pass notes: `./scripts/publish-mac-release.sh "What changed"`.
+
+`./docker-pull-github-and-rebuild.sh` stops if you are not on `main` or you have uncommitted changes. `./docker-rebuild-local.sh` does not pull. Both keep accounts, keys, and settings.
+
 ## Full product ship (default for most PRs)
 
 Use this when the change touches `backend/`, `frontend/`, or `desktop/` (features, fixes, agent tools, UI, config defaults, etc.). **Both tracks are required** unless [hosted-only](#hosted-only-ship-rare) applies.
@@ -89,6 +105,8 @@ curl -fsS https://<railway-host>/api/health   # expect {"status":"ok",...}
 Then load the Vercel site and confirm the new feature works against the hosted backend.
 
 ## Mac app
+
+Run `./scripts/publish-mac-release.sh`. It does the build, the smoke test, and the GitHub release. The steps below are what that script runs.
 
 The full checklist is in [AGENTS.md](AGENTS.md#shipping-changes-to-the-native-mac-app). That file is the source of truth. This section is the short version.
 
