@@ -190,9 +190,10 @@ def _dispatch_context_request(
     gr_match = match if tag_kind == "github" else None
     hr_match = match if tag_kind == "history" else None
     rr_match = match if tag_kind == "repo" else None
+    sheet_match = match if tag_kind == "sheet" else None
     tool_parts = execute_tool_round_fn(
         sr_match=sr_match, fr_match=fr_match, gr_match=gr_match,
-        hr_match=hr_match, rr_match=rr_match,
+        hr_match=hr_match, rr_match=rr_match, sheet_match=sheet_match,
         symbol_maps_by_name=symbol_maps_by_name,
         file_content_lookup=file_content_lookup,
         user_id=user_id, session_id=session_id, tool_round=tool_round,
@@ -250,6 +251,7 @@ async def run_grok_ask_plan_native_stream(
     git_enabled: bool = False,
     local_enabled: bool = False,
     process_enabled: bool = False,
+    sheet_enabled: bool = False,
     openai_client=None,
     web_search_sources: Optional[list] = None,
     client_inbox=None,
@@ -282,6 +284,7 @@ async def run_grok_ask_plan_native_stream(
         git_enabled=git_enabled,
         local_enabled=local_enabled,
         process_enabled=process_enabled,
+        sheet_enabled=sheet_enabled,
         diagram_enabled=(_eff_mode == "ask"),
         dlog=dlog, session_id=session_id, user_id=user_id,
     )
@@ -300,6 +303,7 @@ async def run_grok_ask_plan_native_stream(
                 git_enabled=git_enabled,
                 local_enabled=local_enabled,
                 process_enabled=process_enabled,
+                sheet_enabled=sheet_enabled,
                 dlog=dlog, session_id=session_id, user_id=user_id,
             )
             _sys = m.get("content") or ""

@@ -42,6 +42,7 @@ from .file_requests import (
     _parse_filereq_content,
     _parse_history_content,
     _parse_search_content,
+    _parse_sheet_content,
     file_not_found_message,
     resolve_chat_file,
 )
@@ -144,6 +145,45 @@ def run_chat(
 _ASK_PLAN_GH_WRITE_TOOLS = frozenset({"push_files", "push_session_file"})
 
 
+def _ask_plan_last_user_text(messages: list) -> str:
+    for _um in reversed(messages or []):
+        if not isinstance(_um, dict) or _um.get("role") != "user":
+            continue
+        _uc = _um.get("content")
+        if isinstance(_uc, str):
+            return _uc
+        if isinstance(_uc, list):
+            return " ".join(
+                p.get("text", "") for p in _uc
+                if isinstance(p, dict) and isinstance(p.get("text"), str)
+            )
+    return ""
+
+
+def _session_offers_sheet_tools(session_files, user_text: str) -> bool:
+    try:
+        from services.datalab.config import datalab_enabled, is_spreadsheet
+        if not datalab_enabled():
+            return False
+        _has_sheet = any(
+            is_spreadsheet(
+                str(sf.get("filename") or ""),
+                str(sf.get("file_type") or ""),
+            )
+            or str(sf.get("file_type") or "").lower() in ("csv", "excel")
+            for sf in (session_files or [])
+            if isinstance(sf, dict)
+        )
+        _mentions = bool(re.search(
+            r"\b(spreadsheet|csv|xlsx|xlsm|excel|workbook)\b",
+            user_text or "",
+            re.IGNORECASE,
+        ))
+        return _has_sheet or _mentions
+    except Exception:
+        return False
+
+
 def _gh_prompt_bits(known_repos, working_branch=None) -> str:
     """Ask/Plan GitHub instructions, generated from the shared tool catalogue."""
     from services.github_tool_spec import render_selection_table, render_tool_list
@@ -195,6 +235,7 @@ def _ask_plan_build_tool_instructions(
     git_enabled: bool = False,
     local_enabled: bool = False,
     process_enabled: bool = False,
+    sheet_enabled: bool = False,
 ) -> str:
     """
     Composes the Ask/Plan tool-instructions system-prompt block from
@@ -238,6 +279,14 @@ def _ask_plan_build_tool_instructions(
         tag_blocks.append(_search_blurb("tag"))
         tag_blocks.append(_file_blurb("tag"))
         tag_blocks.append(_history_text("tag"))
+
+    if sheet_enabled:
+        from services.agent_tool_spec import sheet_text as _sheet_text
+        tag_blocks.append(
+            _sheet_text("tag")
+            + "\nIn Ask/Plan mode only inspect and query are available — "
+            "switch to Agent/Edit to transform, edit, or create."
+        )
 
     if gh_enabled:
         tag_blocks.append(
@@ -318,11 +367,13 @@ def _ask_plan_strip_tool_tags(text: str) -> str:
     text = re.sub(r'<web_search_request>.*?</web_search_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<mcp_request>.*?</mcp_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<repo_request>.*?</repo_request>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<sheet_request>.*?</sheet_request>', '', text, flags=re.DOTALL)
     return text.strip()
 
 
 def _ask_plan_execute_tool_round(
     *, sr_match, fr_match, gr_match, hr_match=None, aws_match=None, rr_match=None,
+    sheet_match=None,
     symbol_maps_by_name, file_content_lookup, user_id, session_id, tool_round,
     known_repos=None, gh_seen=None, activity=None,
 ):
@@ -498,6 +549,39 @@ def _ask_plan_execute_tool_round(
             _dlog("ask_plan_repo_executed", session_id=session_id, user_id=user_id,
                   tool_round=tool_round, tool=(parsed.get("tool") if isinstance(parsed, dict) else ""))
         _finish("repo", _before)
+    if sheet_match:
+        _before = len(tool_parts)
+        _sd = _parse_sheet_content(sheet_match.group(1))
+        if isinstance(_sd, dict) and "_invalid" in _sd:
+            tool_parts.append(
+                "Your <sheet_request> was not valid JSON. Split into smaller calls: "
+                'inspect first. Example: {"action":"inspect","file":"data.xlsx"}'
+            )
+            _dlog("ask_plan_sheet_parse_failed", session_id=session_id,
+                  user_id=user_id, tool_round=tool_round)
+        else:
+            from services.sheet_tools import run_sheet_action, SheetToolError
+            try:
+                _sheet_body = run_sheet_action(
+                    session_id or "", _sd if isinstance(_sd, dict) else {},
+                    read_only=True,
+                )
+                tool_parts.append(_sheet_body)
+                _dlog("ask_plan_sheet_executed", session_id=session_id,
+                      user_id=user_id, tool_round=tool_round,
+                      action=str((_sd or {}).get("action")),
+                      result_chars=len(_sheet_body))
+            except SheetToolError as _sh_err:
+                tool_parts.append(str(_sh_err))
+                _dlog("ask_plan_sheet_blocked", session_id=session_id,
+                      user_id=user_id, tool_round=tool_round,
+                      error=str(_sh_err)[:200])
+            except Exception as _sh_err:
+                tool_parts.append(f"Sheet request failed: {str(_sh_err)[:200]}")
+                _dlog("ask_plan_sheet_error", session_id=session_id,
+                      user_id=user_id, tool_round=tool_round,
+                      error=str(_sh_err)[:300])
+        _finish("sheet", _before)
     # AWS is not run here. Ask/Plan loops call resolve_aws_call, which
     # applies the read-only gate, the three-command stop, and file capture.
     # Git is not run here. Ask/Plan loops call resolve_git_call, which
@@ -705,10 +789,15 @@ async def run_chat_stream(
             _process_tools = False
             _dlog("ask_plan_process_gate_error", session_id=session_id, user_id=user_id,
                   error=str(_proc_gate_err)[:200])
+    _ask_plan_sheet_enabled = False
+    if not _ask_plan_is_ollama:
+        _ask_plan_sheet_enabled = _session_offers_sheet_tools(
+            session_files, _ask_plan_last_user_text(messages),
+        )
     _ask_plan_tools_enabled = (
         (_ask_plan_has_files or _gh_nat_enabled or _aws_connected
          or _oa_search_enabled or _ask_plan_mcp or _repo_tools or _local_tools
-         or _process_tools)
+         or _process_tools or _ask_plan_sheet_enabled)
         and not _ask_plan_is_ollama
     )
     _dlog("ask_plan_tools_gate_evaluated", session_id=session_id, user_id=user_id,
@@ -802,7 +891,8 @@ async def run_chat_stream(
             repo_enabled=_repo_tools,
             git_enabled=_git_tools,
             local_enabled=_local_tools,
-            process_enabled=_process_tools))
+            process_enabled=_process_tools,
+            sheet_enabled=_ask_plan_sheet_enabled))
         _dlog("ask_plan_tools_enabled", session_id=session_id, user_id=user_id,
               model=chat_model, num_files=len(file_content_lookup),
               github_enabled=_gh_nat_enabled, known_repos=_gh_known_repos)
@@ -941,6 +1031,7 @@ async def run_chat_stream(
                 git_enabled=_git_tools,
                 local_enabled=_local_tools,
                 process_enabled=_process_tools,
+                sheet_enabled=_ask_plan_sheet_enabled,
                 openai_client=_oa_search_client,
                 web_search_sources=_web_search_sources_final,
                 client_inbox=client_inbox,
@@ -1046,18 +1137,22 @@ async def run_chat_stream(
                         _round_text, re.DOTALL)
                     if _ask_plan_mcp else None
                 )
+                _sheet_match = (
+                    re.search(r'<sheet_request>\s*(.*?)\s*</sheet_request>', _round_text, re.DOTALL)
+                    if _ask_plan_sheet_enabled else None
+                )
 
                 _ask_plan_elapsed = time.time() - _ask_plan_t0
                 _ask_plan_no_more_tools = (
                     not _sr_match and not _fr_match and not _gr_match and not _rr_match
                     and not _hr_match and not _aws_match and not _git_match and not _local_match
                     and not _process_match and not _wr_match
-                    and not _mcp_match
+                    and not _mcp_match and not _sheet_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = ("I looked at the available code but couldn't fully answer within "
                                        "my lookup budget — try asking about a more specific file or function.")
@@ -1289,13 +1384,14 @@ async def run_chat_stream(
                 if _tool_parts is None:
                     for _ev in _ask_tracker.begin_tags(
                         sr=_sr_match, fr=_fr_match, gr=_gr_match,
-                        hr=_hr_match, rr=_rr_match,
+                        hr=_hr_match, rr=_rr_match, sh=_sheet_match,
                     ):
                         yield sse(_ev)
                     _tool_parts = await asyncio.to_thread(
                         _ask_plan_execute_tool_round,
                         sr_match=_sr_match, fr_match=_fr_match, gr_match=_gr_match,
                         hr_match=_hr_match, aws_match=None, rr_match=_rr_match,
+                        sheet_match=_sheet_match,
                         symbol_maps_by_name=symbol_maps_by_name,
                         file_content_lookup=file_content_lookup,
                         user_id=user_id, session_id=session_id, tool_round=_tool_round,
@@ -1549,6 +1645,7 @@ async def run_chat_stream(
                     break  # legacy path already streamed live above — done.
 
                 # ── Tool round: did Claude ask for search/file/github context? ──
+                _wr_match = None
                 _sr_match = re.search(r'<search_request>\s*(.*?)\s*</search_request>', _round_text, re.DOTALL)
                 _fr_match = re.search(r'<file_request>\s*(.*?)\s*</file_request>', _round_text, re.DOTALL)
                 _gr_match = (
@@ -1587,17 +1684,22 @@ async def run_chat_stream(
                         _round_text, re.DOTALL)
                     if _ask_plan_mcp else None
                 )
+                _sheet_match = (
+                    re.search(r'<sheet_request>\s*(.*?)\s*</sheet_request>', _round_text, re.DOTALL)
+                    if _ask_plan_sheet_enabled else None
+                )
 
                 _ask_plan_elapsed = time.time() - _ask_plan_t0
                 _ask_plan_no_more_tools = (
                     not _sr_match and not _fr_match and not _gr_match and not _rr_match
                     and not _hr_match and not _aws_match and not _git_match and not _local_match
-                    and not _process_match and not _mcp_match
+                    and not _process_match and not _wr_match
+                    and not _mcp_match and not _sheet_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _mcp_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = ("I looked at the available code but couldn't fully answer within "
                                        "my lookup budget — try asking about a more specific file or function.")
@@ -1768,13 +1870,14 @@ async def run_chat_stream(
                 if _tool_parts is None:
                     for _ev in _ask_tracker.begin_tags(
                         sr=_sr_match, fr=_fr_match, gr=_gr_match,
-                        hr=_hr_match, rr=_rr_match,
+                        hr=_hr_match, rr=_rr_match, sh=_sheet_match,
                     ):
                         yield sse(_ev)
                     _tool_parts = await asyncio.to_thread(
                         _ask_plan_execute_tool_round,
                         sr_match=_sr_match, fr_match=_fr_match, gr_match=_gr_match,
                         hr_match=_hr_match, aws_match=None, rr_match=_rr_match,
+                        sheet_match=_sheet_match,
                         symbol_maps_by_name=symbol_maps_by_name,
                         file_content_lookup=file_content_lookup,
                         user_id=user_id, session_id=session_id, tool_round=_tool_round,

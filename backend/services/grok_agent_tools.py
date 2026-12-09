@@ -1616,7 +1616,8 @@ def normalize_dispatch_pair(current_messages, native_turn, dlog=None,
 # ─────────────────────────────────────────────────────────────────────────────
 
 def build_grok_system_suffix(mode="edit", github_enabled=False,
-                             history_enabled=False, aws_enabled=False,
+                             history_enabled=False, sheet_enabled=False,
+                             aws_enabled=False,
                              dlog=None, session_id="", user_id="",
                              wants_edit=True, preview_enabled=False,
                              preflight_enabled=False, websearch_enabled=False,
@@ -1672,6 +1673,14 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
         lines.append(_repo_text("function"))
     if history_enabled:
         lines.append(_history_text("function"))
+    if sheet_enabled:
+        from services.agent_tool_spec import sheet_text as _sheet_text
+        lines.append("• request_sheet — " + _sheet_text("function"))
+        if m in _READ_MODES:
+            lines.append(
+                "In Ask/Plan mode only inspect and query work; switch to "
+                "Agent/Edit to transform, edit, or create."
+            )
     if aws_enabled:
         from services.aws_cli import aws_agent_guidance
         lines.append("• aws_cli — " + aws_agent_guidance())
