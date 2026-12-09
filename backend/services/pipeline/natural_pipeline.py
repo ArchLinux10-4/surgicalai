@@ -79,6 +79,7 @@ from .file_requests import (
     _looks_like_edit_block,
     _parse_filereq_content,
     _parse_history_content,
+    _parse_sheet_content,
     _parse_plan_content,
     _parse_search_content,
     _recover_stopped_plan_tag,
@@ -1424,6 +1425,43 @@ async def run_natural_pipeline_stream(
                   session_id=session_id, user_id=user_id,
                   mode=("agent" if is_agent_task else "edit"))
 
+        _sheet_enabled = False
+        _sheet_guidance = ""
+        if not str(arch_model or "").startswith("ollama:"):
+            try:
+                from services.datalab.config import datalab_enabled, is_spreadsheet
+                if datalab_enabled():
+                    _has_sheet = any(
+                        is_spreadsheet(
+                            str(sf.get("filename") or ""),
+                            str(sf.get("file_type") or ""),
+                        )
+                        or str(sf.get("file_type") or "").lower() in ("csv", "excel")
+                        for sf in (session_files or [])
+                        if isinstance(sf, dict)
+                    )
+                    _mentions_sheet = bool(re.search(
+                        r"\b(spreadsheet|csv|xlsx|xlsm|excel|workbook)\b",
+                        user_request or "", re.IGNORECASE,
+                    ))
+                    if _has_sheet or _mentions_sheet:
+                        TAG_DEFS["sheet"] = {
+                            "open": "<sheet_request>",
+                            "close": "</sheet_request>",
+                        }
+                        _sheet_enabled = True
+                        if not _is_grok_model(arch_model):
+                            from services.agent_tool_spec import sheet_text as _sheet_text
+                            _sheet_guidance = "\n" + _sheet_text("tag") + "\n"
+                        _dlog("natural_sheet_tag_registered",
+                              session_id=session_id, user_id=user_id,
+                              has_files=_has_sheet, mentioned=_mentions_sheet)
+            except Exception as _sheet_gate_err:
+                _sheet_enabled = False
+                _sheet_guidance = ""
+                _dlog("natural_sheet_setup_error", session_id=session_id,
+                      error=str(_sheet_gate_err)[:200])
+
         # GPT only. Grok uses the native request_web_search tool, and Claude
         # keeps its own server-side search. Not added to _stop_tag_order:
         # GPT only accepts four stop sequences, so the stream parser captures
@@ -1921,7 +1959,7 @@ async def run_natural_pipeline_stream(
         # freely use every stop tag. GPT's API only accepts the first four
         # (_agent_stop_seqs[:4] below). "preview" is last, so GPT captures it
         # in the stream parser instead of via a stop sequence, same as aws.
-        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "aws", "git", "local", "process", "preview", "repo"]
+        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "aws", "git", "local", "process", "preview", "sheet", "repo"]
         _agent_stop_seqs = (
             [TAG_DEFS[t]["close"] for t in _stop_tag_order if t in TAG_DEFS]
             if _tag_stop_enabled else []
@@ -1944,6 +1982,8 @@ async def run_natural_pipeline_stream(
             if _kind == "history":
                 _hd = _parse_history_content(_block)
                 return ("history", _hd if _hd is not None else {"_invalid": _block[:500]})
+            if _kind == "sheet":
+                return ("sheet", _parse_sheet_content(_block))
             if _kind == "aws":
                 return ("aws", (_block or "").strip())
             if _kind == "git":
@@ -2002,6 +2042,8 @@ async def run_natural_pipeline_stream(
         )
         if _browser_note:
             _AGENT_INSTRUCTION += "\n" + _browser_note + "\n"
+        if _sheet_guidance:
+            _AGENT_INSTRUCTION += _sheet_guidance
 
         # ── Grok-only: native-tool agent instruction (Claude/GPT keep the
         #    XML suffix above unchanged). ──
@@ -2010,6 +2052,7 @@ async def run_natural_pipeline_stream(
             _active_agent_instruction = _grok_build_agent_instruction(
                 mode=("agent" if is_agent_task else "edit"),
                 github_enabled=_gh_nat_enabled, history_enabled=_history_enabled,
+                sheet_enabled=_sheet_enabled,
                 wants_edit=_wants_edit,
                 preview_enabled=_preview_enabled,
                 preflight_enabled=(_preflight_mode == "enforce"),
@@ -2738,6 +2781,7 @@ async def run_natural_pipeline_stream(
                         mode=("agent" if is_agent_task else "edit"),
                         github_enabled=_gh_nat_enabled,
                         history_enabled=_history_enabled,
+                        sheet_enabled=_sheet_enabled,
                         aws_enabled=_aws_connected,
                         preview_enabled=_preview_enabled,
                         websearch_enabled=_oa_search_enabled,
@@ -4483,6 +4527,71 @@ async def run_natural_pipeline_stream(
                                 f"GitHub request failed: {str(_gh_err)[:200]}. Write your edits "
                                 "with the context you have, or explain what's blocking you with "
                                 "<blocked>…</blocked>.",
+                            )},
+                        ]
+                    continue
+
+                if _kind == "sheet" and _sheet_enabled:
+                    import asyncio as _asyncio_sheet
+                    from services.sheet_tools import run_sheet_action as _run_sheet, SheetToolError
+                    from services.tool_footer import tool_footer as _tool_footer
+                    _sheet_req = _data if isinstance(_data, dict) else {"_invalid": str(_data)[:500]}
+                    if "_invalid" in _sheet_req:
+                        current_messages = current_messages + [
+                            {"role": "assistant", "content": _assistant_echo},
+                            {"role": "user", "content": _tool_footer(
+                                "sheet",
+                                "Your <sheet_request> was not valid JSON. "
+                                "Split into smaller calls: inspect first, then edit/create. "
+                                "Example: {\"action\":\"inspect\",\"file\":\"data.xlsx\"}",
+                            )},
+                        ]
+                        continue
+                    _sheet_action = str(_sheet_req.get("action") or "sheet")
+                    yield sse({"type": "progress",
+                               "content": f"Spreadsheet: {_sheet_action}..."})
+                    _o = _tool_tracker.observe({
+                        "type": "tool_activity",
+                        "kind": "sheet",
+                        "data": _sheet_req,
+                        "phase": "start",
+                    })
+                    if _o:
+                        yield sse(_o)
+                    try:
+                        _sheet_body = await _asyncio_sheet.to_thread(
+                            _run_sheet, session_id or "", _sheet_req,
+                            turn_key=str(_turn),
+                        )
+                        yield sse({"type": "session_files_refresh"})
+                        _o2 = _tool_tracker.observe({
+                            "type": "tool_activity",
+                            "kind": "sheet",
+                            "data": _sheet_req,
+                            "phase": "done",
+                        })
+                        if _o2:
+                            yield sse(_o2)
+                        current_messages = current_messages + [
+                            {"role": "assistant", "content": _assistant_echo},
+                            {"role": "user", "content": _tool_footer("sheet", _sheet_body)},
+                        ]
+                    except SheetToolError as _sh_err:
+                        current_messages = current_messages + [
+                            {"role": "assistant", "content": _assistant_echo},
+                            {"role": "user", "content": _tool_footer(
+                                "sheet", f"Sheet tool error: {str(_sh_err)[:500]}",
+                            )},
+                        ]
+                    except Exception as _sh_err:
+                        _dlog("agent_sheet_error", session_id=session_id,
+                              error=str(_sh_err)[:300])
+                        current_messages = current_messages + [
+                            {"role": "assistant", "content": _assistant_echo},
+                            {"role": "user", "content": _tool_footer(
+                                "sheet",
+                                f"Sheet request failed: {str(_sh_err)[:200]}. "
+                                "Try inspect with a smaller scope.",
                             )},
                         ]
                     continue

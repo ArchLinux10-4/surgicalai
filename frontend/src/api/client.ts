@@ -112,6 +112,7 @@ export type SmartStreamHandlers = {
   onPhase?: (phase: string) => void
   onQaNote?: (note: any) => void
   onQaDone?: (event: any) => void
+  onSessionFilesRefresh?: () => void
 }
 
 export type EditLiveEvent = {
@@ -744,6 +745,7 @@ export const api = {
       onPhase?: (phase: string) => void,
       onQaNote?: (note: any) => void,
       onQaDone?: (event: any) => void,
+      onSessionFilesRefresh?: () => void,
     ): SteerStream => {
       // After onError: a SmartStreamHandlers object or the positional optional
       // callbacks (ChatPanel / mobile).
@@ -755,6 +757,7 @@ export const api = {
           onEditLive, onMcpApproval, onMcpCall, onSteer,           onGitCli, onGitApproval,
           onGitStep, onGitResult, onToolActivity,
           onLocalCli, onLocalApproval, onPhase, onQaNote, onQaDone,
+          onSessionFilesRefresh,
         } = onThinking)
       }
       const controller = attachSteer(new AbortController(), () => sendToServer)
@@ -820,6 +823,7 @@ export const api = {
           onPhase,
           onQaNote,
           onQaDone,
+          onSessionFilesRefresh,
           setSteerLive: (live) => setSteerLive(controller, live),
           getSendToServer: () => sendToServer,
         }

@@ -38,31 +38,64 @@ def result_to_markdown(columns: List[str], rows: List[List[str]],
 
 
 def write_csv_bytes(columns: List[str], rows: List[List[str]],
-                    delimiter: str = ",") -> bytes:
+                    delimiter: str = ",") -> Tuple[bytes, int]:
+    from .formula_policy import neutralize_csv_cell
     out = io.StringIO()
     w = csv.writer(out, delimiter=delimiter, lineterminator="\n")
-    w.writerow(columns)
+    neutralized = 0
+    hdr = []
+    for c in columns:
+        nc, did = neutralize_csv_cell(str(c))
+        if did:
+            neutralized += 1
+        hdr.append(nc)
+    w.writerow(hdr)
     for r in rows:
-        w.writerow(list(r))
+        row_out = []
+        for c in r:
+            nc, did = neutralize_csv_cell("" if c is None else str(c))
+            if did:
+                neutralized += 1
+            row_out.append(nc)
+        w.writerow(row_out)
     # UTF-8 with BOM so Excel opens accented text correctly
-    return ("\ufeff" + out.getvalue()).encode("utf-8")
+    return ("\ufeff" + out.getvalue()).encode("utf-8"), neutralized
 
 
 def write_xlsx_bytes(columns: List[str], rows: List[List[str]],
                      sheet_name: str = "Result") -> bytes:
+    neutralized = 0
+    data, _ = write_xlsx_typed_bytes(columns, rows, sheet_name=sheet_name)
+    return data
+
+
+def write_xlsx_typed_bytes(
+    columns: List[str],
+    rows: List[List],
+    sheet_name: str = "Result",
+) -> Tuple[bytes, int]:
+    """Write xlsx with native types; returns (bytes, csv_neutralized_count)."""
+    from .cell_values import apply_to_cell
     import openpyxl
+
     wb = openpyxl.Workbook()
     ws = wb.active
-    # Excel sheet titles: max 31 chars, no  []:*?/\
     safe = "".join(c for c in (sheet_name or "Result") if c not in '[]:*?/\\')[:31] or "Result"
     ws.title = safe
+    neutralized = 0
     if columns:
-        ws.append([str(c) for c in columns])
-    for r in rows:
-        ws.append([("" if c is None else str(c)) for c in r])
+        for ci, c in enumerate(columns, 1):
+            apply_to_cell(ws.cell(1, ci), c, f"A1")
+    from openpyxl.utils import get_column_letter as _col_letter
+    for ri, r in enumerate(rows, start=2 if columns else 1):
+        if not isinstance(r, list):
+            r = [r]
+        for ci, val in enumerate(r, 1):
+            apply_to_cell(ws.cell(ri, ci), val, f"{_col_letter(ci)}{ri}")
+    wb.calculation.fullCalcOnLoad = True
     buf = io.BytesIO()
     wb.save(buf)
-    return buf.getvalue()
+    return buf.getvalue(), neutralized
 
 
 def _split_name(filename: str) -> Tuple[str, str]:
@@ -102,7 +135,8 @@ def write_result(columns: List[str], rows: List[List[str]],
         delim = "\t" if source_kind == "tsv" else (source_delimiter or ",")
         ext = ".tsv" if source_kind == "tsv" else ".csv"
         mime = "text/tab-separated-values" if source_kind == "tsv" else "text/csv"
-        return write_csv_bytes(columns, rows, delim), ext, mime, "csv"
+        data, _ = write_csv_bytes(columns, rows, delim)
+        return data, ext, mime, "csv"
     data = write_xlsx_bytes(columns, rows, sheet_name)
     return (data, ".xlsx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

@@ -59,6 +59,7 @@ EVENT_TYPES = frozenset({
     "qa_note",
     "qa_done",
     "result",
+    "session_files_refresh",
     "smart_result",
     "steer_applied",
     "steer_closed",

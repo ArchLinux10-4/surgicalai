@@ -3,7 +3,8 @@ import { api } from '../api/client'
 import type { SessionFile } from '../types'
 import { GitHubCommitModal } from './GitHubCommitModal'
 import { useAppStore } from '../stores/appStore'
-import { FileFilterTabs, NewBadge, FileKindGlyph, matchesFileFilter, fileCounts, isCreatedFile, isEditedFile, DiffStatsBadge } from '../lib/fileClassify'
+import { FileFilterTabs, NewBadge, FileKindGlyph, matchesFileFilter, fileCounts, isCreatedFile, isEditedFile, DiffStatsBadge, isSpreadsheetFile } from '../lib/fileClassify'
+import { DataLabModal } from './DataLabModal'
 import { parseServerUtc, relativeTimeFromServer } from '../lib/relativeTime'
 import { GitHub } from '@mui/icons-material';
 import { DownloadSessionButton } from './DownloadSessionButton'
@@ -48,6 +49,7 @@ export function SessionFilesTray({ sessionId, sessionFiles, onAddFiles, onRemove
   const [query, setQuery] = useState('')
   const [downloading, setDownloading] = useState<string | null>(null)
   const [showCommitModal, setShowCommitModal] = useState(false)
+  const [datalabFile, setDatalabFile] = useState<SessionFile | null>(null)
   const { setSessionFiles } = useAppStore()
   const fileFilter = useAppStore(s => s.fileFilter)
   const counts = useMemo(() => fileCounts(sessionFiles), [sessionFiles])
@@ -95,9 +97,17 @@ export function SessionFilesTray({ sessionId, sessionFiles, onAddFiles, onRemove
   const handleDownload = async (file: SessionFile) => {
     setDownloading(file.id)
     try {
-      await api.sessionFiles.download(sessionId, file.id, file.filename)
+      if (isSpreadsheetFile(file)) {
+        await api.datalab.download(sessionId, file.id, file.filename)
+      } else {
+        await api.sessionFiles.download(sessionId, file.id, file.filename)
+      }
     } catch {
-      // silently fail
+      try {
+        await api.sessionFiles.download(sessionId, file.id, file.filename)
+      } catch {
+        // silently fail
+      }
     } finally {
       setDownloading(null)
     }
@@ -272,6 +282,17 @@ export function SessionFilesTray({ sessionId, sessionFiles, onAddFiles, onRemove
                     </div>
 
 
+                    {isSpreadsheetFile(file) && (
+                      <button
+                        onClick={() => setDatalabFile(file)}
+                        className="shrink-0 text-[10px] font-medium px-2 py-1 rounded-lg text-accent
+                          border border-accent/25 hover:bg-accent/10 opacity-0 group-hover:opacity-100 transition-all"
+                        title="Edit with DataLab"
+                      >
+                        DataLab
+                      </button>
+                    )}
+
                     {/* Download */}
                     <button
                       onClick={() => handleDownload(file)}
@@ -330,6 +351,18 @@ export function SessionFilesTray({ sessionId, sessionFiles, onAddFiles, onRemove
         )}
       </div>
 
+
+      {datalabFile && (
+        <DataLabModal
+          sessionId={sessionId}
+          file={datalabFile}
+          onClose={() => setDatalabFile(null)}
+          onTransformed={() => {
+            api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {})
+            setDatalabFile(null)
+          }}
+        />
+      )}
 
       {showCommitModal && (
         <GitHubCommitModal

@@ -2,8 +2,8 @@
 DataLab configuration + feature flag.
 
 The kill switch is read from the `datalab_enabled` setting (DB), falling back to
-the DATALAB_ENABLED environment variable. Default is OFF, so a fresh deploy is
-inert until an admin explicitly turns it on. No redeploy needed to flip it.
+the DATALAB_ENABLED environment variable. Default is ON unless explicitly
+disabled (`false`/`0`). No redeploy needed to flip it.
 """
 from __future__ import annotations
 
@@ -13,7 +13,12 @@ import os
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024          # 15 MB raw spreadsheet/csv
 MAX_ROWS_PROFILE_SAMPLE = 50                 # rows sent to Claude as a sample
 MAX_SHEETS = 50                              # hard cap on sheets per workbook
-MAX_VERSIONS_PER_FILE = 50                   # version-chain safety cap
+MAX_VERSIONS_PER_FILE = 25                   # version-chain safety cap
+SESSION_ARTIFACT_BUDGET_BYTES = 120 * 1024 * 1024  # per-session stored bytes
+MAX_CELL_CHARS = 32767
+MAX_SHEET_ROWS = 200_000
+MAX_SHEET_COLS = 512
+MAX_TOTAL_CELLS = 2_000_000
 TRANSFORM_TIMEOUT_SEC = 25                   # wall-clock cap for a transform
 TRANSFORM_MAX_MEM_MB = 512                   # memory cap for transform subprocess
 
@@ -30,20 +35,22 @@ SPREADSHEET_MIMES = {
 
 def datalab_enabled() -> bool:
     """
-    True only when the feature is explicitly enabled. Reads the DB setting first
-    (so it can be toggled live), then falls back to the env var. Any failure to
-    read returns False — fail-closed, never accidentally on.
+    True unless explicitly disabled. Reads the DB setting first (live toggle),
+    then DATALAB_ENABLED. Env `false`/`0`/`off` is the emergency kill switch.
     """
     try:
         from database import get_setting  # local import: avoid import cycle
         val = (get_setting("datalab_enabled", "") or "").strip().lower()
-        if val in ("1", "true", "yes", "on"):
-            return True
         if val in ("0", "false", "no", "off"):
             return False
+        if val in ("1", "true", "yes", "on"):
+            return True
     except Exception:
         pass
-    return os.getenv("DATALAB_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+    env = os.getenv("DATALAB_ENABLED", "").strip().lower()
+    if env in ("0", "false", "no", "off"):
+        return False
+    return True
 
 
 def is_spreadsheet(filename: str, mime: str = "") -> bool:

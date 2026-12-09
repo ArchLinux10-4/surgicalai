@@ -115,6 +115,7 @@ TOOL_GIT_CLI = "git_cli"
 TOOL_LOCAL = "run_local"
 TOOL_PROCESS = "run_process"
 TOOL_REQUEST_HISTORY = "request_history"
+TOOL_REQUEST_SHEET = "request_sheet"
 TOOL_REQUEST_PREVIEW = "request_preview"
 TOOL_REQUEST_WEB_SEARCH = "request_web_search"
 TOOL_REQUEST_MCP = "request_mcp"
@@ -128,7 +129,7 @@ WRITE_TOOLS = frozenset({
 })
 CONTEXT_TOOLS = frozenset({
     TOOL_REQUEST_FILE, TOOL_REQUEST_SEARCH, TOOL_REQUEST_GITHUB,
-    TOOL_REQUEST_HISTORY, TOOL_REQUEST_PREVIEW, TOOL_REQUEST_WEB_SEARCH,
+    TOOL_REQUEST_HISTORY, TOOL_REQUEST_SHEET, TOOL_REQUEST_PREVIEW, TOOL_REQUEST_WEB_SEARCH,
     TOOL_REQUEST_MCP, TOOL_REQUEST_REPO, TOOL_READ_BROWSER,
 })
 
@@ -316,6 +317,35 @@ def _schema_request_github():
     # passes start_line. pipeline.py still auto-continues Grok when it doesn't.
     from services.github_tool_spec import grok_function_schema
     return grok_function_schema(TOOL_REQUEST_GITHUB)
+
+
+def _schema_request_sheet():
+    from services.agent_tool_spec import sheet_text as _sheet_text
+    return {
+        "type": "function",
+        "function": {
+            "name": TOOL_REQUEST_SHEET,
+            "description": _sheet_text("function"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["inspect", "query", "transform", "edit", "create"],
+                    },
+                    "file": {"type": "string"},
+                    "filename": {"type": "string"},
+                    "sql": {"type": "string"},
+                    "ops": {"type": "array", "items": {"type": "object"}},
+                    "sheets": {"type": "array", "items": {"type": "object"}},
+                    "sheet_name": {"type": "string"},
+                    "allow_lossy": {"type": "boolean"},
+                    "offset": {"type": "integer"},
+                },
+                "required": ["action"],
+            },
+        },
+    }
 
 
 def _schema_request_history():
@@ -700,6 +730,7 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
                            websearch_enabled=False, mcp_enabled=False,
                            repo_enabled=False, git_enabled=False, local_enabled=False,
                            process_enabled=False,
+                           sheet_enabled=False,
                            browser_enabled=False, diagram_enabled=False,
                            dlog=None, session_id="", user_id=""):
     """Return the OpenAI-style tool schemas Grok should be offered for ``mode``.
@@ -730,6 +761,8 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
         tools.append(_schema_request_github())
     if history_enabled:
         tools.append(_schema_request_history())
+    if sheet_enabled:
+        tools.append(_schema_request_sheet())
     if aws_enabled:
         tools.append(_schema_aws_cli())
     if git_enabled:
@@ -774,6 +807,7 @@ TOOL_PROGRESS_LABELS = {
     TOOL_REQUEST_SEARCH: "Calling request_search…",
     TOOL_REQUEST_GITHUB: "Calling request_github…",
     TOOL_REQUEST_HISTORY: "Calling request_history…",
+    TOOL_REQUEST_SHEET: "Calling request_sheet…",
     TOOL_REQUEST_PREVIEW: "Checking the preview…",
     TOOL_REQUEST_WEB_SEARCH: "Searching the web…",
     TOOL_REQUEST_MCP: "Calling MCP…",
@@ -1387,6 +1421,11 @@ def _context_body(name, args):
         if isinstance(compare, int) and not isinstance(compare, bool) and compare > 0:
             payload["compare_to"] = compare
         return "history", _json.dumps(payload)
+    if name == TOOL_REQUEST_SHEET:
+        payload = {k: args.get(k) for k in args if args.get(k) is not None}
+        if "action" not in payload:
+            payload["action"] = args.get("action", "")
+        return "sheet", _json.dumps(payload)
     if name == TOOL_REQUEST_PREVIEW:
         files = args.get("files") or []
         if isinstance(files, str):
@@ -1716,7 +1755,8 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
 
 
 def build_grok_agent_instruction(mode="edit", github_enabled=False,
-                                 history_enabled=False, dlog=None,
+                                 history_enabled=False, sheet_enabled=False,
+                                 dlog=None,
                                  session_id="", user_id="",
                                  wants_edit=True, preview_enabled=False,
                                  preflight_enabled=False, websearch_enabled=False,
@@ -1739,6 +1779,7 @@ def build_grok_agent_instruction(mode="edit", github_enabled=False,
             "Use request_file when you know the target file; use request_search"
             + (" / request_github" if github_enabled else "")
             + (" / request_history" if history_enabled else "")
+            + (" / request_sheet" if sheet_enabled else "")
             + (" / request_repo" if repo_enabled else "")
             + " only if the answer depends on code you have not seen.",
             "Answer in plain text. Call write_surgical_edit, write_new_file, "
@@ -1755,6 +1796,7 @@ def build_grok_agent_instruction(mode="edit", github_enabled=False,
             "use request_search"
             + (" / request_github" if github_enabled else "")
             + (" / request_history" if history_enabled else "")
+            + (" / request_sheet" if sheet_enabled else "")
             + (" / request_repo" if repo_enabled else "")
             + " only to find unknowns.",
         ]

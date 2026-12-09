@@ -273,49 +273,8 @@ _P12_TOOLS = [
 AGENTIC_TOOLS_V2 = AGENTIC_TOOLS_V2 + _P12_TOOLS
 
 
-# ── P13: create_spreadsheet — let Claude generate CSV/Excel files ──
-# Uses existing DataLab infrastructure (writer.py + persist.py) to create
-# a downloadable file that appears in the session file drawer.
-_P13_TOOLS = [
-    {
-        "name": "create_spreadsheet",
-        "description": (
-            "Create a CSV or Excel file and add it to the session for the user to download. "
-            "Use when the user asks you to generate, export, or create a spreadsheet, CSV, or Excel file. "
-            "The file will appear in the session's file list and be downloadable."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "filename": {
-                    "type": "string",
-                    "description": "Output filename (e.g. 'report.csv' or 'analysis.xlsx'). Extension determines format: .csv → CSV, .xlsx → Excel.",
-                },
-                "columns": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Column headers (e.g. ['Name', 'Price', 'Quantity'])",
-                },
-                "rows": {
-                    "type": "array",
-                    "items": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                    },
-                    "description": "Data rows — each row is an array of string values matching the columns.",
-                },
-                "sheet_name": {
-                    "type": "string",
-                    "description": "Sheet name for Excel files (default: 'Sheet1'). Ignored for CSV.",
-                },
-            },
-            "required": ["filename", "columns", "rows"],
-        },
-    },
-]
-
-
-AGENTIC_TOOLS_V2 = AGENTIC_TOOLS_V2 + _P13_TOOLS
+# Retired: create_spreadsheet removed; agents use the sheet_request / request_sheet tool.
+_P13_TOOLS = []
 
 
 # Phase 4: Correction handler tool definitions (tool_use migration)

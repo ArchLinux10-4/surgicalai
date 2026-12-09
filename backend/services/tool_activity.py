@@ -16,7 +16,7 @@ MAX_PREVIEW = 400
 
 _KINDS = {
     "file", "search", "repo", "github", "history", "preview", "web",
-    "git", "aws", "mcp", "edit", "qa", "step", "local", "process",
+    "git", "aws", "mcp", "edit", "qa", "step", "local", "process", "sheet",
 }
 
 _REDACTIONS = (
@@ -197,6 +197,16 @@ def _describe(kind, data):
         label, done = "Checking file history", "Checked file history"
         name = parsed.get("filename", "") if isinstance(parsed, dict) else parsed
         target = _clip(name, MAX_TARGET)
+    elif ck == "sheet":
+        action = str(parsed.get("action") or "") if isinstance(parsed, dict) else ""
+        name = str(parsed.get("file") or parsed.get("filename") or "") if isinstance(parsed, dict) else ""
+        if action == "edit":
+            label, done = "Editing spreadsheet", "Edited spreadsheet"
+        elif action == "create":
+            label, done = "Creating spreadsheet", "Created spreadsheet"
+        else:
+            label, done = "Reading spreadsheet", "Read spreadsheet"
+        target = _clip(name or action, MAX_TARGET)
     elif ck == "repo":
         tool = parsed.get("tool", "") if isinstance(parsed, dict) else ""
         label, done = _REPO_LABELS.get(str(tool), ("Reading the repository", "Read the repository"))

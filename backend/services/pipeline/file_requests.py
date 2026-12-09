@@ -152,6 +152,15 @@ def _clean_history_version(value):
     return None
 
 
+def _parse_sheet_content(raw: str):
+    """Parse sheet_request body — strict JSON; no repair."""
+    try:
+        from services.sheet_tools import parse_sheet_request
+        return parse_sheet_request(raw)
+    except Exception:
+        return {"_invalid": (raw or "")[:500]}
+
+
 def _parse_history_content(raw: str):
     """Parse history_request tag content — JSON dict {"filename": ..., "query": ...
     (optional)}. Returns a dict with at least "filename", or None if the tag
@@ -241,7 +250,7 @@ def pick_no_edits_notice(
 # path must use this so the lists cannot drift apart again.
 CONTEXT_TAG_KINDS = (
     "search", "filereq", "github", "history", "aws", "git",
-    "websearch", "mcp", "local", "repo", "preview",
+    "websearch", "mcp", "local", "repo", "preview", "sheet",
 )
 
 

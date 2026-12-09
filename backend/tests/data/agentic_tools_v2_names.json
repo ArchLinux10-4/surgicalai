@@ -7,8 +7,7 @@
   "find_usages",
   "get_lines",
   "push_session_file",
-  "check_deploy",
-  "create_spreadsheet"
+  "check_deploy"
  ],
  "flag_on": [
   "search_codebase",
@@ -32,7 +31,6 @@
   "search_code",
   "push_files",
   "push_session_file",
-  "check_deploy",
-  "create_spreadsheet"
+  "check_deploy"
  ]
 }
