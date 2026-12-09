@@ -26,7 +26,7 @@ CHAT_PERSONA = (
 CHAT_PERSONA = CHAT_PERSONA + _DIAGRAM_RULES + "\n"
 
 
-# DEPRECATED: This prompt is superseded by SMART_ARCHITECT_SYSTEM and run_smart_pipeline_stream().
+# DEPRECATED: This prompt is superseded by SMART_ARCHITECT_SYSTEM.
 # Kept only for backward compat with the legacy run_architect() endpoint.
 # DO NOT UPDATE — update SMART_ARCHITECT_SYSTEM instead.
 ARCHITECT_SYSTEM = """You are an expert software architect AI. You analyze code and produce precise surgical change plans.

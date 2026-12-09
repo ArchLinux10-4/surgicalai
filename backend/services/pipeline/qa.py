@@ -172,9 +172,7 @@ def wrong_symbol_reason(symbol_name: str, new_code: str, symbol_code: str = ""):
 
 # ---------------------------------------------------------------------------
 # Helper: run_qa_for_changes
-# Chat modes always call run_natural_pipeline_stream. routers/chat.py sets
-# _use_natural = True, so run_smart_pipeline_stream is not reachable from
-# Ask, Plan, Edit, or Agent. This helper is still used by
+# Chat modes call run_natural_pipeline_stream. This helper is still used by
 # analyze_and_plan_stream (the surgical analyze route). Keep it.
 # ---------------------------------------------------------------------------
 
