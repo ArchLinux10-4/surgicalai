@@ -127,6 +127,10 @@ def run_transform(
         # Sandboxed execution
         try:
             cols, rows = run_sql(tables, sql)
+            rows = [
+                ["" if c is None else str(c) for c in row]
+                for row in rows
+            ]
         except SandboxError as e:
             prior_error = f"execution error: {e}"
             trail.append(f"attempt {attempt}: {prior_error}")

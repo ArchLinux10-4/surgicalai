@@ -2437,6 +2437,7 @@ export function ChatPanel() {
           verdict: note.level, summary: note.message, machine_verified: !!note.machine_verified,
         })
       },
+      () => { api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {}) },
     )
     abortMapRef.current.set(sessionId, ctrl)
   }, [sessionFiles, clearStaleFileRequest]) // all setters + clearStaleFileRequest are stable; only sessionFiles can change

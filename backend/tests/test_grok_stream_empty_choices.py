@@ -192,7 +192,7 @@ def test_iter_openai_stream_chunks_helper_defined_once():
     # 2. run_chat_stream's shared OpenAI/GPT/Grok streaming branch.
     'if _is_grok_model(chat_model):\n                _dlog("run_chat_stream_grok_client"',
     # 3. Smart pipeline chat's shared GPT/Grok streaming branch.
-    '_dlog("smart_pipeline_chat_grok_client"',
+    '_dlog("natural_pipeline_grok_client"',
     # 4. Natural pipeline's Grok-native-tools streaming loop.
     '_dlog("natural_grok_native_tools_attached"',
 ])

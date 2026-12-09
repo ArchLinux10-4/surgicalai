@@ -43,6 +43,7 @@ export type StreamHandlers = {
   onPhase?: (phase: string) => void
   onQaNote?: (note: any) => void
   onQaDone?: (event: any) => void
+  onSessionFilesRefresh?: () => void
   setSteerLive: (live: boolean) => void
   getSendToServer: () => Send | null
 }
@@ -77,6 +78,9 @@ export function dispatchStreamChunk(chunk: StreamEvent, h: StreamHandlers) {
   switch (chunk.type) {
     case 'progress':
       h.onProgress(String(chunk.content ?? ''))
+      return
+    case 'session_files_refresh':
+      h.onSessionFilesRefresh?.()
       return
     case 'token':
     case 'chat':

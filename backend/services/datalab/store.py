@@ -30,7 +30,7 @@ import uuid
 from typing import Optional
 
 from database import get_db, USE_POSTGRES
-from .config import MAX_UPLOAD_BYTES, MAX_VERSIONS_PER_FILE
+from .config import MAX_UPLOAD_BYTES, MAX_VERSIONS_PER_FILE, SESSION_ARTIFACT_BUDGET_BYTES
 
 _schema_ready = False
 
@@ -90,6 +90,32 @@ class ArtifactTooLarge(ValueError):
     """Raised when a payload exceeds MAX_UPLOAD_BYTES."""
 
 
+class SessionArtifactBudgetExceeded(ValueError):
+    """Per-session datalab_artifacts byte budget exceeded."""
+
+
+def session_artifact_bytes(session_id: str) -> int:
+    ensure_schema()
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(byte_size), 0) AS n FROM datalab_artifacts WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return int(row["n"]) if row else 0
+
+
+def check_session_budget(session_id: str, incoming: int) -> None:
+    """Raises SessionArtifactBudgetExceeded when adding incoming bytes would overflow."""
+    cur = session_artifact_bytes(session_id)
+    if cur + incoming > SESSION_ARTIFACT_BUDGET_BYTES:
+        raise SessionArtifactBudgetExceeded(
+            f"session artifact budget exceeded ({cur + incoming} > {SESSION_ARTIFACT_BUDGET_BYTES} bytes)"
+        )
+
+
 def save_artifact(
     *,
     session_id: str,
@@ -109,6 +135,7 @@ def save_artifact(
         raise ArtifactTooLarge(
             f"{len(raw)} bytes exceeds limit of {MAX_UPLOAD_BYTES} bytes"
         )
+    check_session_budget(session_id, len(raw))
     ensure_schema()
     art_id = uuid.uuid4().hex
     data_b64 = base64.b64encode(raw).decode("ascii")
@@ -126,6 +153,25 @@ def save_artifact(
     finally:
         conn.close()
     return art_id
+
+
+def update_artifact_bytes(artifact_id: str, raw: bytes) -> None:
+    """Replace stored bytes for an existing artifact (draft-per-turn updates)."""
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise ArtifactTooLarge(
+            f"{len(raw)} bytes exceeds limit of {MAX_UPLOAD_BYTES} bytes"
+        )
+    ensure_schema()
+    data_b64 = base64.b64encode(raw).decode("ascii")
+    conn = get_db()
+    try:
+        conn.execute(
+            "UPDATE datalab_artifacts SET data_b64 = ?, byte_size = ? WHERE id = ?",
+            (data_b64, len(raw), artifact_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def get_artifact_bytes(artifact_id: str) -> Optional[bytes]:

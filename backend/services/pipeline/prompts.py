@@ -276,32 +276,8 @@ When the user asks you to DIAGNOSE a bug, investigate state/session issues, or d
 """
 
 
-# ── Spreadsheet/data-file awareness — injected when data files are in session ──
-_SPREADSHEET_SECTION = """
-━━━ SPREADSHEET & DATA FILES ━━━
-
-You have uploaded data files (CSV, Excel, or similar). You have special capabilities for these:
-
-1. **Answering questions about the data:** You can see the data as markdown tables in the file
-   content above. Analyze it directly — summarize, compare, find patterns, answer questions.
-
-2. **Creating new spreadsheet files:** You have the `create_spreadsheet` tool. Use it when
-   the user asks you to generate, export, create, or modify data into a downloadable file.
-   - Provide `filename` (e.g. "report.csv" or "analysis.xlsx"), `columns`, and `rows`
-   - The file will appear in the user's file list for immediate download
-   - For modifications: read the data from the uploaded file content, apply the changes,
-     and call `create_spreadsheet` with the updated data
-
-CRITICAL: Do NOT write Python scripts for the user to run. You have the tools to create
-spreadsheet files directly. Use `create_spreadsheet` instead of suggesting code.
-
-Examples of when to use `create_spreadsheet`:
-- "Add a total row to this spreadsheet" -> read data, compute totals, create_spreadsheet with new data
-- "Filter rows where sales > 1000" -> read data, filter, create_spreadsheet with filtered data
-- "Create a summary report" -> analyze data, create_spreadsheet with summary
-- "Convert this to Excel" -> read CSV data, create_spreadsheet with .xlsx filename
-- "Make me a spreadsheet of US states" -> create_spreadsheet with the data
-"""
+# Retired: spreadsheet guidance lives in services.agent_tool_spec.sheet_text.
+_SPREADSHEET_SECTION = ""
 
 
 _NATURAL_DATA_SECTION = """
@@ -327,29 +303,21 @@ as markdown tables in the file context above. You have full capability to work w
 }
 </new_file>
 
-   Excel example (provide data as CSV — it will be converted to a real .xlsx binary automatically):
-<new_file>
-{
-  "filename": "report.xlsx",
-  "language": "csv",
-  "summary": "Sales report with all regions",
-  "content": "Name,Revenue,Region\nAcme,15000,West\nGlobex,22000,East"
-}
-</new_file>
+   For spreadsheet workbooks attached to the chat, use <sheet_request> in Edit/Agent mode
+   (inspect, query, transform, edit, create) instead of guessing from the truncated preview.
 
-   For modifications: read the data from the uploaded content above, apply the user's changes,
-   and output the complete updated data as a <new_file>.
+   For modifications without the sheet tool: read the data from the uploaded content above,
+   apply the user's changes, and output the complete updated data as a <new_file> CSV.
 
-3. **You CAN work with Excel/spreadsheet data** — The data has already been extracted and is
-   visible to you as markdown tables. You can read it, analyze it, and create new CSV or Excel
-   files from it. If the user uploaded an .xlsx and asks for edits, output an .xlsx back.
+3. **You CAN work with Excel/spreadsheet data** — Tables are in context (may be truncated).
+   Use the sheet tool for full inspect/edit when available.
 
 CRITICAL RULES:
 - Do NOT use <file_request> for data files — they are ALREADY fully loaded as markdown tables above.
 - Do NOT say "I cannot edit Excel files" — the data is RIGHT HERE in your context as tables.
 - Do NOT suggest the user run Python scripts. YOU do the analysis and create the output directly.
 - For simple questions (totals, averages, specific lookups), just answer in your response text.
-- For new/modified data files, use <new_file> with either .csv or .xlsx filename.
+- For new small CSV exports, use <new_file> with a .csv filename.
 """
 
 
@@ -436,10 +404,6 @@ def _build_architect_system(is_diagnostic: bool = False, session_id: str = "", h
         if is_diagnostic:
             sections = _DIAGNOSIS_SECTION + "\n" + sections
             _injected.append("diagnosis_best_practices")
-        # Conditionally add spreadsheet awareness when data files are present
-        if has_data_files:
-            sections = _SPREADSHEET_SECTION + "\n" + sections
-            _injected.append("spreadsheet_data_awareness")
         base = base.replace(inject_before, sections + inject_before, 1)
     _dlog("architect_system_build",
           injected_sections=_injected,
