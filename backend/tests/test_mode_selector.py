@@ -129,7 +129,6 @@ def _mock_backends(monkeypatch):
     # Edit/Agent import the pipeline fresh inside smart_stream() at call time,
     # so patching the source module reaches those bindings.
     monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _fake_pipeline)
-    monkeypatch.setattr("services.pipeline.run_smart_pipeline_stream", _fake_pipeline)
     # Force the natural (Claude) pipeline branch deterministically.
     monkeypatch.setattr("database.get_setting",
                         lambda k, d=None: "claude-sonnet-4-20250514" if k == "architect_model" else (d if d is not None else ""))

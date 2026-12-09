@@ -11,7 +11,7 @@ from pathlib import Path
 from pipeline_source import is_split, pipeline_files
 
 _BACKEND = Path(__file__).resolve().parent.parent
-_SKIP_TOP = {"tests", ".venv", "venv", "node_modules"}
+_SKIP_TOP = {"tests", ".venv", ".venv-test", "venv", "node_modules"}
 _PKG_INIT = _BACKEND / "services" / "pipeline" / "__init__.py"
 # Same single entry whether the monolith is still pipeline.py or was just git-mv'd.
 _MONO_KEY = "services/pipeline/__init__.py" if _PKG_INIT.is_file() else "services/pipeline.py"

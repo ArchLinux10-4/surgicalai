@@ -1,9 +1,8 @@
 """
 Regression test for malformed/truncated tool-call-argument JSON handling in
-the two GPT native-tool-calling loops inside services/pipeline.py:
+the GPT native-tool-calling loop inside services/pipeline.py:
 
-  1. run_smart_pipeline_stream's OAI_TOOL_USE search loop      (~line 11774)
-  2. analyze_and_plan_stream's Agent-Mode GPT correction loop  (~line 6836)
+  analyze_and_plan_stream's Agent-Mode GPT correction loop  (~line 6836)
 
 Background (researched via OpenAI community forum threads, GitHub issues, and
 an academic empirical study of Stack Overflow / GitHub AI-agent issues, all
@@ -18,30 +17,26 @@ fetched live — see gpt-agent-top-issues-research-and-audit.md):
     garbage input, so the model never learns anything went wrong and repeats
     or compounds the mistake.
 
-    Both loops above already caught `json.JSONDecodeError`, but on catch they
-    did exactly that: `_otc_input = {}` / `_cotc_input = {}` and fell through
-    to the normal per-tool dispatch. For `search_codebase` with empty
-    `terms`, that produced the misleading "All requested terms already
-    searched." — implying success when nothing was searched. For
-    `submit_fix`/`request_symbol_code`, it degraded to a generic (and
-    misleading) "Symbol '' not found" instead of telling the model its JSON
-    was invalid.
+    The loop above already caught `json.JSONDecodeError`, but on catch it
+    did exactly that: `_cotc_input = {}` and fell through to the normal
+    per-tool dispatch. For `search_codebase` with empty `terms`, that produced
+    the misleading "All requested terms already searched." — implying success
+    when nothing was searched. For `submit_fix`/`request_symbol_code`, it
+    degraded to a generic (and misleading) "Symbol '' not found" instead of
+    telling the model its JSON was invalid.
 
 Fix verified here (this test executes the ACTUAL committed source lines —
 read fresh from services/pipeline.py at test time via `exec()`, not
-hand-retyped logic) makes both loops:
+hand-retyped logic) makes the loop:
   - short-circuit tool dispatch entirely on a JSON parse failure,
   - emit an explicit "[ERROR] ... were not valid JSON ... this call did not
     run" tool result so the model can self-correct next turn,
   - log a `_dlog`/`dlog` event carrying the tool name and parse error,
-  - continue behaving exactly as before for syntactically valid JSON
-    (including the pre-existing "already searched" message, which must NOT
-    fire on a parse failure).
+  - continue behaving exactly as before for syntactically valid JSON.
 """
 from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
 import json
 import pathlib
-import re
 import sys
 import textwrap
 
@@ -68,78 +63,6 @@ class _FakeToolCall:
     def __init__(self, id_, name, arguments):
         self.id = id_
         self.function = _FakeFunction(name, arguments)
-
-
-# ─────────────────────────────────────────────────────────────────────────
-# Site 1: run_smart_pipeline_stream OAI_TOOL_USE search loop (~11774-11807)
-# ─────────────────────────────────────────────────────────────────────────
-
-def _run_site1(tool_call, dlog_events):
-    """Extract the real for-loop body from pipeline.py and execute it against
-    a single fake tool call. Returns the computed `_otc_result`."""
-    anchor = "                for _otc in _oai_tool_calls:\n                    _otc_name = _otc.function.name\n                    _otc_parse_failed = False"
-    start_idx = PIPELINE_SRC.index(anchor)
-    start_line = PIPELINE_SRC.count("\n", 0, start_idx) + 1
-    end_anchor = '_otc_result = "All requested terms already searched. Call submit_plan with what you have."'
-    end_idx = PIPELINE_SRC.index(end_anchor)
-    end_line = PIPELINE_SRC.count("\n", 0, end_idx) + 1
-
-    src = _extract_lines(start_line, end_line)
-    # Sanity: make sure we actually captured the parse-failure branch and the
-    # comparison "already searched" branch, and NOT some unrelated block.
-    assert "_otc_parse_failed = True" in src
-    assert "json.JSONDecodeError" in src
-    assert "already searched" in src
-
-    src = textwrap.dedent(src.replace("                for _otc in", "for _otc in", 1))
-    fn_src = "def _harness(_oai_tool_calls, _oai_searched_terms, _dlog, session_id, _oai_round):\n" \
-        + textwrap.indent(src, "    ") + "\n    return _otc_result\n"
-
-    ns = {"json": json}
-    exec(compile(fn_src, "<pipeline.py extract: site1>", "exec"), ns)
-    return ns["_harness"](
-        [tool_call], set(),
-        lambda event, **kw: dlog_events.append((event, kw)),
-        "sess-1", 1,
-    )
-
-
-def test_site1_malformed_json_yields_explicit_error_not_misleading_success():
-    events = []
-    bad_call = _FakeToolCall("tc1", "search_codebase", '{"terms": ["foo"'.rstrip())  # truncated
-    result = _run_site1(bad_call, events)
-
-    assert result.startswith("[ERROR]"), f"expected explicit error, got: {result!r}"
-    assert "search_codebase" in result
-    assert "did not run" in result
-    assert "already searched" not in result, (
-        "malformed JSON must NOT fall through to the misleading "
-        "'already searched' success-shaped message"
-    )
-    # Per repair-prompt best practice (OpenAI community + industry write-ups),
-    # the model's own broken output must be echoed back so it can spot its
-    # specific mistake, not just be told "it was bad" in the abstract.
-    assert bad_call.function.arguments in result, (
-        "error message must include the model's own malformed JSON snippet "
-        "so it can self-correct the specific mistake"
-    )
-
-    assert events, "parse failure must be logged via _dlog"
-    event_name, kw = events[0]
-    assert event_name == "oai_tool_use_args_json_error"
-    assert kw["tool"] == "search_codebase"
-    assert kw["session_id"] == "sess-1"
-
-
-def test_site1_empty_terms_valid_json_still_gets_original_already_searched_message():
-    """Contrast case: syntactically VALID JSON with genuinely empty terms
-    must keep behaving exactly as before (unaffected by the fix)."""
-    events = []
-    ok_call = _FakeToolCall("tc2", "search_codebase", json.dumps({"terms": []}))
-    result = _run_site1(ok_call, events)
-
-    assert result == "All requested terms already searched. Call submit_plan with what you have."
-    assert not events, "no parse-error dlog should fire for valid JSON"
 
 
 # ─────────────────────────────────────────────────────────────────────────

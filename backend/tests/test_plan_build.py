@@ -59,7 +59,6 @@ def _stream(monkeypatch, sid, message):
 
     monkeypatch.setattr(chat_router, "_resolve_chat_key", lambda uid, provider: "k")
     monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _fake_pipeline)
-    monkeypatch.setattr("services.pipeline.run_smart_pipeline_stream", _fake_pipeline)
 
     class _Req:
         def __init__(self):

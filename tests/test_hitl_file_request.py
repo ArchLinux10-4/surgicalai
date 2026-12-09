@@ -274,17 +274,6 @@ class PipelineSourceStructure(unittest.TestCase):
         self.assertIn("_new_distinct", self.src)
         self.assertIn("_hit_total_limit", self.src)
 
-    def test_single_pass_signature_untouched(self):
-        # run_smart_pipeline_stream must NOT have gained client_inbox.
-        tree = ast.parse(self.src)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.AsyncFunctionDef) and node.name == "run_smart_pipeline_stream":
-                arg_names = [a.arg for a in node.args.args] + [a.arg for a in node.args.kwonlyargs]
-                self.assertNotIn("client_inbox", arg_names,
-                                 "single-pass pipeline signature must stay untouched")
-                return
-        self.fail("run_smart_pipeline_stream not found")
-
 
 class ChatWiringSourceStructure(unittest.TestCase):
 

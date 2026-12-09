@@ -160,9 +160,7 @@
       "run_architect", "_extract_new_js_code", "_is_script_injection_issue",
       "_find_script_close_line", "_fetch_semantic_context", "run_surgeon",
       "_build_claude_context", "analyze_and_plan_stream", "analyze_multi_file",
-      "run_impact_analysis", "analyze_and_plan", "run_file_creator",
-      "_run_claude_direct_rewrite", "_run_gpt_direct_rewrite",
-      "run_smart_pipeline_stream"
+      "run_impact_analysis", "analyze_and_plan"
     ],
     "natural_pipeline": [
       "_retry_truncated_edit", "_retry_truncated_newfile", "_PlanSymbolNotFound",

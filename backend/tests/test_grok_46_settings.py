@@ -169,7 +169,8 @@ def test_pipeline_gpt6_in_reasoning_sets_and_sol_luna_tools_gate():
 
 def test_forced_tool_sites_use_helper():
     src = _pipeline_src()
-    assert src.count("_claude_tool_choice_kwargs(") >= 2
+    # Forced-tool call sites that used _claude_tool_choice_kwargs lived in the
+    # removed smart stream; the helper and its definition remain for other paths.
     # Historical forced tool_choice literals must not remain at those sites.
     assert 'tool_choice={"type": "tool", "name": "submit_file_rewrite"}' not in src
     assert 'tool_choice={"type": "tool", "name": "fix_lint_errors"}' not in src
