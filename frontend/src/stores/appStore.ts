@@ -46,6 +46,9 @@ export interface AvailableModel {
   cost?: number
   provider?: string
   installed?: boolean
+  effort_levels?: string[]
+  effort_default?: string | null
+  effort_vendor_default?: string | null
 }
 
 export interface PreviewBundlePayload {

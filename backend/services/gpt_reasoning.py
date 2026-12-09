@@ -30,7 +30,7 @@ RETRY_MAX_COMPLETION_TOKENS = 65536     # single retry budget after truncation
 DEFAULT_REASONING_EFFORT = "low"        # docs (reasoning best practices): low effort
                                         # for execution-oriented coding tasks; also
                                         # maximizes visible-output share of the budget
-_VALID_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+_VALID_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 # ── Flag helpers ──────────────────────────────────────────────────────────────
@@ -81,9 +81,14 @@ def apply_hardening_kwargs(base_model: str, kwargs: dict, effort_models,
             dlog("gpt_hardening_effort", base_model=base_model,
                  reasoning_effort=_setting, source="settings")
         else:
-            kwargs["reasoning_effort"] = DEFAULT_REASONING_EFFORT
+            try:
+                from services.model_capabilities import app_default_effort
+                _fallback = app_default_effort(base_model) or DEFAULT_REASONING_EFFORT
+            except Exception:
+                _fallback = DEFAULT_REASONING_EFFORT
+            kwargs["reasoning_effort"] = _fallback
             dlog("gpt_hardening_effort", base_model=base_model,
-                 reasoning_effort=DEFAULT_REASONING_EFFORT, source="default")
+                 reasoning_effort=_fallback, source="default")
     return True
 
 

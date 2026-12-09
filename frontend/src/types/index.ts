@@ -254,6 +254,7 @@ export interface AppSettings {
   font_size: number
   workspace_path: string
   is_hosted?: boolean
+  reasoning_effort?: string
 }
 
 export interface GitStatus {

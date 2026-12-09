@@ -267,6 +267,18 @@ def grok_chat_create_with_billing_guard(
           session_id=session_id, user_id=user_id, model=model,
           max_retries=max_retries)
 
+    if "reasoning_effort" not in kwargs:
+        try:
+            from services.model_capabilities import grok_effort_kwargs as _grok_effort
+            _grok_added = _grok_effort(model)
+            if _grok_added:
+                kwargs.update(_grok_added)
+                _dlog("grok_reasoning_effort", dlog=dlog, session_id=session_id,
+                      user_id=user_id, model=model, effort=_grok_added.get("reasoning_effort"))
+        except Exception as _grok_effort_err:
+            _dlog("grok_reasoning_effort_error", dlog=dlog, session_id=session_id,
+                  user_id=user_id, model=model, error=str(_grok_effort_err)[:200])
+
     for attempt in range(1 + max_retries):
         try:
             result = client.chat.completions.create(model=model, messages=messages, **kwargs)

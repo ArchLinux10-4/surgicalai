@@ -1,8 +1,9 @@
 """OpenAI model capability table + the request shape _chat_create sends for every model.
 
-The expected values in PINNED are copied from the official model pages
-(platform.openai.com/docs/models/<id>) and guides, checked 2026-12-07. If OpenAI changes a model,
-update services/openai_model_caps.py AND this table in the same commit.
+The expected values in PINNED started from the official model pages, checked 2026-12-07.
+A live probe on 2026-12-08 rejected reasoning_effort=max on the GPT-6.2, GPT-6.1, GPT-6 and
+GPT-5.6 ids below (the API lists xhigh as the top). Those rows now stop at xhigh. If OpenAI
+changes a model, update data/model_capabilities.json AND this table in the same commit.
 """
 import datetime as dt
 import os
@@ -15,22 +16,21 @@ sys.path.insert(0, _BACKEND)
 
 from services import openai_model_caps as caps
 
-FULL = ("none", "low", "medium", "high", "xhigh", "max")
-NO_NONE = ("low", "medium", "high", "xhigh", "max")
 TO_XHIGH = ("none", "low", "medium", "high", "xhigh")
+NO_NONE = ("low", "medium", "high", "xhigh")
 
-# model -> (efforts, chat_supported, tools_chat)   straight from the docs
+# model -> (efforts, chat_supported, tools_chat)
 PINNED = {
     "gpt-6.2-astra": (NO_NONE, True, "no"),
     "gpt-6.2-sol": (NO_NONE, True, "no"),
     "gpt-6.1-sol": (NO_NONE, True, "no"),
-    "gpt-6.1-terra": (FULL, True, "no"),
+    "gpt-6.1-terra": (TO_XHIGH, True, "no"),
     "gpt-6-astra": (NO_NONE, True, "no"),
-    "gpt-6-sol": (FULL, True, "effort_none"),
-    "gpt-6-luna": (FULL, True, "effort_none"),
-    "gpt-5.6-sol": (FULL, True, "effort_none"),
-    "gpt-5.6-terra": (FULL, True, "effort_none"),
-    "gpt-5.6-luna": (FULL, True, "effort_none"),
+    "gpt-6-sol": (TO_XHIGH, True, "effort_none"),
+    "gpt-6-luna": (TO_XHIGH, True, "effort_none"),
+    "gpt-5.6-sol": (TO_XHIGH, True, "effort_none"),
+    "gpt-5.6-terra": (TO_XHIGH, True, "effort_none"),
+    "gpt-5.6-luna": (TO_XHIGH, True, "effort_none"),
     "gpt-5.5": (TO_XHIGH, True, "effort_none"),
     "gpt-5.5-pro": (("medium", "high", "xhigh"), False, "no"),
     "gpt-5.4": (TO_XHIGH, True, "effort_none"),
@@ -74,7 +74,7 @@ def test_normalize_alias_snapshot_and_suffix():
     ("gpt-5.5-pro", "low", "medium"),       # pro: medium/high/xhigh
     ("gpt-5.5-pro", "none", "medium"),
     ("gpt-5.2-pro", "max", "xhigh"),
-    ("gpt-5.6-luna", "max", "max"),
+    ("gpt-5.6-luna", "max", "xhigh"),   # live probe: max is rejected, top is xhigh
     ("gpt-6-luna", "high", "high"),
     ("gpt-5.5", "HIGH", "high"),
 ])
@@ -211,6 +211,9 @@ def pipe(monkeypatch):
         return real(key, default)
 
     monkeypatch.setattr(p, "get_setting", fake_get_setting)
+    # _chat_create reads get_setting from its own module, not from the facade.
+    import services.pipeline.llm_calls as llm_calls
+    monkeypatch.setattr(llm_calls, "get_setting", fake_get_setting)
     return p, state
 
 

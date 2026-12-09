@@ -8,6 +8,7 @@ import { WriteAccessStatus } from './WriteAccessStatus'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import { clientLog } from '../lib/clientLog'
+import { effortOptions } from '../lib/effortOptions'
 import { AwsConnectModal, shortAwsCli } from './AwsConnectModal'
 import { McpPanel } from './McpPanel'
 import { RepositoryManager } from './Repositories'
@@ -139,6 +140,7 @@ export function SettingsModal() {
     qa_enabled: true,
     qa_auto_fix_rounds: 1,
     qa_diff_first: true,
+    reasoning_effort: '',
   })
   const [localRules, setLocalRules] = useState<string[]>([])
   const [localHelper, setLocalHelper] = useState<boolean | null>(null)
@@ -249,6 +251,7 @@ export function SettingsModal() {
         qa_enabled: (settings as any).qa_enabled !== false,
         qa_auto_fix_rounds: Number((settings as any).qa_auto_fix_rounds ?? 1),
         qa_diff_first: (settings as any).qa_diff_first !== false,
+        reasoning_effort: (settings as any).reasoning_effort || '',
       })
     }
     api.settings.localAgent().then((s) => {
@@ -756,6 +759,20 @@ export function SettingsModal() {
                 <Field label="AI Model">
                   <Select value={form.architect_model} onChange={upd('architect_model')} options={models.filter((m) => m.role === 'architect').map((m) => ({ value: m.id, label: `${'$'.repeat(m.cost || 1)} — ${m.name} — ${m.description || ''}` }))} />
                 </Field>
+                {(() => {
+                  const selected = models.find((m) => m.id === form.architect_model)
+                  const options = effortOptions(selected)
+                  if (options.length === 0) return null
+                  if (form.reasoning_effort && !options.some((o) => o.value === form.reasoning_effort)) {
+                    options.push({ value: form.reasoning_effort, label: form.reasoning_effort })
+                  }
+                  return (
+                    <Field label="Effort">
+                      <Select value={form.reasoning_effort} onChange={upd('reasoning_effort')} options={options} />
+                      <p className="text-[11px] text-muted mt-1.5">Applies to every call. A level this model does not support is rounded to the nearest one it does. Higher effort is slower and costs more.</p>
+                    </Field>
+                  )
+                })()}
 
                 {!form.architect_model.startsWith('claude-') && !form.architect_model.startsWith('gpt-5') && !form.architect_model.startsWith('gpt-6') && (
                 <Field label={`Temperature: ${form.temperature_architect}`}>
