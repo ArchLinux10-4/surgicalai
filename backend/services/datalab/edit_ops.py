@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import io
 import warnings
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from openpyxl import load_workbook
 from openpyxl.utils import column_index_from_string, get_column_letter
@@ -17,13 +17,51 @@ class EditError(ValueError):
     pass
 
 
+_CELLS_HELP = 'e.g. "cells":[{"cell":"A1","value":"January"}] or "cells":{"A1":"January"}'
+
+
+def _unwrap_value(v: Any) -> Any:
+    if isinstance(v, dict) and set(v.keys()) == {"value"}:
+        return v["value"]
+    return v
+
+
+def normalize_cells(cells) -> list:
+    out: List[dict] = []
+    if isinstance(cells, dict):
+        for ref, val in cells.items():
+            out.append({"cell": str(ref), "value": _unwrap_value(val)})
+        return out
+    if isinstance(cells, list):
+        for i, item in enumerate(cells):
+            if isinstance(item, dict):
+                ref = item.get("cell") or item.get("ref") or item.get("address")
+                if not ref:
+                    raise EditError(f"cells[{i}] needs a cell address: {_CELLS_HELP}")
+                out.append({"cell": str(ref), "value": _unwrap_value(item.get("value"))})
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                out.append({"cell": str(item[0]), "value": _unwrap_value(item[1])})
+            else:
+                raise EditError(f"cells[{i}] must be an object or [address, value]: {_CELLS_HELP}")
+        return out
+    if cells is None:
+        return []
+    raise EditError(f"cells must be a list or an object: {_CELLS_HELP}")
+
+
 def _parse_a1(ref: str) -> tuple:
     ref = (ref or "").strip().upper()
     col, row = coordinate_from_string(ref)
     return column_index_from_string(col), int(row)
 
 
-def apply_edit_ops(raw: bytes, ops: List[dict], *, allow_lossy: bool = False) -> tuple:
+def apply_edit_ops(
+    raw: bytes,
+    ops: List[dict],
+    *,
+    allow_lossy: bool = False,
+    default_sheet: Optional[str] = None,
+) -> tuple:
     """
     Apply batch of ops. Returns (new_bytes, diff_summary, warnings_list).
     """
@@ -39,14 +77,17 @@ def apply_edit_ops(raw: bytes, ops: List[dict], *, allow_lossy: bool = False) ->
         warnings.simplefilter("always")
         wb = load_workbook(io.BytesIO(raw))
         touched: List[str] = []
-        for op in ops:
+        for i, op in enumerate(ops):
+            if not isinstance(op, dict):
+                raise EditError(f'ops[{i}] must be an object like {{"op":"set_cells",...}}')
             kind = (op.get("op") or op.get("type") or "").strip().lower()
+            sheet_default = op.get("sheet") or default_sheet or wb.active.title
             if kind == "set_cells":
-                sheet_name = op.get("sheet") or wb.active.title
+                sheet_name = sheet_default
                 if sheet_name not in wb.sheetnames:
                     raise EditError(f"unknown sheet {sheet_name!r}")
                 ws = wb[sheet_name]
-                for cell_spec in op.get("cells") or []:
+                for cell_spec in normalize_cells(op.get("cells")):
                     ref = cell_spec.get("cell") or cell_spec.get("ref")
                     if not ref:
                         continue
@@ -57,7 +98,9 @@ def apply_edit_ops(raw: bytes, ops: List[dict], *, allow_lossy: bool = False) ->
                     all_warnings.extend(w)
                     touched.append(f"{sheet_name}!{ref}: {before!r} -> {cell.value!r}")
             elif kind == "append_rows":
-                sheet_name = op.get("sheet") or wb.active.title
+                sheet_name = sheet_default
+                if sheet_name not in wb.sheetnames:
+                    raise EditError(f"unknown sheet {sheet_name!r}")
                 ws = wb[sheet_name]
                 for row_vals in op.get("rows") or []:
                     ws.append(row_vals if isinstance(row_vals, list) else [row_vals])
