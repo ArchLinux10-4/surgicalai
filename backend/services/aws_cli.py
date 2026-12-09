@@ -27,7 +27,7 @@ AWS_REGIONS = (
 _REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d$")
 _KEY_RE_PREFIXES = ("AKIA", "ASIA")
 _FORBIDDEN = set(";|&`$<>")
-_OUTPUT_CAP = 32_000
+from services.limits import LOCAL_OUTPUT_MAX_CHARS as _OUTPUT_CAP
 _TRUNC_NOTE = "[output truncated at 32000 characters, use --query]"
 
 ASK_PLAN_STOP_NOTE = "Do not call AWS again this turn. Answer the user now."
@@ -245,8 +245,10 @@ def _reject_command(command: str) -> str | None:
     raw = command or ""
     if not raw.strip():
         return "Command is empty."
-    if "\n" in raw or "\r" in raw or any(ch in raw for ch in _FORBIDDEN):
-        return "Only a single aws command is allowed."
+    from services.cli_output import quote_rejection, unquoted_metachar
+    bad = unquoted_metachar(raw, "".join(sorted(_FORBIDDEN)))
+    if "\n" in raw or "\r" in raw or bad:
+        return "Only a single aws command is allowed. " + quote_rejection(bad or "newline")
     try:
         argv = shlex.split(raw)
     except ValueError:
@@ -515,9 +517,7 @@ def begin_aws_call(command: str, intent: str, mode: str, calls_so_far: int) -> d
 
 
 def _cap_text(text: str) -> str:
-    if len(text) <= _OUTPUT_CAP:
-        return text
-    return text[:_OUTPUT_CAP] + "\n" + _TRUNC_NOTE
+    return text or ""
 
 
 def _as_text(value) -> str:
@@ -555,24 +555,19 @@ def _collect_cli_files(tmp: str) -> list[dict]:
                 raw = fh.read()
         except OSError:
             continue
-        if used >= _OUTPUT_CAP:
-            break
         try:
             content = raw.decode("utf-8")
         except UnicodeDecodeError:
             content = f"binary, {len(raw)} bytes"
-        room = _OUTPUT_CAP - used
-        if len(content) > room:
-            content = content[:room] + "\n" + _TRUNC_NOTE
         used += len(content)
         files.append({"name": name, "content": content})
-        if used >= _OUTPUT_CAP:
-            break
     return files
 
 
 def format_aws_result(out: dict) -> str:
     """The only model-facing AWS result string."""
+    from services.cli_output import AWS_HINTS, bound_streams
+    bound_streams(out, _OUTPUT_CAP, AWS_HINTS)
     text = (
         f"AWS CLI exit {out.get('exit_code')}.\n"
         f"stdout:\n{out.get('stdout') or ''}\n"
@@ -609,6 +604,11 @@ def _subprocess_env(tmp: str, creds: dict) -> dict:
     return env
 
 
+def _finish_aws(out: dict) -> dict:
+    from services.cli_output import AWS_HINTS, bound_streams
+    return bound_streams(out, _OUTPUT_CAP, AWS_HINTS)
+
+
 def run_aws_cli(user_id: str, command: str) -> dict:
     command = normalize_aws_command(command)
     reason = _reject_command(command)
@@ -641,18 +641,18 @@ def run_aws_cli(user_id: str, command: str) -> dict:
             files = _collect_cli_files(tmp)
             err = _as_text(getattr(exc, "stderr", None)).strip()
             stderr = "AWS CLI timed out." if not err else "AWS CLI timed out.\n" + err
-            return {
+            return _finish_aws({
                 "exit_code": 124,
                 "stdout": _cap_text(_as_text(getattr(exc, "stdout", None))),
                 "stderr": _cap_text(stderr),
                 "files": files,
-            }
-        return {
+            })
+        return _finish_aws({
             "exit_code": int(proc.returncode),
             "stdout": _cap_text(proc.stdout or ""),
             "stderr": _cap_text(proc.stderr or ""),
             "files": _collect_cli_files(tmp),
-        }
+        })
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -888,17 +888,20 @@ def aws_agent_guidance() -> str:
         "files:\nresponse.json:\n<file text>\n"
         "Trust the exit code, then read stderr before inventing a cause. "
         "stdout with --output json is one JSON document. Do not treat a "
-        "non-zero exit plus empty stdout as an empty account. When you see "
-        "[output truncated at 32000 characters, use --query] the stdout is "
-        "partial: narrow it with --query or --max-items and call again. Do "
-        "not guess missing rows. Empty stdout and empty stderr with exit 0 "
+        "non-zero exit plus empty stdout as an empty account. Output over the "
+        "limit is not shown at all: narrow with --query, --max-items 50, "
+        "--page-size 50, --filters, or --output text, and call again. "
+        "Count first with --query 'length(...)'. List names with a list call, "
+        "then describe one item. Never say there are no resources from output "
+        "that was not shown. Empty stdout and empty stderr with exit 0 "
         "is a real empty result. Say that and do not repeat the command. "
         "files: is present only when the command wrote a file. Read that file "
         "body. It is not in stdout. The next command may only use an id, "
         "name, or ARN that appeared in stdout or in a returned file.\n"
         "What this CLI accepts. One command. It must start with aws. The "
         "process splits it with shlex and runs shell=False. Rejected: a raw "
-        "newline, and any of ; | & ` $ < >. No &&, pipes, redirects, or $(). "
+        "newline, and any unquoted ; | & ` $ < >. Quoted | and backticks inside "
+        "--query are accepted. No &&, pipes, redirects, or $(). "
         "A backslash at the end of a line is a continuation and is joined into "
         "one command. A newline that is not a continuation is rejected. "
         "aws configure is not allowed. Do not use --profile or aws sso login. "

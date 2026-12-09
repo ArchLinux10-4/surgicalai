@@ -167,7 +167,7 @@ What the agent can do, and when it asks:
 - Deletes, shell scripts (`bash -lc`), dotfiles, and paths outside the open folder always ask. They cannot be set to Always allow.
 - `git`, `gh`, and `aws` keep their own tools. `sudo` is refused.
 
-The helper token is `~/.surgicalai/local-agent-token` (mode 0600). Each call is appended to `~/.surgicalai/local-agent.log` with the command path and exit code, not the file contents. Turn the setting off to remove the tool from new chats.
+The helper token is `~/.surgicalai/local-agent-token` (mode 0600). Each call is appended to `~/.surgicalai/local-agent.log` with the command path and exit code, not the file contents. Turn the setting off to remove the tool from new chats. A command result is shown in full or not at all: output over 100,000 characters is refused with a hint to narrow the command, because a cut listing can hide the rows that matter. Ask and Plan can run 8 read commands per message.
 
 The first time the helper touches Desktop, Documents, or Downloads, macOS asks for Files and Folders access for that folder. Allow it. Full Disk Access is not required.
 

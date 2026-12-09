@@ -1256,7 +1256,7 @@ def translate_tool_calls(calls, dlog=None, session_id="", user_id=""):
                 res.context_call_id = cid
                 res.kept_context_tool = name
             else:
-                fb = "Only one git command is handled per turn."
+                fb = "Not run. One git command per turn; send it again next turn."
                 res.errors.append((cid, fb))
                 res.results_by_id[cid] = fb
             _log(dlog, "grok_translate_git_cli", session_id=session_id,
@@ -1269,7 +1269,7 @@ def translate_tool_calls(calls, dlog=None, session_id="", user_id=""):
                 res.context_call_id = cid
                 res.kept_context_tool = name
             else:
-                fb = "Only one local action is handled per turn."
+                fb = "Not run. One local action per turn; send it again next turn."
                 res.errors.append((cid, fb))
                 res.results_by_id[cid] = fb
             _log(dlog, "grok_translate_local", session_id=session_id,
@@ -1283,7 +1283,7 @@ def translate_tool_calls(calls, dlog=None, session_id="", user_id=""):
                 res.context_call_id = cid
                 res.kept_context_tool = name
             else:
-                fb = "Only one process action is handled per turn."
+                fb = "Not run. One process action per turn; send it again next turn."
                 res.errors.append((cid, fb))
                 res.results_by_id[cid] = fb
             _log(dlog, "grok_translate_process", session_id=session_id,
@@ -1301,7 +1301,7 @@ def translate_tool_calls(calls, dlog=None, session_id="", user_id=""):
                 res.context_call_id = cid
                 res.kept_context_tool = name
             else:
-                fb = "Only one AWS command is sent for approval per turn."
+                fb = "Not run. One AWS command per turn; send it again next turn."
                 res.errors.append((cid, fb))
                 res.results_by_id[cid] = fb
             _log(dlog, "grok_translate_aws_cli", session_id=session_id,
@@ -1920,7 +1920,9 @@ def build_grok_agent_instruction(mode="edit", github_enabled=False,
     if local_enabled:
         parts.append(
             "Call run_local for a command or a file on this Mac that the other "
-            "tools cannot handle. One action, then wait. Do not use it for git or aws."
+            "tools cannot handle. One action, then wait. Do not use it for git or aws. "
+            "If output is too large, follow the narrowing rules in the run_local description: "
+            "pgrep -lf, ps -p, rg -n. Never conclude something is absent from output that was not shown."
         )
     if process_enabled:
         parts.append(
