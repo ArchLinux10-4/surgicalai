@@ -384,16 +384,11 @@ def _grok_route_block(dlog_event: str) -> str:
 
 
 # call sites where a `session_id` local was already in scope (grok-cache-header
-# fix): these now forward it explicitly to get_grok_client. The three call
-# sites whose enclosing function has no `session_id` param
-# (run_chat_grok_client / file_creator_grok_client / gpt_direct_rewrite_grok_client)
-# are deliberately left on the plain two-arg call.
+# fix): these now forward it explicitly to get_grok_client. `run_chat_grok_client`
+# has no session_id in scope and stays on the plain two-arg call.
 _SITES_WITH_SESSION_ID = {
     "run_chat_stream_grok_client",
     "multi_file_architect_grok_client",
-    "smart_pipeline_chat_grok_client",
-    "smart_architect_grok_client",
-    "lint_fix_grok_client",
 }
 
 
@@ -401,11 +396,6 @@ _SITES_WITH_SESSION_ID = {
     ("run_chat_grok_client", "chat_model"),
     ("run_chat_stream_grok_client", "chat_model"),
     ("multi_file_architect_grok_client", "arch_model"),
-    ("file_creator_grok_client", "creator_model"),
-    ("gpt_direct_rewrite_grok_client", "model"),
-    ("smart_pipeline_chat_grok_client", "chat_model"),
-    ("smart_architect_grok_client", "arch_model"),
-    ("lint_fix_grok_client", "_lint_surg_model"),
 ])
 def test_round3_site_routes_grok_to_xai_client(dlog_event, model_var):
     """Every round-3 fixed call site must guard on `_is_grok_model(<var>)`,
@@ -427,11 +417,6 @@ def test_round3_site_routes_grok_to_xai_client(dlog_event, model_var):
     "run_chat_grok_client",
     "run_chat_stream_grok_client",
     "multi_file_architect_grok_client",
-    "file_creator_grok_client",
-    "gpt_direct_rewrite_grok_client",
-    "smart_pipeline_chat_grok_client",
-    "smart_architect_grok_client",
-    "lint_fix_grok_client",
 ])
 def test_round3_site_dlogs_grok_client_route(dlog_event):
     """Hard project rule: every new Grok branch logs via `_dlog(...)`."""
@@ -443,11 +428,6 @@ def test_round3_site_dlogs_grok_client_route(dlog_event):
     "run_chat_grok_client",
     "run_chat_stream_grok_client",
     "multi_file_architect_grok_client",
-    "file_creator_grok_client",
-    "gpt_direct_rewrite_grok_client",
-    "smart_pipeline_chat_grok_client",
-    "smart_architect_grok_client",
-    "lint_fix_grok_client",
 ])
 def test_round3_site_grok_guard_precedes_get_grok_client(dlog_event):
     """The `_is_grok_model(...)` guard must come before the `get_grok_client`
@@ -483,6 +463,5 @@ def test_round3_intentional_hardcoded_gpt_fallbacks_are_untouched():
     plain `_get_client(user_id)` with no Grok guard — a Grok selection never
     reaches them."""
     src = _pipeline_src()
-    # QA-for-new-file / QA-agent / file-creator-no-key GPT fallbacks: hardcoded.
-    assert 'client, "gpt-4.1"' in src           # file_creator no-Anthropic-key path
+    # QA-for-new-file / QA-agent GPT fallbacks: hardcoded.
     assert '_get_client(user_id), "gpt-5.6-terra"' in src  # retry/execute GPT fallbacks

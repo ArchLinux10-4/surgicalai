@@ -169,5 +169,5 @@ def test_ollama_request_options_qwen3(monkeypatch):
 
 def test_pipeline_wires_ollama_request_options():
     pipeline = pipeline_source()
-    assert pipeline.count("ollama_request_options(") >= 3
+    assert pipeline.count("ollama_request_options(") >= 2
     assert pipeline.count("/api/chat") >= 3

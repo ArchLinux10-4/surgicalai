@@ -18,7 +18,7 @@ _PATCHED = [
     "_is_claude_model", "_is_gemini_model", "_max_output_tokens", "_should_use_ollama",
     "_stream_and_collect", "get_grok_client", "get_setting", "run_qa_agent",
 ]
-_STRING_TARGETS = ["run_natural_pipeline_stream", "run_smart_pipeline_stream", "_resolve_key"]
+_STRING_TARGETS = ["run_natural_pipeline_stream", "_resolve_key"]
 
 pytestmark = pytest.mark.skipif(not is_split(), reason="package not generated yet")
 

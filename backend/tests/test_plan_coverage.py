@@ -509,7 +509,6 @@ def stream_env(monkeypatch, tmp_path):
                         lambda uid, provider: "sk-test" if provider == "anthropic" else "k")
     monkeypatch.setattr(chat_router, "run_chat_stream", _fake_chat_stream)
     monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _fake_pipeline)
-    monkeypatch.setattr("services.pipeline.run_smart_pipeline_stream", _fake_pipeline)
     def _get_setting(k, d=None):
         if k == "build_continuation":
             return "false"

@@ -2001,38 +2001,6 @@
    ],
    "hash": "860d8494a73aba08ef5a9d24b1c820facc0ba35e3bfdf55c53957659522a4bdc",
    "lineno": 27660
-  },
-  {
-   "kind": "AsyncFunctionDef",
-   "names": [
-    "run_file_creator"
-   ],
-   "hash": "661399da4993139cd9d74bcfe83d9ad1cdd626d8ac4728e712b9cb9cfe5921e6",
-   "lineno": 27783
-  },
-  {
-   "kind": "AsyncFunctionDef",
-   "names": [
-    "_run_claude_direct_rewrite"
-   ],
-   "hash": "7027a285a24e5041bb96a21b05b14614c676da61a2b48eca3c261c47cbde7869",
-   "lineno": 27874
-  },
-  {
-   "kind": "AsyncFunctionDef",
-   "names": [
-    "_run_gpt_direct_rewrite"
-   ],
-   "hash": "f733db40fa3f30bd58df9a82247cd8f85c7c62ac22fbd0903e06d787516eb9cb",
-   "lineno": 28005
-  },
-  {
-   "kind": "AsyncFunctionDef",
-   "names": [
-    "run_smart_pipeline_stream"
-   ],
-   "hash": "7c142ffeb91013b49731a4b4fa3e6c394eb1719cd97052a187cbfad71c8161d3",
-   "lineno": 28121
   }
  ],
  "imports": [

@@ -902,14 +902,6 @@
  "_rnd_dlog": {
   "type": "module"
  },
- "_run_claude_direct_rewrite": {
-  "type": "function",
-  "signature": "(file_content: str, filename: str, change_description: str, new_logic: str, architect_plan: dict, anthropic_key: str, model: str) -> dict"
- },
- "_run_gpt_direct_rewrite": {
-  "type": "function",
-  "signature": "(file_content: str, filename: str, change_description: str, new_logic: str, architect_plan: dict, user_id: str, model: str) -> dict"
- },
  "_run_qa_for_new_file": {
   "type": "function",
   "signature": "(file_result: dict, codebase_context: str, user_id: str = '') -> dict"
@@ -1177,10 +1169,6 @@
   "type": "function",
   "signature": "(messages: list, file_content: Optional[str] = None, symbol_context: Optional[str] = None, model: Optional[str] = None, pinned_context: Optional[list] = None, project_memory: Optional[str] = None, user_id: str = '', session_id: Optional[str] = None, session_files: Optional[list] = None, mode: Optional[str] = None, web_search_enabled: bool = False, client_inbox=None, steer_inbox=None)"
  },
- "run_file_creator": {
-  "type": "function",
-  "signature": "(file_spec: dict, codebase_context: str, user_id: str = '') -> dict"
- },
  "run_impact_analysis": {
   "type": "function",
   "signature": "(symbol_path: str, file_path: str, file_content: str, workspace_path: str = None)"
@@ -1196,10 +1184,6 @@
  "run_qa_for_changes": {
   "type": "function",
   "signature": "(changes, file_content: str, user_request: str, anthropic_key: str, model: str, user_id: str = '', qa_feedback: dict = None) -> dict"
- },
- "run_smart_pipeline_stream": {
-  "type": "function",
-  "signature": "(session_files: list, user_request: str, conversation_history: list, session_id: str = None, project_memory: str = None, session_summary: str = '', user_id: str = '', steer_inbox=None)"
  },
  "run_surgeon": {
   "type": "function",

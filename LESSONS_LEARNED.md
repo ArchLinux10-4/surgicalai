@@ -77,3 +77,27 @@ Commit `954a284` was fully reverted via `e16249c` after confirming byte-for-byte
 identity with the pre-push state (`ef25196`). The drift-guard concept itself
 was not judged wrong — it is parked pending being rebuilt against the actual
 live pipeline (`run_natural_pipeline_stream`), on explicit authorization.
+
+---
+
+## 2026-12-08 — Dead smart stream removed after re-proving reachability
+
+### What happened
+`run_smart_pipeline_stream` and three orphan helpers (~3,814 lines at the tail
+of `smart_pipeline.py`) were deleted. Chat already selected
+`run_natural_pipeline_stream` unconditionally (`_use_natural` was hardcoded
+`True` in three places with no other assignments).
+
+### Lesson
+When deleting dead code, find broken test assertions with a static before/after
+scan of literals and `.count(...)` in tests that read `pipeline_source()`, not
+only by searching for the deleted function name (name search found six test
+files; the count/literal sweep found three more). Use `rg --glob '*.py'` for
+repo counts; bare `grep -r` on `tests/` includes `__pycache__/*.pyc` and
+inflates file counts.
+
+### Resolution
+Phase 0 ship: router simplified, facade and snapshots refreshed, gate floors
+adjusted arithmetically. Decomposition of `run_natural_pipeline_stream` remains
+deferred; constraints are recorded in
+`docs/plans/pipeline-phase2-stream-decomposition.md`.

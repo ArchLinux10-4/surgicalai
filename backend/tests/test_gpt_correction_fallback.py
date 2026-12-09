@@ -81,7 +81,7 @@ def test_every_claude_only_call_site_has_aclient_none_guard(callable_name, expec
     # Only count call sites inside run_natural_pipeline_stream (the
     # confirmed live path with a nullable `aclient`). Sites in other
     # functions (e.g. analyze_and_plan_stream's multi-turn Surgeon stub,
-    # run_smart_pipeline_stream's lint self-heal) are explicitly out of
+    # legacy single-pass lint self-heal) are explicitly out of
     # scope for this fix and must be left untouched.
     scoped_src = None
     for node in ast.parse(src).body:
