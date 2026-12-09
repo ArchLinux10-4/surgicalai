@@ -1,0 +1,676 @@
+{
+  "schema_version": 1,
+  "docs_checked": "2026-12-08",
+  "sources": {
+    "anthropic": "https://platform.claude.com/docs/en/build-with-claude/effort",
+    "openai": "https://platform.openai.com/docs/guides/reasoning",
+    "xai": "https://docs.x.ai/developers/model-capabilities/text/reasoning"
+  },
+  "_how_to_update": "Edit rows from the vendor pages in sources, then run backend/tests/test_model_capabilities.py and backend/scripts/probe_model_effort.py.",
+  "models": {
+    "claude-fable-5-2": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": "high",
+        "app_default": "medium"
+      }
+    },
+    "claude-fable-5-1": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": "high",
+        "app_default": "medium"
+      }
+    },
+    "claude-fable-5": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": "high",
+        "app_default": "medium"
+      }
+    },
+    "claude-opus-5": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": "high",
+        "app_default": "medium"
+      }
+    },
+    "claude-opus-4-8": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": "high",
+        "app_default": "medium"
+      }
+    },
+    "claude-opus-4-7": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": "high",
+        "app_default": "medium"
+      }
+    },
+    "claude-sonnet-5-5": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": "high",
+        "app_default": "medium"
+      }
+    },
+    "claude-sonnet-5": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": "high",
+        "app_default": "medium"
+      }
+    },
+    "claude-opus-5-5": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": "medium",
+        "app_default": "medium"
+      }
+    },
+    "claude-haiku-5-5": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": "medium",
+        "app_default": "medium"
+      }
+    },
+    "claude-opus-4-6": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "max"
+        ],
+        "vendor_default": "high",
+        "app_default": "medium"
+      }
+    },
+    "claude-sonnet-4-6": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "max"
+        ],
+        "vendor_default": "high",
+        "app_default": "medium"
+      }
+    },
+    "claude-opus-4-5": {
+      "provider": "anthropic",
+      "thinking": "budget",
+      "effort": {
+        "levels": [],
+        "vendor_default": null,
+        "app_default": null
+      },
+      "note": "Anthropic lists Opus 4.5 as effort-capable with budget_tokens. This build does not send effort; no current code path does."
+    },
+    "claude-sonnet-4-5": {
+      "provider": "anthropic",
+      "thinking": "budget",
+      "effort": {
+        "levels": [],
+        "vendor_default": null,
+        "app_default": null
+      },
+      "note": "Live probe 2026-12-08: this account got 404, model retired 2026-11-30. No effort parameter is sent."
+    },
+    "claude-opus-4-1": {
+      "provider": "anthropic",
+      "thinking": "budget",
+      "effort": {
+        "levels": [],
+        "vendor_default": null,
+        "app_default": null
+      },
+      "note": "Live probe 2026-12-08: this account got 404, model retired 2026-08-05. No effort parameter is sent."
+    },
+    "claude-haiku-4-5": {
+      "provider": "anthropic",
+      "thinking": "budget",
+      "effort": {
+        "levels": [],
+        "vendor_default": null,
+        "app_default": null
+      },
+      "note": "Not listed on the Anthropic effort page (checked 2026-12-08)."
+    },
+    "grok-4.7": {
+      "provider": "xai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": "high",
+        "app_default": null
+      }
+    },
+    "grok-4.6": {
+      "provider": "xai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": "high",
+        "app_default": null
+      }
+    },
+    "grok-4.5": {
+      "provider": "xai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "vendor_default": "high",
+        "app_default": null
+      }
+    },
+    "gpt-6.2-astra": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      },
+      "note": "Live probe 2026-12-08: Chat Completions 400 on reasoning_effort=max. Supported values stop at xhigh."
+    },
+    "gpt-6.2-sol": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      },
+      "note": "Live probe 2026-12-08: Chat Completions 400 on reasoning_effort=max. Supported values stop at xhigh."
+    },
+    "gpt-6.1-sol": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": "medium",
+        "app_default": "low"
+      },
+      "note": "Live probe 2026-12-08: Chat Completions 400 on reasoning_effort=max. Supported values are low, medium, high, xhigh."
+    },
+    "gpt-6.1-terra": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      },
+      "note": "Live probe 2026-12-08: Chat Completions 400 on reasoning_effort=max. Supported values stop at xhigh."
+    },
+    "gpt-6-astra": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      },
+      "note": "Live probe 2026-12-08: Chat Completions 400 on reasoning_effort=max. Supported values stop at xhigh."
+    },
+    "gpt-6-sol": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": "medium",
+        "app_default": "low"
+      },
+      "note": "Live probe 2026-12-08: Chat Completions 400 on reasoning_effort=max. Supported values stop at xhigh."
+    },
+    "gpt-6-luna": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": "medium",
+        "app_default": "low"
+      },
+      "note": "Live probe 2026-12-08: Chat Completions 400 on reasoning_effort=max. Supported values stop at xhigh."
+    },
+    "gpt-5.6-sol": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": "medium",
+        "app_default": "low"
+      },
+      "note": "Live probe 2026-12-08: Chat Completions 400 on reasoning_effort=max. Supported values stop at xhigh."
+    },
+    "gpt-5.6-terra": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": "medium",
+        "app_default": "low"
+      },
+      "note": "Live probe 2026-12-08: Chat Completions 400 on reasoning_effort=max. Supported values stop at xhigh."
+    },
+    "gpt-5.6-luna": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": "medium",
+        "app_default": "low"
+      },
+      "note": "Live probe 2026-12-08: Chat Completions 400 on reasoning_effort=max. Supported values stop at xhigh."
+    },
+    "gpt-5.5": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": "medium",
+        "app_default": "low"
+      }
+    },
+    "gpt-5.5-pro": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      },
+      "note": "app_default low is outside this model's levels; openai_model_caps.clamp_effort snaps it to medium before the request."
+    },
+    "gpt-5.4": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "gpt-5.4-mini": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "gpt-5.4-nano": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "gpt-5.2": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "gpt-5.2-pro": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      },
+      "note": "app_default low is outside this model's levels; openai_model_caps.clamp_effort snaps it to medium before the request."
+    },
+    "gpt-5.1": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "none",
+          "low",
+          "medium",
+          "high"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "gpt-5.1-codex": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": null,
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "gpt-5": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "gpt-5-mini": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": null,
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "gpt-5-nano": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": null,
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "gpt-5.3": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": null,
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "gpt-5.1-mini": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": null,
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "gpt-4.1": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [],
+        "vendor_default": null,
+        "app_default": null
+      }
+    },
+    "gpt-4.1-mini": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [],
+        "vendor_default": null,
+        "app_default": null
+      }
+    },
+    "o3": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": null,
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "o3-mini": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": null,
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "o4-mini": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": null,
+        "vendor_default": null,
+        "app_default": "low"
+      }
+    },
+    "o1": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": null,
+        "vendor_default": null,
+        "app_default": null
+      }
+    },
+    "o1-mini": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": null,
+        "vendor_default": null,
+        "app_default": null
+      }
+    },
+    "o1-preview": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": null,
+        "vendor_default": null,
+        "app_default": null
+      }
+    }
+  },
+  "live_probe": "2026-12-08"
+}

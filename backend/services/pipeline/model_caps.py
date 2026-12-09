@@ -276,16 +276,24 @@ def _get_thinking_kwargs(model: str, budget: int) -> dict:
 def _get_effort_kwargs(model: str) -> dict:
     """Return output_config kwargs for models that support effort control.
 
-    Adaptive thinking models are set to effort='medium' — the balanced middle
-    level. 'xhigh' was previously used but drove thinking phases past the
-    streaming no-text ceiling (proven from trace 7c213236: 181s of continuous
-    thinking on a 3-file task before any text, then a ceiling abort with zero
-    edits). 'medium' keeps thinking depth reasonable so a turn produces output
-    within the phase budget. Returns {} for all other models (safe to ** spread).
+    Adaptive models send the user's saved effort (Settings → Effort), clamped to
+    the levels in data/model_capabilities.json. With nothing saved they send
+    ``medium``. That is the app default, not the vendor default: ``xhigh`` and
+    ``high`` drove thinking phases past the streaming no-text ceiling (trace
+    7c213236: 181s of thinking on a 3-file task, then a ceiling abort with zero
+    edits). Returns {} for models that do not take effort (safe to ** spread).
+    A broken capability file falls back to ``medium`` rather than failing the call.
     """
-    if _uses_adaptive_thinking(model):
+    if not _uses_adaptive_thinking(model):
+        return {}
+    try:
+        from services import model_capabilities as _mc
+        if _mc.row_for(model) is None:
+            return {"output_config": {"effort": "medium"}}
+        return _mc.claude_effort_kwargs(model)
+    except Exception as _e:
+        _dlog("claude_effort_config_error", model=model, error=str(_e)[:200])
         return {"output_config": {"effort": "medium"}}
-    return {}
 
 
 # ── Starvation-proof Claude API helpers ──────────────────────────────────

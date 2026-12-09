@@ -498,6 +498,15 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
         tools_chat_policy as _caps_tools_chat_policy,
     )
     base_model = _caps_normalize(model)
+    if _is_grok_model(model) and "reasoning_effort" not in kwargs:
+        try:
+            from services.model_capabilities import grok_effort_kwargs as _grok_effort
+            _grok_added = _grok_effort(model)
+            if _grok_added:
+                kwargs.update(_grok_added)
+                _dlog("grok_reasoning_effort", model=model, effort=_grok_added.get("reasoning_effort"))
+        except Exception as _grok_effort_err:
+            _dlog("grok_reasoning_effort_error", model=model, error=str(_grok_effort_err)[:200])
     for _ck, _cv in openai_prompt_cache_kwargs(model, session_id).items():
         kwargs.setdefault(_ck, _cv)
     # Gap D: _chat_create is the single shared choke point (~24 call sites:
@@ -567,7 +576,7 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
             # Grok-shaped id is ever added to that set.
             if base_model in REASONING_EFFORT_MODELS and "reasoning_effort" not in kwargs:
                 _re = get_setting("reasoning_effort", "")
-                if _re and _re.lower() in ("none", "low", "medium", "high", "xhigh", "max"):
+                if _re and _re.lower() in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
                     kwargs["reasoning_effort"] = _re.lower()
             if "max_completion_tokens" not in kwargs:
                 kwargs["max_completion_tokens"] = 16384

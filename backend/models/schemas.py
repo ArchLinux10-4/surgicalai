@@ -29,6 +29,23 @@ class SettingsUpdate(BaseModel):
     qa_enabled: Optional[bool] = None
     qa_auto_fix_rounds: Optional[int] = None
     qa_diff_first: Optional[bool] = None
+    # "" means the app default for the model in use. Any other value must be an
+    # effort level; the request path clamps it to what that model accepts.
+    reasoning_effort: Optional[str] = None
+
+    @validator("reasoning_effort")
+    def _reasoning_effort(cls, value):
+        if value is None:
+            return None
+        cleaned = str(value).strip().lower()
+        if cleaned == "":
+            return ""
+        from services.model_capabilities import VALID_EFFORTS
+        if cleaned not in VALID_EFFORTS:
+            raise ValueError(
+                "reasoning_effort must be empty or one of: " + ", ".join(VALID_EFFORTS)
+            )
+        return cleaned
 
 
 class SettingsResponse(BaseModel):
@@ -52,6 +69,7 @@ class SettingsResponse(BaseModel):
     qa_enabled: bool = True
     qa_auto_fix_rounds: int = 1
     qa_diff_first: bool = True
+    reasoning_effort: str = ""
 
 
 class LocalAllowlistUpdate(BaseModel):

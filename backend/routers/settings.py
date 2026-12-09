@@ -98,6 +98,32 @@ GROK_MODELS = [
 ]
 
 
+def _saved_effort(raw) -> str:
+    """Return a stored effort level, or "" when the user left it on Default."""
+    from services.model_capabilities import is_valid_effort
+    text = str(raw or "").strip().lower()
+    return text if is_valid_effort(text) else ""
+
+
+def _with_effort(models: list) -> list:
+    """Copy catalog rows and attach the levels the Effort select may offer.
+
+    The module-level CLAUDE_MODELS / OPENAI_MODELS / GROK_MODELS lists are shared
+    with tests, so this never mutates them.
+    """
+    from services.model_capabilities import (
+        app_default_effort, effort_levels, vendor_default_effort,
+    )
+    out = []
+    for model in models:
+        row = dict(model)
+        row["effort_levels"] = effort_levels(model["id"])
+        row["effort_default"] = app_default_effort(model["id"])
+        row["effort_vendor_default"] = vendor_default_effort(model["id"])
+        out.append(row)
+    return out
+
+
 def _safe_rounds(raw) -> int:
     try:
         return max(0, int(raw if raw not in (None, "") else 0))
@@ -153,6 +179,7 @@ def get_settings(request: Request):
         qa_auto_fix_rounds=_safe_rounds(s.get("qa_auto_fix_rounds", "1")),
         qa_diff_first=str(s.get("qa_diff_first", "1")).strip().lower() in ("1", "true", "yes", "on"),
         is_hosted=USE_POSTGRES,
+        reasoning_effort=_saved_effort(s.get("reasoning_effort", "")),
     )
 
 
@@ -354,7 +381,7 @@ def get_available_models(request: Request):
         }
 
     return {
-        "models": claude_models + openai_models + grok_models,
+        "models": _with_effort(claude_models + openai_models + grok_models),
         "pipeline_modes": [
             {"id": "auto", "name": "Auto", "description": "SurgicalAI natural pipeline (recommended)"},
         ]
