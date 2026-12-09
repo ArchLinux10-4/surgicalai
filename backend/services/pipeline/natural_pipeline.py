@@ -2146,6 +2146,8 @@ async def run_natural_pipeline_stream(
         _consecutive_empty_turns = 0
         _consecutive_text_only_turns = 0
         _ran_terminal_tool = False
+        _ran_sheet_tool = False
+        _sheet_run_id = uuid.uuid4().hex
         _preflight_rounds = 0
 
         def _terminal_followup(note: str) -> str:
@@ -3326,8 +3328,21 @@ async def run_natural_pipeline_stream(
                 _kind, _data = pending_tool
                 from services.tool_footer import tool_footer as _tool_footer
                 _grok_loop_phase = "dispatch"
+                import time as _dispatch_time
+                _dispatch_t0 = _dispatch_time.monotonic()
+                _dispatch_ok = False
+                _dispatch_result_chars = 0
+                _dispatch_result_preview = ""
+                _arg_payload = _data if isinstance(_data, (dict, list)) else str(_data or "")
+                _arg_keys = sorted(_arg_payload.keys()) if isinstance(_arg_payload, dict) else []
+                _arg_chars = len(
+                    json.dumps(_arg_payload, default=str)
+                    if isinstance(_arg_payload, (dict, list))
+                    else str(_arg_payload)
+                )
                 _dlog("agent_tool_dispatch_start", session_id=session_id, user_id=user_id,
                       turn=_turn, kind=_kind, arg_preview=str(_data)[:180],
+                      arg_keys=_arg_keys[:20], arg_chars=_arg_chars,
                       mode=("agent" if is_agent_task else "edit"))
                 _ev = _tool_tracker.start(_kind, _data, turn=_turn)
                 if _ev:
@@ -4535,6 +4550,7 @@ async def run_natural_pipeline_stream(
                     import asyncio as _asyncio_sheet
                     from services.sheet_tools import run_sheet_action as _run_sheet, SheetToolError
                     from services.tool_footer import tool_footer as _tool_footer
+                    _ran_sheet_tool = True
                     _sheet_req = _data if isinstance(_data, dict) else {"_invalid": str(_data)[:500]}
                     if "_invalid" in _sheet_req:
                         current_messages = current_messages + [
@@ -4561,7 +4577,7 @@ async def run_natural_pipeline_stream(
                     try:
                         _sheet_body = await _asyncio_sheet.to_thread(
                             _run_sheet, session_id or "", _sheet_req,
-                            turn_key=str(_turn),
+                            turn_key=_sheet_run_id,
                         )
                         yield sse({"type": "session_files_refresh"})
                         _o2 = _tool_tracker.observe({
@@ -4572,28 +4588,70 @@ async def run_natural_pipeline_stream(
                         })
                         if _o2:
                             yield sse(_o2)
+                        _sheet_footer = _tool_footer("sheet", _sheet_body)
+                        _dispatch_ok = True
+                        _dispatch_result_chars = len(_sheet_footer or "")
+                        _dispatch_result_preview = (_sheet_footer or "")[:300]
                         current_messages = current_messages + [
                             {"role": "assistant", "content": _assistant_echo},
-                            {"role": "user", "content": _tool_footer("sheet", _sheet_body)},
+                            {"role": "user", "content": _sheet_footer},
                         ]
                     except SheetToolError as _sh_err:
+                        _dlog(
+                            "agent_sheet_tool_error",
+                            session_id=session_id,
+                            user_id=user_id,
+                            turn=_turn,
+                            action=str(_sheet_req.get("action") or ""),
+                            file=str(_sheet_req.get("file") or _sheet_req.get("filename") or ""),
+                            error=str(_sh_err)[:300],
+                        )
+                        _sh_footer = _tool_footer(
+                            "sheet", f"Sheet tool error: {str(_sh_err)[:500]}",
+                        )
+                        _dispatch_result_chars = len(_sh_footer or "")
+                        _dispatch_result_preview = (_sh_footer or "")[:300]
                         current_messages = current_messages + [
                             {"role": "assistant", "content": _assistant_echo},
-                            {"role": "user", "content": _tool_footer(
-                                "sheet", f"Sheet tool error: {str(_sh_err)[:500]}",
-                            )},
+                            {"role": "user", "content": _sh_footer},
                         ]
                     except Exception as _sh_err:
-                        _dlog("agent_sheet_error", session_id=session_id,
-                              error=str(_sh_err)[:300])
+                        import traceback as _tb_sheet
+                        _tb = _tb_sheet.format_exc()[:1500]
+                        _dlog(
+                            "agent_sheet_error",
+                            session_id=session_id,
+                            user_id=user_id,
+                            turn=_turn,
+                            error_type=type(_sh_err).__name__,
+                            action=str(_sheet_req.get("action") or ""),
+                            file=str(_sheet_req.get("file") or _sheet_req.get("filename") or ""),
+                            traceback=_tb,
+                            error=str(_sh_err)[:300],
+                        )
+                        _sh_footer = _tool_footer(
+                            "sheet",
+                            f"Sheet request failed ({type(_sh_err).__name__}): {str(_sh_err)[:300]}. "
+                            "Check the request shape against the examples in the tool description.",
+                        )
+                        _dispatch_result_chars = len(_sh_footer or "")
+                        _dispatch_result_preview = (_sh_footer or "")[:300]
                         current_messages = current_messages + [
                             {"role": "assistant", "content": _assistant_echo},
-                            {"role": "user", "content": _tool_footer(
-                                "sheet",
-                                f"Sheet request failed: {str(_sh_err)[:200]}. "
-                                "Try inspect with a smaller scope.",
-                            )},
+                            {"role": "user", "content": _sh_footer},
                         ]
+                    finally:
+                        _dlog(
+                            "agent_tool_dispatch_end",
+                            session_id=session_id,
+                            user_id=user_id,
+                            turn=_turn,
+                            kind=_kind,
+                            duration_ms=int((_dispatch_time.monotonic() - _dispatch_t0) * 1000),
+                            ok=_dispatch_ok,
+                            result_chars=_dispatch_result_chars,
+                            result_preview=_dispatch_result_preview,
+                        )
                     continue
 
                 if _kind == "history":
@@ -4807,9 +4865,15 @@ async def run_natural_pipeline_stream(
             # A question is done on the first prose answer. An edit request
             # still gets one nudge, then stops.
             if not _has_edits_or_plan and full_response.strip():
-                if not _wants_edit or (_ran_terminal_tool and _stop_after_command):
+                if (
+                    not _wants_edit
+                    or (_ran_terminal_tool and _stop_after_command)
+                    or (_ran_sheet_tool and not _has_edits_or_plan)
+                ):
                     _dlog(
-                        "agent_loop_terminal_answer_exit" if _ran_terminal_tool else "agent_loop_question_answer_exit",
+                        "agent_loop_terminal_answer_exit" if _ran_terminal_tool
+                        else "agent_loop_sheet_answer_exit" if _ran_sheet_tool
+                        else "agent_loop_question_answer_exit",
                         session_id=session_id, user_id=user_id, turn=_turn,
                         response_len=len(full_response))
                     break
@@ -6518,9 +6582,15 @@ async def run_natural_pipeline_stream(
             elif not skipped_changes_struct:
                 # A question that was answered in prose is not a failed edit.
                 # The notice is only for a turn the user asked to change code.
-                if not _wants_edit or (_ran_terminal_tool and _stop_after_command):
+                if (
+                    not _wants_edit
+                    or (_ran_terminal_tool and _stop_after_command)
+                    or (_ran_sheet_tool and not skipped_changes_struct)
+                ):
                     _dlog(
-                        "no_edits_terminal_silent" if _ran_terminal_tool else "no_edits_question_silent",
+                        "no_edits_terminal_silent" if _ran_terminal_tool
+                        else "no_edits_sheet_silent" if _ran_sheet_tool
+                        else "no_edits_question_silent",
                         session_id=session_id, user_id=user_id,
                         response_len=len(full_response),
                         normal_buf_len=len(normal_buf),

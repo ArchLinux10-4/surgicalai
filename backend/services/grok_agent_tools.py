@@ -331,13 +331,56 @@ def _schema_request_sheet():
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["inspect", "query", "transform", "edit", "create"],
+                        "enum": ["inspect", "query", "transform", "edit", "create", "batch"],
                     },
                     "file": {"type": "string"},
                     "filename": {"type": "string"},
                     "sql": {"type": "string"},
-                    "ops": {"type": "array", "items": {"type": "object"}},
-                    "sheets": {"type": "array", "items": {"type": "object"}},
+                    "requests": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "For action batch: up to 4 inspect/query sub-requests.",
+                    },
+                    "ops": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": {
+                                    "type": "string",
+                                    "enum": ["set_cells", "append_rows", "add_sheet", "rename_sheet"],
+                                },
+                                "sheet": {"type": "string"},
+                                "cells": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "cell": {"type": "string"},
+                                            "value": {},
+                                        },
+                                    },
+                                },
+                                "rows": {"type": "array", "items": {"type": "array"}},
+                                "name": {"type": "string"},
+                                "from": {"type": "string"},
+                                "to": {"type": "string"},
+                            },
+                        },
+                    },
+                    "sheets": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "columns": {"type": "array", "items": {}},
+                                "headers": {"type": "array", "items": {}},
+                                "rows": {"type": "array", "items": {"type": "array"}},
+                                "cells": {},
+                            },
+                        },
+                    },
                     "sheet_name": {"type": "string"},
                     "allow_lossy": {"type": "boolean"},
                     "offset": {"type": "integer"},
@@ -1372,6 +1415,37 @@ def _merge_same_context(kept_kind: str, kept_body: str, name: str, args) -> str 
                 terms.append(text)
         old["terms"] = terms
         return _json.dumps(old)
+    if kind == "sheet" and isinstance(old, dict) and isinstance(new, dict):
+        ro = {"inspect", "query"}
+        old_action = str(old.get("action") or "").lower()
+        new_action = str(new.get("action") or "").lower()
+        if old_action not in ro or new_action not in ro:
+            return None
+
+        def _normalize_sheet_body(d: dict) -> dict:
+            act = str(d.get("action") or "").lower()
+            if act == "batch":
+                reqs = d.get("requests") or []
+                return {"action": "batch", "requests": list(reqs) if isinstance(reqs, list) else []}
+            if act in ro:
+                return d
+            return d
+
+        old_n = _normalize_sheet_body(old)
+        if old_n.get("action") == "batch":
+            merged_reqs = list(old_n.get("requests") or [])
+        else:
+            merged_reqs = [old_n]
+        cand = _normalize_sheet_body(new)
+        if cand.get("action") == "batch":
+            for item in cand.get("requests") or []:
+                if isinstance(item, dict) and item not in merged_reqs and len(merged_reqs) < 4:
+                    merged_reqs.append(item)
+        elif cand not in merged_reqs and len(merged_reqs) < 4:
+            merged_reqs.append(cand)
+        if len(merged_reqs) == 1:
+            return _json.dumps(merged_reqs[0])
+        return _json.dumps({"action": "batch", "requests": merged_reqs[:4]})
     return None
 
 

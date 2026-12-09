@@ -517,6 +517,24 @@ def test_every_public_fn_logs():
         assert expected in events, f"missing log {expected}"
 
 
+def test_translate_two_sheet_reads_merge():
+    inspect_a = json.dumps({"action": "inspect", "file": "a.xlsx"})
+    query_b = json.dumps({"action": "query", "file": "a.xlsx", "sql": "SELECT 1"})
+    merged = gat._merge_same_context(
+        "sheet", inspect_a, gat.TOOL_REQUEST_SHEET, json.loads(query_b),
+    )
+    assert merged
+    body = json.loads(merged)
+    assert body["action"] == "batch"
+    assert len(body["requests"]) == 2
+
+
+def test_translate_sheet_write_not_merged():
+    inspect_a = json.dumps({"action": "inspect", "file": "a.xlsx"})
+    edit_b = {"action": "edit", "file": "a.xlsx", "ops": []}
+    assert gat._merge_same_context("sheet", inspect_a, gat.TOOL_REQUEST_SHEET, edit_b) is None
+
+
 def test_read_browser_is_off_unless_enabled_and_maps_to_browser_kind():
     off = {t["function"]["name"] for t in gat.build_grok_agent_tools("agent")}
     on = {t["function"]["name"] for t in gat.build_grok_agent_tools("ask", browser_enabled=True)}

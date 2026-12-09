@@ -327,9 +327,13 @@ def sheet_text(form="tag") -> str:
         )
     else:
         examples = (
-            'request_sheet action inspect file "budget.xlsx". '
-            'request_sheet action query with sql "SELECT * FROM budget LIMIT 10". '
-            'request_sheet action edit with ops set_cells.'
+            '{"action":"inspect","file":"budget.xlsx"}\n'
+            '{"action":"query","file":"budget.xlsx","sql":"SELECT * FROM budget LIMIT 10"}\n'
+            '{"action":"edit","file":"budget.xlsx","ops":[{"op":"set_cells","sheet":"Sheet1","cells":[{"cell":"B10","value":{"f":"=SUM(B2:B9)"}}]}]}\n'
+            '{"action":"edit","file":"budget.xlsx","ops":[{"op":"set_cells","cells":{"A1":"January","B1":"February"}}]}\n'
+            '{"action":"create","filename":"report.xlsx","sheets":[{"name":"Data","columns":["id"],"rows":[[1]]}]}\n'
+            '{"action":"create","filename":"headers.xlsx","sheets":[{"name":"Sheet1","headers":["Month"],"cells":{"A2":"January"}}]}\n'
+            "cells may also be an object like {\"A1\": value}."
         )
     return body + "\n" + examples
 
