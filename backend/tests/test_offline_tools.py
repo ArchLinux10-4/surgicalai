@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import json
 import sys
 import threading
@@ -14,6 +15,7 @@ if str(_BACKEND) not in sys.path:
 
 from services.offline import offline_tools as ot
 from services.offline.offline_tools import (
+    _offline_git_refusal,
     build_local_tools,
     merge_system_messages,
     ollama_stream_chunks,
@@ -21,6 +23,16 @@ from services.offline.offline_tools import (
     to_ollama_messages,
 )
 from services.grok_agent_tools import TOOL_LOCAL, TOOL_REQUEST_FILE, TOOL_WRITE_NEW_FILE
+
+_OFFLINE_ALLOWED = {
+    "request_file", "request_search", "request_repo", TOOL_LOCAL,
+    "git_cli", TOOL_WRITE_NEW_FILE,
+}
+_FORBIDDEN_OFFLINE = {
+    "write_surgical_edit", "write_edit_plan", "aws_cli", "request_github",
+    "request_web_search", "request_mcp", "read_browser", "run_process",
+    "report_blocked", "show_diagram",
+}
 
 
 def test_to_ollama_messages_tool_shape():
@@ -194,7 +206,7 @@ def test_run_local_tool_loop_file_then_answer(monkeypatch):
         ollama_num_ctx="16384",
     )
     monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
-    monkeypatch.setattr("services.local_exec.local_available", lambda _u: False)
+    monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
     monkeypatch.setattr(
         "services.grok_ask_plan_native._dispatch_context_request",
         lambda *a, **k: "file contents here",
@@ -224,7 +236,7 @@ def test_run_local_tool_loop_fail_soft_round_one(monkeypatch):
         ollama_num_ctx="16384",
     )
     monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
-    monkeypatch.setattr("services.local_exec.local_available", lambda _u: False)
+    monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
 
     state = {"n": 0}
 
@@ -321,3 +333,240 @@ def test_offline_routing_new_file_vs_rewrite(monkeypatch):
 def test_asks_for_new_file():
     assert ot.asks_for_new_file("please create a utils module")
     assert not ot.asks_for_new_file("fix the bug")
+
+
+def test_offline_tool_names_by_flags():
+    for mode in ("ask", "edit"):
+        for repo_enabled, local_enabled, git_enabled in itertools.product(
+            (False, True), repeat=3,
+        ):
+            tools = build_local_tools(
+                mode,
+                repo_enabled=repo_enabled,
+                local_enabled=local_enabled,
+                git_enabled=git_enabled,
+            )
+            names = {t["function"]["name"] for t in tools}
+            assert names <= _OFFLINE_ALLOWED
+            assert "request_file" in names and "request_search" in names
+            assert ("request_repo" in names) == repo_enabled
+            assert (TOOL_LOCAL in names) == local_enabled
+            assert ("git_cli" in names) == git_enabled
+            assert (TOOL_WRITE_NEW_FILE in names) == (mode == "edit")
+            assert not names & _FORBIDDEN_OFFLINE
+            if TOOL_LOCAL in names:
+                local = next(t for t in tools if t["function"]["name"] == TOOL_LOCAL)
+                enum = local["function"]["parameters"]["properties"]["action"]["enum"]
+                assert "write" not in enum
+
+
+def test_offline_git_refusal():
+    assert _offline_git_refusal("git status") is None
+    assert _offline_git_refusal("git diff HEAD~1") is None
+    assert _offline_git_refusal("git log -n 3") is None
+    assert _offline_git_refusal("git fetch origin") is not None
+    assert _offline_git_refusal("git add .") is not None
+    assert _offline_git_refusal("git commit -m x") is not None
+    assert _offline_git_refusal("git push") is not None
+    assert _offline_git_refusal("git -C x status") is not None
+    assert _offline_git_refusal("gh pr create") is not None
+    assert _offline_git_refusal("git status; rm -rf x") is not None
+    assert _offline_git_refusal("") is not None
+
+
+def test_loop_rejects_unoffered_tool(monkeypatch):
+    srv, base = _start_fake_ollama([
+        [
+            {
+                "message": {
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "name": "request_github",
+                                "arguments": {"tool": "list_prs", "args": {}},
+                            }
+                        }
+                    ]
+                },
+                "done": True,
+                "done_reason": "tool_calls",
+                "prompt_eval_count": 50,
+            },
+        ],
+        [
+            {"message": {"content": "ok"}, "done": True, "done_reason": "stop"},
+        ],
+    ])
+    _settings(
+        monkeypatch,
+        architect_model="ollama:qwen3.8:27b",
+        ollama_model="qwen3.8:27b",
+        ollama_base_url=base,
+        ollama_num_ctx="16384",
+    )
+    monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
+    monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
+
+    def _boom(*a, **k):
+        raise AssertionError("_dispatch_context_request must not run")
+
+    monkeypatch.setattr(
+        "services.grok_ask_plan_native._dispatch_context_request", _boom,
+    )
+
+    asyncio.run(_collect(run_local_tool_loop(
+        mode="ask",
+        messages=[{"role": "user", "content": "list prs"}],
+        session_files=[],
+        session_id="s1",
+        user_id="u1",
+    )))
+    msgs = srv.last_payload.get("messages") or []
+    tool_text = json.dumps(msgs)
+    assert "request_github" in tool_text and "Unknown tool" in tool_text
+    srv.shutdown()
+
+
+def test_runlocal_default_on_for_offline(monkeypatch):
+    script = [[
+        {"message": {"content": "hi"}, "done": True,
+         "done_reason": "stop", "prompt_eval_count": 10},
+    ]]
+
+    def _run(repo_on, helper_on):
+        srv, base = _start_fake_ollama(list(script))
+        _settings(
+            monkeypatch,
+            architect_model="ollama:qwen3.8:27b",
+            ollama_model="qwen3.8:27b",
+            ollama_base_url=base,
+            ollama_num_ctx="16384",
+            local_agent_tools="false",
+        )
+        monkeypatch.setattr(
+            "services.repo_tools.session_repo",
+            lambda _sid: {"root_path": "/tmp/x"} if repo_on else None,
+        )
+        monkeypatch.setattr(
+            "services.local_exec.local_helper_ready", lambda: helper_on,
+        )
+        monkeypatch.setattr(
+            "services.git_cli.git_agent_tools_enabled", lambda: False,
+        )
+        asyncio.run(_collect(run_local_tool_loop(
+            mode="ask",
+            messages=[{"role": "user", "content": "hi"}],
+            session_files=[],
+            session_id="s1",
+            user_id="u1",
+        )))
+        tools = srv.last_payload.get("tools") or []
+        names = {t["function"]["name"] for t in tools}
+        srv.shutdown()
+        return names
+
+    assert TOOL_LOCAL in _run(True, True)
+    assert TOOL_LOCAL not in _run(False, True)
+    assert TOOL_LOCAL not in _run(True, False)
+
+
+def test_loop_runs_git_and_local_read_only(monkeypatch):
+    recorded = {"git": [], "local": []}
+
+    async def _fake_git(command, mode, calls_so_far, client_inbox, **kwargs):
+        recorded["git"].append(mode)
+        yield {"type": "git_done", "note": "g", "counted": False}
+
+    async def _fake_local(body, mode, calls_so_far, client_inbox, **kwargs):
+        recorded["local"].append(mode)
+        yield {"type": "local_done", "note": "l", "counted": False}
+
+    srv, base = _start_fake_ollama([
+        [{
+            "message": {
+                "tool_calls": [{
+                    "function": {
+                        "name": "git_cli",
+                        "arguments": {"command": "git status"},
+                    },
+                }],
+            },
+            "done": True,
+            "done_reason": "tool_calls",
+            "prompt_eval_count": 40,
+        }],
+        [{
+            "message": {
+                "tool_calls": [{
+                    "function": {
+                        "name": TOOL_LOCAL,
+                        "arguments": {"action": "exec", "command": "pwd"},
+                    },
+                }],
+            },
+            "done": True,
+            "done_reason": "tool_calls",
+            "prompt_eval_count": 50,
+        }],
+        [{"message": {"content": "done"}, "done": True, "done_reason": "stop"}],
+    ])
+    _settings(
+        monkeypatch,
+        architect_model="ollama:qwen3.8:27b",
+        ollama_model="qwen3.8:27b",
+        ollama_base_url=base,
+        ollama_num_ctx="16384",
+    )
+    monkeypatch.setattr(
+        "services.repo_tools.session_repo",
+        lambda _sid: {"root_path": "/tmp/repo"},
+    )
+    monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: True)
+    monkeypatch.setattr("services.git_cli.git_agent_tools_enabled", lambda: True)
+    monkeypatch.setattr("services.git_cli.resolve_git_call", _fake_git)
+    monkeypatch.setattr("services.local_exec.resolve_local_call", _fake_local)
+    monkeypatch.setattr(
+        "services.grok_ask_plan_native._dispatch_context_request",
+        lambda *a, **k: "skip",
+    )
+
+    asyncio.run(_collect(run_local_tool_loop(
+        mode="edit",
+        messages=[{"role": "user", "content": "inspect"}],
+        session_files=[],
+        session_id="s1",
+        user_id="u1",
+    )))
+    srv.shutdown()
+    assert recorded["git"] == ["ask"]
+    assert recorded["local"] == ["ask"]
+
+
+async def _drain_local(gen):
+    out = []
+    async for item in gen:
+        out.append(item)
+    return out
+
+
+def test_local_exec_default_unchanged(monkeypatch):
+    import services.local_exec as le
+
+    monkeypatch.setattr(le, "local_agent_enabled", lambda: False)
+    events = asyncio.run(_drain_local(le.resolve_local_call(
+        "action: exec\ncommand: ls",
+        "edit",
+        0,
+        None,
+    )))
+    assert events and events[0].get("note") == "The local tool is off."
+
+    monkeypatch.setattr(le, "local_helper_ready", lambda: True)
+    events2 = asyncio.run(_drain_local(le.resolve_local_call(
+        "action: exec\ncommand: ls",
+        "edit",
+        0,
+        None,
+        force_enabled=True,
+    )))
+    assert all(e.get("note") != "The local tool is off." for e in events2)

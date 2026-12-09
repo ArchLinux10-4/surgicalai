@@ -24,8 +24,8 @@ Overflow, community reports) shows these break down at the 7B scale:
 2. **Tool-calling / function-calling** — only for catalog models with
    `tools=True` (currently Qwen3.8 27B). Smaller local models stay on plain
    chat with no tools. The tool loop uses Ollama's native `/api/chat` API,
-   read-only exec/git where gated, and proposal cards for new files — not
-   in-place edits to existing files.
+   enforced read-only local/git execution, and proposal cards for new files —
+   not in-place edits to existing files.
 3. **SEARCH/REPLACE diff-style edits** — not used. Aider's own leaderboard
    defaults small/local models to whole-file format rather than diffs;
    quantized 7B builds have been observed echoing SEARCH/REPLACE
@@ -46,3 +46,34 @@ Overflow, community reports) shows these break down at the 7B scale:
 `ollama_enabled`, `ollama_base_url`, `ollama_model` — configurable from
 Settings → Models tab. Falls back to Ollama only when no cloud API key is
 configured (existing `_should_use_ollama()` behavior, unchanged).
+
+## Tool allowlist (Qwen3.8 27B only)
+
+**Offered:** `request_file`, `request_search`; `request_repo` when a folder is
+open; `run_local` (read-only exec/read/list, no `write` action) when a folder is
+open **and** the Mac local helper is running — **on by default for offline**
+(independent of Settings → `local_agent_tools`, which still defaults off and
+only governs Claude/Grok/GPT); `git_cli` limited to
+`status`, `diff`, `log`, `show`, `blame`, `ls-files`, `rev-parse` when git
+tools are enabled in settings; `write_new_file` in Edit mode only (user
+reviews before save).
+
+**Excluded:** surgical edits, edit plans, GitHub/web/MCP/AWS/browser/process
+tools, mutating git, and anything that needs network credentials outside the
+open folder.
+
+**Enforcement:** schema filter in `build_local_tools`; reject tool names not
+in the offered set before dispatch; git/local always run in ask-level read-only
+mode inside the offline loop; git subcommands pre-filtered to the seven above
+(no `fetch`, no `gh`).
+
+**Evidence (short):** Ollama library `tools` label means the server accepts a
+`tools` array, not that small models are reliable. BFCL V3 multi-turn function
+calling: Qwen2.5-Coder-7B ~8%, Qwen2.5-Coder-14B ~5%, Qwen3-14B ~37% (keeps 7B
+and custom 14B tool-free). Qwen3.8-27B: vendor-claimed tool/agent support, not
+independently measured on BFCL here. Aider leaderboard: local models use
+whole-file edits, not SEARCH/REPLACE diffs.
+
+**Helper caveat:** The packaged Mac app does not start the local helper
+(`scripts/install-folder-helper.sh`). Without it, `run_local` is simply not
+offered; other offline tools still work.
