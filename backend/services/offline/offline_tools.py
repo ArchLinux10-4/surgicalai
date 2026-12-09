@@ -5,6 +5,7 @@ import asyncio
 import copy
 import json
 import re
+import shlex
 import time
 from types import SimpleNamespace as ns
 from typing import AsyncIterator, Iterator, Optional
@@ -40,6 +41,13 @@ MAX_ROUNDS = 12
 DEADLINE_S = 600
 MAX_NEW_FILES = 10
 CTX_GUARD = 0.75
+
+# Shared git/local executors only refuse mutating commands in ask/plan.
+_EXEC_MODE = "ask"
+
+_OFFLINE_GIT_READ = frozenset(
+    {"status", "diff", "log", "show", "blame", "ls-files", "rev-parse"}
+)
 
 QWEN_LOCAL_SAMPLING = {"temperature": 0.7, "top_p": 0.8, "top_k": 20}
 
@@ -359,6 +367,20 @@ def _validate_new_file(
     return None
 
 
+def _offline_git_refusal(command: str) -> Optional[str]:
+    from services.git_cli import normalize_git_command
+    try:
+        argv = shlex.split(normalize_git_command(command))
+    except ValueError:
+        return "Command could not be parsed."
+    if len(argv) < 2 or argv[0] != "git" or argv[1] not in _OFFLINE_GIT_READ:
+        return (
+            "Offline mode allows only: git status, diff, log, show, blame, "
+            "ls-files, rev-parse."
+        )
+    return None
+
+
 async def _plain_ollama_answer(
     messages: list,
     model: str,
@@ -413,8 +435,8 @@ async def run_local_tool_loop(
         except Exception:
             git_enabled = False
     try:
-        from services.local_exec import local_available
-        local_enabled = bool(local_available(user_id))
+        from services.local_exec import local_helper_ready
+        local_enabled = bool(repo_enabled and local_helper_ready())
     except Exception:
         local_enabled = False
 
@@ -542,9 +564,25 @@ async def run_local_tool_loop(
                 break
 
             calls = acc.finalize()
+            _offered = [c for c in calls if c.get("name") in tool_name_set]
+            _rejected = {
+                c["id"]: (
+                    f"Unknown tool `{c.get('name') or '(none)'}`. "
+                    "Use only the provided tools."
+                )
+                for c in calls
+                if c.get("name") not in tool_name_set
+            }
+            if _rejected:
+                _log(
+                    "local_tool_unoffered_rejected",
+                    turn=tool_round,
+                    tool_names=[c.get("name") for c in calls if c["id"] in _rejected],
+                )
             translated = translate_tool_calls(
-                calls, dlog=dlog, session_id=session_id, user_id=user_id,
+                _offered, dlog=dlog, session_id=session_id, user_id=user_id,
             )
+            translated.results_by_id.update(_rejected)
 
             context_result = None
             _tool_open = None
@@ -556,27 +594,32 @@ async def run_local_tool_loop(
                 if tag_kind == "git":
                     from services.git_cli import resolve_git_call
                     _git_done = {"note": "", "counted": False}
-                    async for _git_ev in resolve_git_call(
-                        str(body or "").strip(), mode, git_calls, None,
-                        user_id=user_id, dlog=dlog, session_id=session_id or "",
-                    ):
-                        if _git_ev.get("type") == "git_done":
-                            _git_done = _git_ev
-                        else:
-                            _o = _tracker.observe(_git_ev)
-                            if _o:
-                                yield _sse(_o)
-                            yield _sse(_git_ev)
-                    if _git_done.get("counted"):
-                        git_calls += 1
-                    context_result = _git_done.get("note") or ""
+                    _refusal = _offline_git_refusal(str(body or "").strip())
+                    if _refusal:
+                        context_result = _refusal
+                    else:
+                        async for _git_ev in resolve_git_call(
+                            str(body or "").strip(), _EXEC_MODE, git_calls, None,
+                            user_id=user_id, dlog=dlog, session_id=session_id or "",
+                        ):
+                            if _git_ev.get("type") == "git_done":
+                                _git_done = _git_ev
+                            else:
+                                _o = _tracker.observe(_git_ev)
+                                if _o:
+                                    yield _sse(_o)
+                                yield _sse(_git_ev)
+                        if _git_done.get("counted"):
+                            git_calls += 1
+                        context_result = _git_done.get("note") or ""
                 elif tag_kind == "local":
                     from services.local_exec import resolve_local_call
                     _local_done = {"note": "", "counted": False}
                     async for _local_ev in resolve_local_call(
-                        str(body or ""), mode, local_calls, None,
+                        str(body or ""), _EXEC_MODE, local_calls, None,
                         user_id=user_id, dlog=dlog, session_id=session_id or "",
                         root=repo_root,
+                        force_enabled=True,
                     ):
                         if _local_ev.get("type") == "local_done":
                             _local_done = _local_ev

@@ -71,16 +71,13 @@ def _helper_base() -> str:
     return _helper_url()
 
 
-def local_available(user_id: str = "") -> bool:
-    """Tool is offered only on a local install with the helper up."""
-    del user_id
+def local_helper_ready() -> bool:
+    """Hosted check, token file and helper reachable. Ignores local_agent_tools."""
     try:
         from database import USE_POSTGRES
         if USE_POSTGRES:
             return False
     except Exception:
-        return False
-    if not local_agent_enabled():
         return False
     if not _token_path().is_file():
         return False
@@ -89,6 +86,14 @@ def local_available(user_id: str = "") -> bool:
         return bool(helper_reachable())
     except Exception:
         return False
+
+
+def local_available(user_id: str = "") -> bool:
+    """Tool is offered only on a local install with the helper up."""
+    del user_id
+    if not local_agent_enabled():
+        return False
+    return local_helper_ready()
 
 
 def _ask_plan(mode: str) -> bool:
@@ -715,6 +720,7 @@ async def resolve_local_call(
     session_id: str = "",
     root: str = "",
     timeout: float = 180,
+    force_enabled: bool = False,
 ):
     """Yield SSE payloads, then one local_done dict."""
     try:
@@ -722,7 +728,7 @@ async def resolve_local_call(
         hosted = bool(USE_POSTGRES)
     except Exception:
         hosted = False
-    if hosted or not local_agent_enabled():
+    if hosted or not (force_enabled or local_agent_enabled()):
         yield {
             "type": "local_done",
             "run": False,
@@ -792,7 +798,7 @@ async def resolve_local_call(
             "waited_s": round(waited, 3),
         }
         return
-    if not local_available(user_id):
+    if not (local_helper_ready() if force_enabled else local_available(user_id)):
         yield {
             "type": "local_done",
             "run": False,
