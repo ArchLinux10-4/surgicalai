@@ -52,7 +52,7 @@ configured (existing `_should_use_ollama()` behavior, unchanged).
 **Offered:** `request_file`, `request_search`; `request_repo` when a folder is
 open; `run_local` (read-only exec/read/list, no `write` action) when a folder is
 open **and** the Mac local helper is running — **on by default for offline**
-(independent of Settings → `local_agent_tools`, which still defaults off and
+(independent of Settings → `local_agent_tools`, which defaults on and
 only governs Claude/Grok/GPT); `git_cli` limited to
 `status`, `diff`, `log`, `show`, `blame`, `ls-files`, `rev-parse` when git
 tools are enabled in settings; `write_new_file` in Edit mode only (user

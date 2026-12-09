@@ -135,8 +135,8 @@ export function SettingsModal() {
     // per-message "Research" checkbox in the chat composer, so this toggle
     // is scoped to "on by default for Ask/Plan" only.
     web_search_enabled: false,
-    git_agent_tools: false,
-    local_agent_tools: false,
+    git_agent_tools: true,
+    local_agent_tools: true,
     qa_enabled: true,
     qa_auto_fix_rounds: 1,
     qa_diff_first: true,
@@ -246,8 +246,8 @@ export function SettingsModal() {
         ollama_base_url: (settings as any).ollama_base_url || 'http://localhost:11434',
         ollama_model: (settings as any).ollama_model || 'qwen2.5-coder:7b',
         web_search_enabled: (settings as any).web_search_enabled || false,
-        git_agent_tools: (settings as any).git_agent_tools || false,
-        local_agent_tools: (settings as any).local_agent_tools || false,
+        git_agent_tools: (settings as any).git_agent_tools !== false,
+        local_agent_tools: (settings as any).local_agent_tools !== false,
         qa_enabled: (settings as any).qa_enabled !== false,
         qa_auto_fix_rounds: Number((settings as any).qa_auto_fix_rounds ?? 1),
         qa_diff_first: (settings as any).qa_diff_first !== false,
@@ -855,7 +855,7 @@ export function SettingsModal() {
                     <div>
                       <div className="text-sm font-medium text-ink">Let agents use my computer</div>
                       <div className="text-xs text-muted mt-0.5">
-                        Off until you turn it on. Reads run immediately. Changes, installs, deletes,
+                        On by default. Reads run immediately. Changes, installs, deletes,
                         and anything outside the open folder ask you first.
                         {localHelper === false ? ' The Mac helper is not running.' : ''}
                         {localHelper === true ? ' The Mac helper is running.' : ''}

@@ -16,6 +16,8 @@ extraResources:
     to: frontend/dist
   - from: build/Ollama.app
     to: Ollama.app
+  - from: build/helper
+    to: helper
 afterPack: scripts/adhoc-sign.cjs
 mac:
   target:

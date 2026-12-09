@@ -48,10 +48,10 @@ _REDIRECT = {"git", "gh", "aws"}
 
 
 def local_agent_enabled() -> bool:
-    """True when the user turned the tool on. Default off."""
+    """True unless the user turned the tool off. Default on."""
     try:
         from database import get_setting
-        raw = get_setting("local_agent_tools", "false")
+        raw = get_setting("local_agent_tools", "true")
     except Exception:
         raw = os.environ.get("LOCAL_AGENT_TOOLS", "")
     return str(raw or "").strip().lower() in ("1", "true", "yes", "on")
