@@ -2,14 +2,39 @@
 
 Read this before you merge, release, or tell anyone a change is "live". **Merging to `main` does not update every copy of the app.** There are four ways SurgicalAI runs, and each one picks up changes differently.
 
+**For coding agents:** If the user asks to **deploy**, **ship**, or **release**, do **not** stop after merge and hosted auto-deploy. Unless the work is explicitly [hosted-only](#hosted-only-ship-rare), treat deploy as the [full product ship](#full-product-ship-default-for-most-prs) checklist (hosted **and** Mac). Saying "deployed" after only a PR merge is wrong for almost every feature change.
+
 | Target | What it is | How it gets new code |
 |---|---|---|
-| Hosted web | Frontend on **Vercel**, backend on **Railway**, Postgres | Deploy of `main` on each platform (see [Hosted web](#hosted-web-vercel--railway)) |
-| Mac app | Packaged `.app` with its own Python and frontend | **Only** a new GitHub Release (`mac-vX.Y.Z`) with a `.dmg` ([AGENTS.md](AGENTS.md)) |
+| Hosted web | Frontend on **Vercel**, backend on **Railway**, Postgres | Auto-deploy when `main` updates (see [Hosted web](#hosted-web-vercel--railway)) — **not sufficient for Mac users** |
+| Mac app | Packaged `.app` with its own Python and frontend | **Only** a new GitHub Release (`mac-vX.Y.Z`) with a `*-arm64.dmg` — **Help → Check for Updates** does not see merge-to-`main` ([Mac app](#mac-app), [AGENTS.md](AGENTS.md)) |
 | Docker (local) | `docker-compose.yml` on the developer's Mac | `./docker-pull-github-and-rebuild.sh` or `./docker-rebuild-local.sh` |
 | Unpackaged local | `./start.sh`, `./start-dev.sh`, `./desktop.sh` | Pull `main` and restart |
 
-Pick the row that matches the change. A backend fix usually needs the hosted deploy **and** a Mac release.
+Pick every row that must change. **Any change under `backend/`, `frontend/`, or `desktop/` that users should experience requires both hosted web and a Mac release**, because the `.app` bundles backend + frontend inside the dmg.
+
+## Full product ship (default for most PRs)
+
+Use this when the change touches `backend/`, `frontend/`, or `desktop/` (features, fixes, agent tools, UI, config defaults, etc.). **Both tracks are required** unless [hosted-only](#hosted-only-ship-rare) applies.
+
+| Step | Hosted web | Mac app |
+|---:|---|---|
+| 1 | Branch + PR; do not push to `main` directly | Same PR (version bump can be same PR or a fast-follow commit on `main`) |
+| 2 | Pre-merge checks ([below](#before-you-merge-all-targets)) | Same |
+| 3 | Merge to `main` | Merge version bump to `main` (`desktop/package.json` strictly above latest `mac-v*`) |
+| 4 | Wait for Vercel + Railway deploy; `curl …/api/health` | `./scripts/build-mac-app.sh --release` on Apple Silicon, clean tree on `origin/main` |
+| 5 | Smoke the feature on the Vercel site | `gh release create mac-vX.Y.Z …dmg --latest=false` ([Mac app](#mac-app)) |
+| 6 | — | Verify **Help → Check for Updates** from an older installed build |
+
+Do not mark the task done until **both** the health check **and** the updater (or an explicit user waiver of Mac) are satisfied.
+
+## Hosted-only ship (rare)
+
+Use this **only** when packaged users cannot be affected — for example Railway-only env var toggles with no code change, or docs/scripts outside the app bundle. **Not** for normal `backend/` / `frontend/` code changes: the Mac app copies those trees into the dmg at build time.
+
+1. Branch, PR, merge to `main`.
+2. Confirm Vercel + Railway deploy; `curl …/api/health`.
+3. State clearly that **Mac users are unchanged** until a separate Mac release.
 
 ## The hosted/local split (read first)
 
@@ -115,15 +140,16 @@ These pick up `main` after a pull and restart. No release is needed.
 
 ## Quick decision guide
 
-- Changed only `backend/` or `frontend/` for the web app: merge, then confirm the Vercel and Railway deploys and check `/api/health`.
-- Changed anything a packaged user should get (backend, frontend, or `desktop/`): also do the Mac release.
-- Added a DB table or column: make it additive in both `_init_sqlite` and `_init_postgres`, and run `tests/test_update_preserves_data.py`.
+- **Default:** touched `backend/`, `frontend/`, or `desktop/` → [full product ship](#full-product-ship-default-for-most-prs) (hosted + Mac). Merging alone is not deploy.
+- **Exception:** [hosted-only](#hosted-only-ship-rare) — document why Mac does not apply.
+- Added a DB table or column: make it additive in both `_init_sqlite` and `_init_postgres`, and run `tests/test_update_preserves_data.py` (Mac updates preserve user data under `~/Library/Application Support/surgicalai-desktop/.surgicalai`).
 - Added a new SSE event name: add it to both `backend/services/stream_events.py` and `frontend/src/api/streamEvents.ts` (a parity test compares them).
-- Added or changed a tool: update the wiring parity tests (`test_agent_tool_spec.py`) and the pipeline manifests.
+- Added or changed a tool: update the wiring parity tests (`test_agent_tool_spec.py`) and the pipeline manifests; assume Mac needs a release too.
 
 ## Do not
 
-- Say a feature is deployed because a PR merged.
+- Say a feature is deployed because a PR merged (hosted may be live; **Mac is not** without `mac-v*` + dmg).
+- Run only the Railway/Vercel steps when the change lives in `backend/` or `frontend/` and users run the **packaged Mac app**.
 - Re-use a `mac-v` tag or a version number that already has a release.
 - Set `DATABASE_URL` or `JWT_SECRET` for local installs.
 - Run `scripts/refactor_gate.sh` or the full test suite for a small change.
