@@ -371,15 +371,11 @@ from .smart_pipeline import (  # noqa: F401
     _fetch_semantic_context,
     _find_script_close_line,
     _is_script_injection_issue,
-    _run_claude_direct_rewrite,
-    _run_gpt_direct_rewrite,
     analyze_and_plan,
     analyze_and_plan_stream,
     analyze_multi_file,
     run_architect,
-    run_file_creator,
     run_impact_analysis,
-    run_smart_pipeline_stream,
     run_surgeon,
 )
 

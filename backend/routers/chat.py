@@ -1722,7 +1722,7 @@ async def smart_stream(req: dict, request: Request):
     Loads session files from DB, auto-routes to surgical edit or chat response.
     """
     from fastapi.responses import StreamingResponse
-    from services.pipeline import run_natural_pipeline_stream, run_smart_pipeline_stream
+    from services.pipeline import run_natural_pipeline_stream
 
     session_id = req.get("session_id")
     message = req.get("message", "")
@@ -2265,8 +2265,6 @@ async def smart_stream(req: dict, request: Request):
         from database import get_setting as _gs
         _arch_model = _gs("architect_model", "gpt-4.1")
         _is_claude = _arch_model.startswith("claude-")
-        _use_natural = True  # All models use natural pipeline (R25)
-
         # ── Agentic task branch ───────────────────────────────────────────
         # Only when (a) using the Claude natural pipeline and (b) the user
         # explicitly asked to break the work into tasks. Otherwise the normal
@@ -2281,8 +2279,7 @@ async def smart_stream(req: dict, request: Request):
 
         _cue_match = wants_task_breakdown(message)
         _dlog("sse_task_gate", session_id=session_id, user_id=current_user_id,
-              force_tasks=force_tasks, cue_match=_cue_match, mode=mode,
-              use_natural=_use_natural)
+              force_tasks=force_tasks, cue_match=_cue_match, mode=mode)
 
         # "agent" mode from the selector is additive with the legacy toggle and
         # the "create tasks" phrase cue — any of the three triggers the branch.
@@ -2428,7 +2425,7 @@ async def smart_stream(req: dict, request: Request):
             from services.offline.offline_pipeline import run_offline_stream
             _pipeline = run_offline_stream
         else:
-            _pipeline = run_natural_pipeline_stream if _use_natural else run_smart_pipeline_stream
+            _pipeline = run_natural_pipeline_stream
         _saved = False
         # Model resolved by the pipeline's own done/error chunk (source of
         # truth — never guessed here). Falls back to configured architect
@@ -2503,9 +2500,6 @@ async def smart_stream(req: dict, request: Request):
                             "phase": "implementing",
                             "tasks": [serialize_plan_task(t) for t in _activated],
                         }) + "\n\n"
-            elif _pipeline is run_smart_pipeline_stream:
-                _pipe_kwargs["steer_inbox"] = getattr(
-                    request.state, "steer_inbox", None)
             async for chunk in _with_heartbeat(_pipeline(**_pipe_kwargs)):
                 _emit_phase_done = False
                 if chunk.startswith("data: "):
