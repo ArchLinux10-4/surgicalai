@@ -158,7 +158,7 @@ Developers who use `./desktop.sh` against Docker on port 8000 are unaffected.
 
 The Docker app cannot run macOS commands by itself. `./docker-rebuild-local.sh` installs a small helper in your user session (`com.surgicalai.folder-helper`). It listens on `127.0.0.1:18765` and is the only process that runs commands or writes files on the Mac.
 
-Turn it on in **Settings → This Mac → Let agents use my computer**. It stays off until you do.
+It is on by default (**Settings → This Mac → Let agents use my computer**); turn it off there any time. The Mac app starts its own copy of the helper when it opens, so the LaunchAgent is only needed for Docker.
 
 What the agent can do, and when it asks:
 
@@ -225,7 +225,7 @@ surgicalai/
 
 ## Git from chat
 
-With an open folder and GitHub connected, the agent can run git on that folder. The classifier and runner are `backend/services/git_cli.py`. Turn it on with `GIT_AGENT_TOOLS=true` or Settings → Git. Reads and commits on a branch other than the default run on their own. Push, opening a pull request, and merging wait for an approval card. `reset --hard`, force push, and rebase are refused.
+With an open folder and GitHub connected, the agent can run git on that folder. The classifier and runner are `backend/services/git_cli.py`. It is on by default; turn it off in Settings → Git. Reads and commits on a branch other than the default run on their own. Push, opening a pull request, and merging wait for an approval card. `reset --hard`, force push, and rebase are refused.
 
 On the hosted web app, the GitHub App installation token is passed only in the environment of that git command. On the Mac app, the token from device sign-in (or, as a fallback, the personal access token from Settings → GitHub) is used the same way. No token is written to `.git/config`. Repo hooks still run. On a Linux Docker host, files created in a bind-mounted folder are owned by the container user. Docker Desktop on macOS maps that back to your user.
 

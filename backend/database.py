@@ -816,7 +816,8 @@ def _seed_defaults_sqlite(cur):
         # Claude-only web research (Ask/Plan mode). New, additive, off by
         # default — see services/claude_web_search.py.
         "web_search_enabled": "false",
-        "local_agent_tools": "false",
+        "local_agent_tools": "true",
+        "git_agent_tools": "true",
         "usage_tracking": "true",
     }
     for k, v in defaults.items():
@@ -1308,7 +1309,8 @@ def _seed_defaults_postgres(conn):
         # Claude-only web research (Ask/Plan mode). New, additive, off by
         # default — see services/claude_web_search.py.
         "web_search_enabled": "false",
-        "local_agent_tools": "false",
+        "local_agent_tools": "true",
+        "git_agent_tools": "true",
         "usage_tracking": "true",
     }
     for k, v in defaults.items():

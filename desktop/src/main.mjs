@@ -31,6 +31,7 @@ import {
   stopBackend,
   waitForHealth,
 } from './server.mjs'
+import { startHelper, stopHelper } from './helper.mjs'
 import {
   addSkippedVersion,
   clearRolledBack,
@@ -381,6 +382,14 @@ async function bootPackaged() {
   }
   backendHealthy = true
 
+  // The agent's command tool needs the Mac helper. Smoke runs must not bind its port.
+  if (!smokeModeActive()) {
+    const helper = await startHelper({ resourcesPath })
+    if (helper.error) {
+      await appendLogLine(logFile, `mac helper not started: ${helper.error}`)
+    }
+  }
+
   if (shouldClearWebCache({ current, last })) {
     try {
       await session.defaultSession.clearCache()
@@ -401,6 +410,7 @@ app.on('before-quit', () => {
     }
   }
   stopBackend()
+  stopHelper()
 })
 app.on('will-quit', () => {
   if (PACKAGED && stateDir) {

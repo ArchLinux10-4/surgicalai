@@ -77,7 +77,7 @@ def git_agent_tools_enabled() -> bool:
     """True when the git_cli tool should be offered. Env or the settings row."""
     try:
         from database import get_setting
-        raw = get_setting("git_agent_tools", "false")
+        raw = get_setting("git_agent_tools", "true")
     except Exception:
         raw = os.environ.get("GIT_AGENT_TOOLS", "")
     return str(raw or "").strip().lower() in ("1", "true", "yes", "on")

@@ -71,6 +71,9 @@ test -d "$T/repo/desktop/build/Ollama.app"
 
 rsync -a --exclude tests --exclude __pycache__ --exclude .venv --exclude '.env*' --exclude '*.db' \
   "$T/repo/backend/" "$T/repo/desktop/build/backend/"
+rm -rf "$T/repo/desktop/build/helper"
+mkdir -p "$T/repo/desktop/build/helper"
+cp "$T/repo/scripts/macos-folder-helper.py" "$T/repo/scripts/local_agent_core.py" "$T/repo/desktop/build/helper/"
 rm -rf "$T/repo/desktop/build/frontend-dist"
 cp -R "$T/repo/frontend/dist" "$T/repo/desktop/build/frontend-dist"
 cp "$T/repo/frontend/public/icon-512.png" "$T/repo/desktop/build/icon.png"
