@@ -3,7 +3,12 @@ from __future__ import annotations
 
 import pytest
 
-from services.sheet_tools import parse_sheet_request, wrap_untrusted, run_sheet_action
+from services.sheet_tools import (
+    SheetToolError,
+    parse_sheet_request,
+    wrap_untrusted,
+    run_sheet_action,
+)
 from tests.sheet_fixtures import clean_workbook_bytes
 
 
@@ -48,3 +53,12 @@ def test_query_sql(monkeypatch):
         },
     )
     assert "East" in body
+
+
+def test_read_only_blocks_writes():
+    with pytest.raises(SheetToolError, match="not available"):
+        run_sheet_action(
+            "sess",
+            {"action": "edit", "file": "a.xlsx", "ops": []},
+            read_only=True,
+        )

@@ -540,10 +540,13 @@ class ToolTracker:
             return out
         return self._guard(go) or []
 
-    def begin_tags(self, sr=None, fr=None, gr=None, hr=None, rr=None):
-        """Start one row per tag match, in search/file/github/history/repo order."""
+    def begin_tags(self, sr=None, fr=None, gr=None, hr=None, rr=None, sh=None):
+        """Start one row per tag match, in search/file/github/history/repo/sheet order."""
         events = []
-        for kind, match in (("search", sr), ("file", fr), ("github", gr), ("history", hr), ("repo", rr)):
+        for kind, match in (
+            ("search", sr), ("file", fr), ("github", gr), ("history", hr),
+            ("repo", rr), ("sheet", sh),
+        ):
             if match is None:
                 continue
             try:

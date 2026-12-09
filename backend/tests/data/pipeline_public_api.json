@@ -337,11 +337,11 @@
  },
  "_ask_plan_build_tool_instructions": {
   "type": "function",
-  "signature": "(*, has_files: bool, gh_enabled: bool, gh_known_repos: list, max_rounds: int, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_guidance: str = '', working_branch=None, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False, process_enabled: bool = False) -> str"
+  "signature": "(*, has_files: bool, gh_enabled: bool, gh_known_repos: list, max_rounds: int, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_guidance: str = '', working_branch=None, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False, process_enabled: bool = False, sheet_enabled: bool = False) -> str"
  },
  "_ask_plan_execute_tool_round": {
   "type": "function",
-  "signature": "(*, sr_match, fr_match, gr_match, hr_match=None, aws_match=None, rr_match=None, symbol_maps_by_name, file_content_lookup, user_id, session_id, tool_round, known_repos=None, gh_seen=None, activity=None)"
+  "signature": "(*, sr_match, fr_match, gr_match, hr_match=None, aws_match=None, rr_match=None, sheet_match=None, symbol_maps_by_name, file_content_lookup, user_id, session_id, tool_round, known_repos=None, gh_seen=None, activity=None)"
  },
  "_ask_plan_strip_tool_tags": {
   "type": "function",
@@ -633,7 +633,7 @@
  },
  "_grok_build_system_suffix": {
   "type": "function",
-  "signature": "(mode='edit', github_enabled=False, history_enabled=False, aws_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, process_enabled=False, browser_enabled=False, browser_note='')"
+  "signature": "(mode='edit', github_enabled=False, history_enabled=False, sheet_enabled=False, aws_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, process_enabled=False, browser_enabled=False, browser_note='')"
  },
  "_grok_build_tools": {
   "type": "function",
@@ -665,7 +665,7 @@
  },
  "_grok_run_ask_plan_native_stream": {
   "type": "function",
-  "signature": "(*, client, chat_model: str, all_messages: list, mode: str, gh_nat_enabled: bool, gh_known_repos: list, symbol_maps_by_name: dict, file_content_lookup: dict, execute_tool_round_fn: Callable, chat_create_fn: Callable, iter_chunks_fn: Callable, max_rounds: int, deadline_s: float, session_id: str, user_id: str, dlog: Optional[Callable] = None, history_enabled: bool = False, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_enabled: bool = False, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False, process_enabled: bool = False, openai_client=None, web_search_sources: Optional[list] = None, client_inbox=None, steer_inbox=None)"
+  "signature": "(*, client, chat_model: str, all_messages: list, mode: str, gh_nat_enabled: bool, gh_known_repos: list, symbol_maps_by_name: dict, file_content_lookup: dict, execute_tool_round_fn: Callable, chat_create_fn: Callable, iter_chunks_fn: Callable, max_rounds: int, deadline_s: float, session_id: str, user_id: str, dlog: Optional[Callable] = None, history_enabled: bool = False, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_enabled: bool = False, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False, process_enabled: bool = False, sheet_enabled: bool = False, openai_client=None, web_search_sources: Optional[list] = None, client_inbox=None, steer_inbox=None)"
  },
  "_grok_summarize_translation_progress": {
   "type": "function",
