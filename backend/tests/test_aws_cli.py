@@ -239,10 +239,11 @@ def test_timeout_still_returns_files(monkeypatch):
 def test_stdout_truncation_is_marked(monkeypatch):
     monkeypatch.setattr(aws_cli, "_load_creds", lambda uid: _creds())
     monkeypatch.setattr(aws_cli.shutil, "which", lambda name: "/usr/bin/aws")
-    monkeypatch.setattr(aws_cli.subprocess, "run", lambda *a, **k: _Proc(stdout="x" * 32001))
+    monkeypatch.setattr(aws_cli.subprocess, "run", lambda *a, **k: _Proc(stdout="x" * 100001))
     out = aws_cli.run_aws_cli("user-a", "aws s3 ls")
-    assert out["stdout"].endswith("[output truncated at 32000 characters, use --query]")
-    assert out["stdout"].startswith("x" * 100)
+    shown = (out.get("stdout") or "") + (out.get("stderr") or "")
+    assert "Output not shown" in shown
+    assert "x" * 100 not in out.get("stdout", "")
 
 
 def test_subprocess_env_is_an_allowlist(monkeypatch):

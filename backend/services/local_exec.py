@@ -14,13 +14,27 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from services.limits import LOCAL_OUTPUT_MAX_CHARS as _OUTPUT_CAP
+from services.cli_output import (
+    LOCAL_HINTS,
+    bound_streams,
+    quote_rejection,
+    refusal,
+    unquoted_metachar,
+)
+from services.limits import (
+    ASK_PLAN_MAX_CALLS,
+    LOCAL_OUTPUT_MAX_CHARS as _OUTPUT_CAP,
+    OFFLINE_OUTPUT_MAX_CHARS,
+)
 
 _FORBIDDEN = set(";|&`$<>")
 _MAX_APPROVAL_CARDS = 4
 _LEVEL_RANK = {"read": 0, "change": 1, "network": 2, "delete": 3, "protected": 4}
 
-ASK_PLAN_STOP_NOTE = "Do not call the local tool again this turn. Answer the user now."
+ASK_PLAN_STOP_NOTE = (
+    f"You have used {ASK_PLAN_MAX_CALLS} of {ASK_PLAN_MAX_CALLS} commands allowed in this mode. "
+    "Answer from what you have, say what you could not check, and suggest Agent mode for more."
+)
 ASK_PLAN_MUTATION_NOTE = (
     "run_local is available. Ask and Plan can only run a read. "
     "Use lsof, ps, or pgrep to check a process. "
@@ -115,12 +129,13 @@ def _join_command(lines: list[str]) -> tuple[str, str]:
             continue
         parts.append(line)
         if index != len(lines) - 1:
-            return "", "Only a single command is allowed."
+            return "", quote_rejection("newline")
     command = " ".join(part.strip() for part in parts).strip()
     if not command:
         return "", "Command is empty."
-    if any(ch in command for ch in _FORBIDDEN):
-        return "", "Only a single command is allowed."
+    bad = unquoted_metachar(command, "".join(sorted(_FORBIDDEN)))
+    if bad:
+        return "", quote_rejection(bad)
     return command, ""
 
 
@@ -462,7 +477,7 @@ def begin_local_call(body: str, mode: str, calls_so_far: int, root: str = "", al
         "summary": classified.get("summary") or "",
     })
     if _ask_plan(state["mode"]):
-        if calls_so_far >= 3:
+        if calls_so_far >= ASK_PLAN_MAX_CALLS:
             state["note"] = ASK_PLAN_STOP_NOTE
             return state
         if state["level"] != "read":
@@ -537,33 +552,54 @@ def _call_helper(endpoint: str, payload: dict, timeout: float = 120) -> dict:
     return {"error": HELPER_DOWN_NOTE, "status": 503}
 
 
-def format_local_result(out: dict) -> str:
+def format_local_result(out: dict, cap: int = _OUTPUT_CAP) -> str:
     if out.get("error") and "exit_code" not in out and "content" not in out and "entries" not in out and not out.get("ok"):
         return str(out.get("error"))
     if out.get("conflict"):
         return "The file changed since it was read. Read it again and retry the write."
     if "entries" in out:
+        total = out.get("total") or len(out.get("entries") or [])
+        if out.get("truncated"):
+            return (
+                f"exit 0\n{total} entries. Too many to list, so none are shown. "
+                "Narrow with a deeper path."
+            )
         names = ", ".join(item.get("name", "") for item in out.get("entries") or [])
-        note = "Output was cut at 500 entries." if out.get("truncated") else ""
-        return f"exit 0\n{names}\n{note}".strip()
+        return f"exit 0, {total} entries, complete\n{names}".strip()
     if "content" in out and "exit_code" not in out:
         if out.get("binary"):
             return "That file is binary. It was not read."
         text = out.get("content") or ""
-        extra = f"\nOutput was cut at {_OUTPUT_CAP} characters." if out.get("truncated") else ""
-        return f"exit 0\n{text}{extra}"
+        if len(text) > cap or "[output truncated" in text:
+            return "exit 0\n" + refusal(len(text), cap, LOCAL_HINTS)
+        start = out.get("lines_from")
+        end = out.get("lines_to")
+        total = out.get("lines_total")
+        window = ""
+        if start and end is not None and total:
+            window = f"\nLines {start}-{end} of {total}."
+            if out.get("truncated") and end < total:
+                window += f" Continue with lines: {end + 1}-{min(total, end + (end - start + 1))}."
+        return f"exit 0, {len(text)} chars, complete\n{text}{window}"
     if out.get("ok") and "sha" in out:
         verb = "Created" if out.get("created") else "Wrote"
         return f"exit 0\n{verb} the file."
     code = out.get("exit_code")
     stdout = out.get("stdout") or ""
     stderr = out.get("stderr") or ""
-    lines = [f"exit {code if code is not None else 'timeout'}", "stdout:", stdout, "stderr:", stderr]
-    if out.get("timed_out"):
-        lines.append("The command timed out and was stopped.")
-    if out.get("truncated"):
-        lines.append(f"Output was cut at {_OUTPUT_CAP} characters.")
-    return "\n".join(lines).strip()
+    if out.get("timed_out") and len(stdout) + len(stderr) <= cap and not out.get("truncated"):
+        head = (
+            "exit timeout, INCOMPLETE: the command was stopped; the output below stops where it was cut. "
+            "Do not conclude anything is absent from it."
+        )
+        return "\n".join([head, "stdout:", stdout, "stderr:", stderr]).strip()
+    bound_streams(out, cap, LOCAL_HINTS)
+    if not out.get("complete", True):
+        return f"exit {code if code is not None else 1}\n{out.get('stderr') or ''}".strip()
+    stdout = out.get("stdout") or ""
+    stderr = out.get("stderr") or ""
+    head = f"exit {code if code is not None else 0}, stdout {len(stdout)} chars, complete"
+    return "\n".join([head, "stdout:", stdout, "stderr:", stderr]).strip()
 
 
 def _perform(state: dict) -> dict:
@@ -786,6 +822,13 @@ async def resolve_local_call(
         state = await _after_decision(state, client_inbox, timeout, root, rules)
         waited += time.perf_counter() - started_wait
     if not state["run"]:
+        if dlog is not None:
+            try:
+                dlog("local_cli_rejected", session_id=session_id,
+                     command=(state.get("command") or "")[:180],
+                     reason=(state.get("note") or "")[:300])
+            except Exception:
+                pass
         yield {
             "type": "local_done",
             "run": False,
@@ -814,6 +857,10 @@ async def resolve_local_call(
     yield {"type": "progress", "content": f"Running {_running_label(state)}..."}
     started = time.perf_counter()
     out = await asyncio.to_thread(_perform, state)
+    if state.get("always"):
+        _remember_always(state, user_id, rules)
+    cap = OFFLINE_OUTPUT_MAX_CHARS if force_enabled else _OUTPUT_CAP
+    text = format_local_result(out, cap=cap)
     _audit(
         dlog,
         session_id=session_id,
@@ -822,17 +869,24 @@ async def resolve_local_call(
         mode=(mode or ""),
         exit=out.get("exit_code"),
         stdout_len=len(out.get("stdout") or out.get("content") or ""),
+        stdout_chars=out.get("stdout_chars", len(out.get("stdout") or out.get("content") or "")),
+        stderr_chars=out.get("stderr_chars", len(out.get("stderr") or "")),
+        complete=bool(out.get("complete", not out.get("timed_out"))),
+        incomplete_reason=out.get("incomplete_reason") or ("timeout" if out.get("timed_out") else ""),
+        cap=cap,
+        result_chars=len(text),
         duration_ms=int((time.perf_counter() - started) * 1000),
     )
-    if state.get("always"):
-        _remember_always(state, user_id, rules)
-    text = format_local_result(out)
-    if _ask_plan(mode) and calls_so_far + 1 >= 3:
+    if _ask_plan(mode) and calls_so_far + 1 >= ASK_PLAN_MAX_CALLS:
         text = text + "\n" + ASK_PLAN_STOP_NOTE
+    shown = out.get("stdout") or out.get("content") or ""
+    display_cut = len(shown) > 1_000_000
     yield {
         "type": "local_cli",
         "command": state.get("command") or "",
-        "stdout": out.get("stdout") or out.get("content") or "",
+        "stdout": shown[:1_000_000],
+        "display_truncated": display_cut,
+        "stdout_chars": len(shown),
         "stderr": out.get("stderr") or "",
         "exit_code": out.get("exit_code", 0 if not out.get("error") else 1),
         "level": state.get("level") or "",

@@ -111,8 +111,9 @@ def test_missing_command_is_a_normal_result(tmp_path):
 
 def test_truncation_and_binary(tmp_path):
     huge = core.run_exec([sys.executable, "-c", "print('x' * 40000)"], cwd=str(tmp_path), timeout_s=5)
-    assert huge["truncated"] is True
-    assert "truncated" in huge["stdout"]
+    assert huge["truncated"] is False
+    assert huge["stdout_chars"] == 40001
+    assert "truncated" not in huge["stdout"]
     blob = tmp_path / "blob"
     blob.write_bytes(b"abc\x00def")
     read = core.read_file(str(blob))

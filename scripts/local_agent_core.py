@@ -11,15 +11,17 @@ import os
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from urllib.parse import urlparse
 
 MAX_BODY_BYTES = 1024 * 1024
 MAX_FILE_BYTES = 5 * 1024 * 1024
-MAX_OUTPUT_CHARS = 32_000
+MAX_OUTPUT_CHARS = 32_000  # kept so an older caller still imports; exec no longer cuts here
 MAX_LIST_ENTRIES = 500
 DEFAULT_TIMEOUT_S = 120
 MAX_TIMEOUT_S = 600
+HARD_CEILING = 4 * 1024 * 1024
 TRUNC_NOTE = "[output truncated at 32000 characters]"
 
 _ALLOWED_HOSTS = ("127.0.0.1", "localhost", "[::1]", "::1", "host.docker.internal")
@@ -179,6 +181,31 @@ def _clamp_timeout(timeout_s):
     return value
 
 
+def _drain(pipe, box, ceiling):
+    parts = []
+    total = 0
+    over = False
+    try:
+        while True:
+            chunk = pipe.read(65536)
+            if not chunk:
+                break
+            if total + len(chunk) > ceiling:
+                over = True
+                break
+            parts.append(chunk)
+            total += len(chunk)
+    except Exception:
+        pass
+    finally:
+        box["text"] = "".join(parts)
+        box["over"] = over
+        try:
+            pipe.close()
+        except Exception:
+            pass
+
+
 def run_exec(argv, cwd="", timeout_s=None):
     if not isinstance(argv, list) or not argv or not all(isinstance(part, str) for part in argv):
         return {"error": "argv must be a list of strings", "status": 400}
@@ -208,28 +235,56 @@ def run_exec(argv, cwd="", timeout_s=None):
             "stderr": name + ": command not found",
             "timed_out": False,
             "truncated": False,
+            "incomplete": False,
             "duration_ms": int((time.time() - started) * 1000),
         }
+    out_box = {"text": "", "over": False}
+    err_box = {"text": "", "over": False}
+    threads = [
+        threading.Thread(target=_drain, args=(proc.stdout, out_box, HARD_CEILING)),
+        threading.Thread(target=_drain, args=(proc.stderr, err_box, HARD_CEILING)),
+    ]
+    for thread in threads:
+        thread.start()
     timed_out = False
+    deadline = time.time() + timeout
+    while any(thread.is_alive() for thread in threads):
+        if out_box.get("over") or err_box.get("over"):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            break
+        if time.time() > deadline:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            break
+        time.sleep(0.02)
+    for thread in threads:
+        thread.join(2)
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-        code = proc.returncode
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            proc.kill()
-        stdout, stderr = proc.communicate()
+        code = proc.wait(timeout=2)
+    except Exception:
         code = None
-    out, out_cut = _cap(stdout)
-    err, err_cut = _cap(stderr)
+    if out_box.get("over") or err_box.get("over"):
+        return {
+            "error": "output exceeded 4 MB; run a narrower command",
+            "status": 413,
+        }
+    stdout = out_box.get("text") or ""
+    stderr = err_box.get("text") or ""
     return {
-        "exit_code": code,
-        "stdout": out,
-        "stderr": err,
+        "exit_code": None if timed_out else code,
+        "stdout": stdout,
+        "stderr": stderr,
+        "stdout_chars": len(stdout),
+        "stderr_chars": len(stderr),
         "timed_out": timed_out,
-        "truncated": out_cut or err_cut,
+        "truncated": False,
+        "incomplete": timed_out,
         "duration_ms": int((time.time() - started) * 1000),
     }
 
@@ -273,13 +328,16 @@ def read_file(path, offset=None, limit=None):
         except (TypeError, ValueError):
             end = len(lines)
     chosen = "".join(lines[start:end])
-    capped, truncated = _cap(chosen)
+    shown_end = min(end, len(lines))
     return {
-        "content": capped,
+        "content": chosen,
         "size": size,
         "sha": content_sha(text),
-        "truncated": truncated or end < len(lines),
+        "truncated": shown_end < len(lines),
         "binary": False,
+        "lines_from": start + 1,
+        "lines_to": shown_end,
+        "lines_total": len(lines),
     }
 
 
@@ -347,7 +405,7 @@ def list_dir(path):
             kind = "file"
             size = 0
         entries.append({"name": name, "type": kind, "size": size})
-    return {"entries": entries, "truncated": truncated}
+    return {"entries": entries, "truncated": truncated, "total": len(names)}
 
 
 def audit(log_path, record):

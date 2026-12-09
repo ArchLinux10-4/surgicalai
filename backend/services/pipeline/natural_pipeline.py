@@ -2155,7 +2155,11 @@ async def run_natural_pipeline_stream(
             # The stop line is only for a bare command such as whoami.
             # A change-verb anywhere in the message means the command was a lookup.
             if _stop_after_command:
-                return text + "\nReport this result to the user and stop. Do not write code."
+                return (
+                    text
+                    + "\nReport this result. Do not write code. If anything is missing, "
+                    "marked INCOMPLETE, or uncertain, run one more narrow command to check before you answer."
+                )
             return (
                 text
                 + "\nThe user asked for a code change. "
@@ -3344,6 +3348,15 @@ async def run_natural_pipeline_stream(
                       turn=_turn, kind=_kind, arg_preview=str(_data)[:180],
                       arg_keys=_arg_keys[:20], arg_chars=_arg_chars,
                       mode=("agent" if is_agent_task else "edit"))
+                def _dispatch_end(ok, text):
+                    _dlog(
+                        "agent_tool_dispatch_end",
+                        session_id=session_id, user_id=user_id, turn=_turn, kind=_kind,
+                        duration_ms=int((_dispatch_time.monotonic() - _dispatch_t0) * 1000),
+                        ok=bool(ok), result_chars=len(text or ""),
+                        result_preview=(text or "")[:300],
+                    )
+
                 _ev = _tool_tracker.start(_kind, _data, turn=_turn)
                 if _ev:
                     yield sse(_ev)
@@ -4166,11 +4179,13 @@ async def run_natural_pipeline_stream(
                             {"role": "assistant", "content": _assistant_echo},
                             {"role": "user", "content": _git_note},
                         ]
+                        _dispatch_end(False, _git_note)
                         continue
                     current_messages = current_messages + [
                         {"role": "assistant", "content": _assistant_echo},
                         {"role": "user", "content": _terminal_followup(_git_note)},
                     ]
+                    _dispatch_end(True, _git_note)
                     continue
 
                 if _kind == "aws":
@@ -4200,11 +4215,13 @@ async def run_natural_pipeline_stream(
                             {"role": "assistant", "content": _assistant_echo},
                             {"role": "user", "content": _aws_note},
                         ]
+                        _dispatch_end(False, _aws_note)
                         continue
                     current_messages = current_messages + [
                         {"role": "assistant", "content": _assistant_echo},
                         {"role": "user", "content": _terminal_followup(_aws_note)},
                     ]
+                    _dispatch_end(True, _aws_note)
                     continue
 
                 if _kind == "local":
@@ -4234,11 +4251,13 @@ async def run_natural_pipeline_stream(
                             {"role": "assistant", "content": _assistant_echo},
                             {"role": "user", "content": _local_note},
                         ]
+                        _dispatch_end(False, _local_note)
                         continue
                     current_messages = current_messages + [
                         {"role": "assistant", "content": _assistant_echo},
                         {"role": "user", "content": _terminal_followup(_local_note)},
                     ]
+                    _dispatch_end(True, _local_note)
                     continue
 
                 if _kind == "process":
@@ -4270,11 +4289,13 @@ async def run_natural_pipeline_stream(
                             {"role": "assistant", "content": _assistant_echo},
                             {"role": "user", "content": _proc_note},
                         ]
+                        _dispatch_end(False, _proc_note)
                         continue
                     current_messages = current_messages + [
                         {"role": "assistant", "content": _assistant_echo},
                         {"role": "user", "content": _terminal_followup(_proc_note)},
                     ]
+                    _dispatch_end(True, _proc_note)
                     continue
 
                 if _kind == "browser":

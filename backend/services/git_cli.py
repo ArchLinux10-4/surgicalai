@@ -33,7 +33,11 @@ _MAX_APPROVAL_CARDS = 4
 _NETWORK_TIMEOUT = 90
 _LOCAL_TIMEOUT = 30
 
-ASK_PLAN_STOP_NOTE = "Do not call git again this turn. Answer the user now."
+from services.limits import ASK_PLAN_MAX_CALLS as _ASK_PLAN_MAX
+ASK_PLAN_STOP_NOTE = (
+    f"You have used {_ASK_PLAN_MAX} of {_ASK_PLAN_MAX} commands allowed in this mode. "
+    "Answer from what you have, say what you could not check, and suggest Agent mode for more."
+)
 ASK_PLAN_MUTATION_NOTE = (
     "Git commands that change the repository are not available in Ask or Plan mode. "
     "Describe the command, or tell them to switch to Edit or Agent mode."
@@ -141,8 +145,10 @@ def _reject_syntax(command: str) -> str | None:
     raw = command or ""
     if not raw.strip():
         return "Command is empty."
-    if "\n" in raw or "\r" in raw or any(ch in raw for ch in _FORBIDDEN):
-        return "One command per call. Send them separately."
+    from services.cli_output import quote_rejection, unquoted_metachar
+    bad = unquoted_metachar(raw, "".join(sorted(_FORBIDDEN)))
+    if "\n" in raw or "\r" in raw or bad:
+        return "One command per call. Send them separately. " + quote_rejection(bad or "newline")
     try:
         argv = shlex.split(raw)
     except ValueError:
@@ -647,7 +653,7 @@ def begin_git_call(
     if state["note"]:
         return state
     if _ask_plan(mode):
-        if calls_so_far >= 3:
+        if calls_so_far >= _ASK_PLAN_MAX:
             state["note"] = ASK_PLAN_STOP_NOTE
             return state
         if state["level"] != "read":
@@ -813,8 +819,6 @@ def _redact(text: str, secrets: list[str]) -> str:
     for secret in secrets:
         if secret and secret in out:
             out = out.replace(secret, "[redacted]")
-    if len(out) > _OUTPUT_CAP:
-        out = out[:_OUTPUT_CAP] + "\n" + _TRUNC_NOTE
     return out
 
 
@@ -2146,6 +2150,9 @@ def _gh_create(gh_repo, root: str, flags: dict, head: str, default: str, token: 
 
 
 def format_git_result(command: str, out: dict) -> str:
+    from services.cli_output import GIT_HINTS, bound_streams
+    from services.limits import LOCAL_OUTPUT_MAX_CHARS
+    bound_streams(out, LOCAL_OUTPUT_MAX_CHARS, GIT_HINTS)
     return (
         f"git exit {out.get('exit_code')}\n"
         f"command: {command}\n"
@@ -2485,7 +2492,7 @@ async def resolve_git_call(
     text = format_git_result(state["command"], out)
     if out.get("stop"):
         text = text + "\n" + MODEL_STOP_NOTE
-    if _ask_plan(mode) and calls_so_far + 1 >= 3:
+    if _ask_plan(mode) and calls_so_far + 1 >= _ASK_PLAN_MAX:
         text = text + "\n" + ASK_PLAN_STOP_NOTE
     if not streamed_steps:
         for step in out.get("steps") or []:

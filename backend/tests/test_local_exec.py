@@ -33,8 +33,8 @@ def test_level_table(tmp_path):
 
 def test_rejects_chaining_redirects_and_other_tools(tmp_path):
     root = str(tmp_path)
-    assert "single command" in local_exec.parse_local_body("action: exec\nls && pwd")["error"]
-    assert "single command" in local_exec.parse_local_body("action: exec\nls > out.txt")["error"]
+    assert "Unquoted" in local_exec.parse_local_body("action: exec\nls && pwd")["error"]
+    assert "Unquoted" in local_exec.parse_local_body("action: exec\nls > out.txt")["error"]
     assert local_exec.REDIRECT_NOTE in _level("action: exec\ngit status", root)
     assert local_exec.REDIRECT_NOTE in _level("action: exec\naws s3 ls", root)
     assert "sudo" in _level("action: exec\nsudo ls", root)
@@ -84,7 +84,7 @@ def test_ask_plan_is_read_only(tmp_path):
     )
     assert curl["run"] is False
     assert "run_local is available" in curl["note"]
-    capped = local_exec.begin_local_call("action: exec\nls", "ask", 3, root, [])
+    capped = local_exec.begin_local_call("action: exec\nls", "ask", 8, root, [])
     assert capped["note"] == local_exec.ASK_PLAN_STOP_NOTE
 
 

@@ -132,9 +132,9 @@ def test_ask_plan_is_read_only_and_capped():
     )
     assert not mutate["run"]
     assert "Ask or Plan" in mutate["note"]
-    capped = git_cli.begin_git_call("git status", "ask", 3)
+    capped = git_cli.begin_git_call("git status", "ask", 8)
     assert not capped["run"]
-    assert "Do not call git again" in capped["note"]
+    assert "commands allowed in this mode" in capped["note"]
 
 
 def test_branch_commit_push_fetch_pull_and_conflict(tmp_path, monkeypatch):
