@@ -63,7 +63,7 @@ class SettingsResponse(BaseModel):
     ollama_enabled: bool = False
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5-coder:7b"
-    web_search_enabled: bool = False
+    web_search_enabled: bool = True
     git_agent_tools: bool = True
     local_agent_tools: bool = True
     qa_enabled: bool = True

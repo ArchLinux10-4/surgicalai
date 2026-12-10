@@ -172,7 +172,7 @@ def get_settings(request: Request):
         ollama_enabled=s.get("ollama_enabled", "false").lower() == "true",
         ollama_base_url=s.get("ollama_base_url", "http://localhost:11434"),
         ollama_model=s.get("ollama_model", "qwen2.5-coder:7b"),
-        web_search_enabled=s.get("web_search_enabled", "false").lower() == "true",
+        web_search_enabled=s.get("web_search_enabled", "true").lower() == "true",
         git_agent_tools=get_setting("git_agent_tools", "true").lower() == "true",
         local_agent_tools=get_setting("local_agent_tools", "true").lower() == "true",
         qa_enabled=str(s.get("qa_enabled", "1")).strip().lower() in ("1", "true", "yes", "on"),

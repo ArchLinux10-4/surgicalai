@@ -813,11 +813,15 @@ def _seed_defaults_sqlite(cur):
         "ollama_enabled": "false",
         "ollama_base_url": "http://localhost:11434",
         "ollama_model": "qwen2.5-coder:7b",
-        # Claude-only web research (Ask/Plan mode). New, additive, off by
-        # default — see services/claude_web_search.py.
-        "web_search_enabled": "false",
+        # Claude Ask/Plan web search. On by default for new installs; existing
+        # rows are left alone (INSERT OR IGNORE). Offline/Ollama stays off.
+        "web_search_enabled": "true",
         "local_agent_tools": "true",
         "git_agent_tools": "true",
+        "process_agent_tools": "true",
+        "qa_enabled": "1",
+        "qa_diff_first": "1",
+        "qa_auto_fix_rounds": "1",
         "usage_tracking": "true",
     }
     for k, v in defaults.items():
@@ -1306,11 +1310,15 @@ def _seed_defaults_postgres(conn):
         "ollama_enabled": "false",
         "ollama_base_url": "http://localhost:11434",
         "ollama_model": "qwen2.5-coder:7b",
-        # Claude-only web research (Ask/Plan mode). New, additive, off by
-        # default — see services/claude_web_search.py.
-        "web_search_enabled": "false",
+        # Claude Ask/Plan web search. On by default for new installs; existing
+        # rows are left alone (INSERT OR IGNORE). Offline/Ollama stays off.
+        "web_search_enabled": "true",
         "local_agent_tools": "true",
         "git_agent_tools": "true",
+        "process_agent_tools": "true",
+        "qa_enabled": "1",
+        "qa_diff_first": "1",
+        "qa_auto_fix_rounds": "1",
         "usage_tracking": "true",
     }
     for k, v in defaults.items():
