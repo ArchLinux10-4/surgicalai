@@ -286,6 +286,7 @@ def test_process_text_matches_both_forms():
     for text in (tag, function):
         assert "run_process" in text or "process_cli" in text
         assert "untrusted" in text.lower() or "Untrusted" in text
+        assert "long time" in text.lower() or "keep running" in text.lower()
 
 
 def test_local_text_matches_both_forms():
@@ -293,8 +294,11 @@ def test_local_text_matches_both_forms():
     function = local_text("function")
     for text in (tag, function):
         assert "run_local" in text
+        assert "120 seconds" in text
         assert "Ask and Plan can only read" in text
         assert "No sudo" in text
+    assert "process_cli" in tag
+    assert "run_process" in function
     assert "<local_cli>" in tag
     assert "<" not in function
 

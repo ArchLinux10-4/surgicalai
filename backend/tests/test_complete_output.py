@@ -131,9 +131,12 @@ def test_playbook_reaches_every_online_form():
     for text in (local_text("tag"), local_text("function")):
         assert "pgrep -lf" in text
         assert "never conclude" in text.lower() or "Never conclude" in text
+        assert "120 seconds" in text
     assert "git diff --stat" in git_cli_text("function")
     assert "--max-items" in aws_agent_guidance()
-    assert "more output is waiting" in process_text("tag").lower()
+    proc_tag = process_text("tag").lower()
+    assert "more output is waiting" in proc_tag
+    assert "long time" in proc_tag or "keep running" in proc_tag
     suffix = build_grok_system_suffix("edit", local_enabled=True, git_enabled=True, aws_enabled=True, process_enabled=True)
     assert "pgrep -lf" in suffix
     assert "git diff --stat" in suffix

@@ -308,7 +308,7 @@ def _ask_plan_build_tool_instructions(
 
     if local_enabled:
         from services.agent_tool_spec import local_text as _local_text
-        tag_blocks.append(_local_text("tag"))
+        tag_blocks.append(_local_text("tag", process_offered=bool(process_enabled)))
 
     if process_enabled:
         from services.agent_tool_spec import process_text as _process_text

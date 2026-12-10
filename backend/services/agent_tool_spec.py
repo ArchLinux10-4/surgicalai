@@ -530,6 +530,8 @@ def git_cli_text(form="tag") -> str:
 def process_text(form="tag") -> str:
     """PTY process tool for dev servers and watchers."""
     rules = (
+        "Use for commands that run a long time or keep running (dev servers, builds, watchers). "
+        "After start, read output with wait until the process is healthy or finished. "
         "One action per turn: start, read, input, stop, or list. "
         "Starting a process and sending input always wait for user approval. "
         "List, read output, and stop run immediately. "
@@ -557,12 +559,16 @@ def process_text(form="tag") -> str:
     )
 
 
-def local_text(form="tag") -> str:
+def local_text(form="tag", *, process_offered: bool = True) -> str:
     """Mac terminal and file tool. Tag form is for Claude, GPT, and Gemini."""
+    proc_label = _names(form)["process"] if process_offered else "the process tool"
     rules = (
         "run_local runs one action on the user's Mac: exec (a command), read, write, or list. "
-        "Use it for work the other tools cannot do: running tests, builds, and scripts, and "
-        "reading or writing files that are not part of this chat. One action, then "
+        "Use it for work the other tools cannot do: quick commands, scripts, and "
+        "reading or writing files that are not part of this chat. "
+        f"run_local stops a command after 120 seconds. Builds, installs, long test suites, "
+        f"Docker rebuilds, dev servers, and anything slower use {proc_label}. "
+        "One action, then "
         "wait for the result. When it returns, continue the task. If the user asked "
         "for a code change, write the edit. A finished command is not the end of the task. "
         "Reads and plain listing run at once. Writes, installs, network use, deletes, and "
