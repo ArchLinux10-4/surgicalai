@@ -134,7 +134,7 @@ export function SettingsModal() {
     // services/claude_web_search.py). Edit/Agent mode has its own separate,
     // per-message "Research" checkbox in the chat composer, so this toggle
     // is scoped to "on by default for Ask/Plan" only.
-    web_search_enabled: false,
+    web_search_enabled: true,
     git_agent_tools: true,
     local_agent_tools: true,
     qa_enabled: true,
@@ -245,7 +245,7 @@ export function SettingsModal() {
         ollama_enabled: (settings as any).ollama_enabled || false,
         ollama_base_url: (settings as any).ollama_base_url || 'http://localhost:11434',
         ollama_model: (settings as any).ollama_model || 'qwen2.5-coder:7b',
-        web_search_enabled: (settings as any).web_search_enabled || false,
+        web_search_enabled: (settings as any).web_search_enabled !== false,
         git_agent_tools: (settings as any).git_agent_tools !== false,
         local_agent_tools: (settings as any).local_agent_tools !== false,
         qa_enabled: (settings as any).qa_enabled !== false,
