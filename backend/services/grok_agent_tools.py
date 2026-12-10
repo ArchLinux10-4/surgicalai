@@ -1763,7 +1763,7 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
         lines.append("• git_cli — " + git_cli_text("function"))
     if local_enabled:
         from services.agent_tool_spec import local_text
-        lines.append("• run_local — " + local_text("function"))
+        lines.append("• run_local — " + local_text("function", process_offered=bool(process_enabled)))
     if process_enabled:
         from services.agent_tool_spec import process_text
         lines.append("• run_process — " + process_text("function"))

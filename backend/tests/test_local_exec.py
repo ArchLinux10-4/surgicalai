@@ -51,6 +51,25 @@ def test_parse_forms():
     assert read["limit"] == 20
 
 
+def test_refuses_helper_restart_scripts(tmp_path):
+    root = str(tmp_path)
+    note = local_exec.HELPER_RESTART_SCRIPT_NOTE
+    for body in (
+        "action: exec\n./docker-rebuild-local.sh",
+        "action: exec\n./docker-pull-github-and-rebuild.sh",
+        "action: exec\n./scripts/install-folder-helper.sh",
+        "action: exec\nbash ./docker-rebuild-local.sh",
+    ):
+        state = local_exec.begin_local_call(body, "edit", 0, root, [])
+        assert state["run"] is False
+        assert state["note"] == note
+        assert state["needs_approval"] is False
+    ok = local_exec.begin_local_call("action: exec\nls", "edit", 0, root, [])
+    assert ok["run"] is True
+    menu = local_exec.begin_local_call("action: exec\n./scripts/menu.sh --status", "edit", 0, root, [])
+    assert menu["note"] != note
+
+
 def test_allowlist_skips_change_but_not_delete_or_shell(tmp_path):
     root = str(tmp_path)
     rules = [["npm", "test"]]

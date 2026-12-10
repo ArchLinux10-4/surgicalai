@@ -46,6 +46,49 @@ def test_parse_and_ask_plan_read_only(db):
     assert process_cli.ASK_PLAN_MUTATION_NOTE in start["note"]
 
 
+def test_pipeline_gate_uses_root_path(db, monkeypatch):
+    import database
+    monkeypatch.setattr(database, "USE_POSTGRES", False)
+    set_setting("process_agent_tools", "")
+    on, text = process_cli.pipeline_gate({"root_path": db}, "gpt-5", "tag")
+    assert on is True
+    assert text
+    off_empty, _ = process_cli.pipeline_gate({}, "gpt-5", "tag")
+    assert off_empty is False
+    off_none, _ = process_cli.pipeline_gate(None, "gpt-5", "tag")
+    assert off_none is False
+    off_ollama, _ = process_cli.pipeline_gate({"root_path": db}, "ollama/llama", "tag")
+    assert off_ollama is False
+    set_setting("process_agent_tools", "false")
+    off_setting, _ = process_cli.pipeline_gate({"root_path": db}, "gpt-5", "tag")
+    assert off_setting is False
+
+
+def test_pipeline_gate_session_repo_shape(db, monkeypatch):
+    import database
+    from services.repo_tools import session_repo
+
+    monkeypatch.setattr(database, "USE_POSTGRES", False)
+    set_setting("process_agent_tools", "")
+    sid = str(uuid.uuid4())
+    rid = str(uuid.uuid4())
+    os.makedirs(db, exist_ok=True)
+    with database.get_db_ctx() as conn:
+        conn.execute(
+            "INSERT INTO chat_sessions (id, title, user_id, repository_id) VALUES (?, ?, ?, ?)",
+            (sid, "t", "u1", rid),
+        )
+        conn.execute(
+            "INSERT INTO repositories (id, user_id, name, root_path) VALUES (?, ?, ?, ?)",
+            (rid, "u1", "proj", db),
+        )
+        conn.commit()
+    repo = session_repo(sid)
+    assert repo and repo.get("root_path") == db
+    on, _ = process_cli.pipeline_gate(repo, "claude-sonnet-4-20250514", "tag")
+    assert on is True
+
+
 def test_enabled_default_on(db, monkeypatch):
     import database
     monkeypatch.setattr(database, "USE_POSTGRES", False)

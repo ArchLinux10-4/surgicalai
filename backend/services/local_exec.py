@@ -46,7 +46,19 @@ NO_INBOX_NOTE = (
     "This action needs approval, and this chat has no live connection to ask. "
     "Ask the user to retry from the app."
 )
-HELPER_DOWN_NOTE = "The local helper is not running. Run ./docker-rebuild-local.sh."
+HELPER_DOWN_NOTE = (
+    "The local helper did not answer (it may have restarted). "
+    "Confirm with a quick command like pwd, then tell the user instead of running a rebuild script."
+)
+_HELPER_RESTART_SCRIPTS = frozenset({
+    "docker-rebuild-local.sh",
+    "docker-pull-github-and-rebuild.sh",
+    "install-folder-helper.sh",
+})
+HELPER_RESTART_SCRIPT_NOTE = (
+    "That script restarts the Mac helper that runs run_local, so it cannot finish from here. "
+    "Use the process tool for long rebuilds, or ask the user to run it in their terminal."
+)
 REDIRECT_NOTE = "Use git_cli for git and gh, and aws_cli for aws. Do not use run_local for those."
 
 _READ_EXE = {
@@ -216,6 +228,15 @@ def parse_local_body(body: str) -> dict:
 
 def _basename(token: str) -> str:
     return os.path.basename(token or "")
+
+
+def _exec_script_basename(argv: list[str]) -> str:
+    if not argv:
+        return ""
+    exe = _basename(argv[0])
+    if exe in _SHELLS and len(argv) >= 2:
+        return _basename(argv[1])
+    return exe
 
 
 def _shell_form(argv: list[str]) -> bool:
@@ -476,6 +497,11 @@ def begin_local_call(body: str, mode: str, calls_so_far: int, root: str = "", al
         "outside": classified["outside"],
         "summary": classified.get("summary") or "",
     })
+    if state["action"] == "exec":
+        script = _exec_script_basename(state["argv"])
+        if script in _HELPER_RESTART_SCRIPTS:
+            state["note"] = HELPER_RESTART_SCRIPT_NOTE
+            return state
     if _ask_plan(state["mode"]):
         if calls_so_far >= ASK_PLAN_MAX_CALLS:
             state["note"] = ASK_PLAN_STOP_NOTE

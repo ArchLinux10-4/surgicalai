@@ -1369,23 +1369,6 @@ async def run_natural_pipeline_stream(
         if _aws_connected:
             TAG_DEFS["aws"] = {"open": "<aws_cli>", "close": "</aws_cli>"}
 
-        _local_tools = False
-        _local_guidance = ""
-        if not str(arch_model or "").startswith("ollama:"):
-            try:
-                from services.local_exec import local_available as _local_on
-                from services.agent_tool_spec import local_text as _local_text
-                _local_tools = bool(_local_on(user_id))
-                if _local_tools:
-                    TAG_DEFS["local"] = {"open": "<local_cli>", "close": "</local_cli>"}
-                    if not _is_grok_model(arch_model):
-                        _local_guidance = "\n" + _local_text("tag") + "\n"
-            except Exception as _local_nat_err:
-                _local_tools = False
-                _local_guidance = ""
-                _dlog("natural_local_setup_error", session_id=session_id, user_id=user_id,
-                      error=str(_local_nat_err)[:200])
-
         _process_tools = False
         _process_guidance = ""
         if _repo_ctx and not str(arch_model or "").startswith("ollama:"):
@@ -1401,6 +1384,27 @@ async def run_natural_pipeline_stream(
                 _process_guidance = ""
                 _dlog("natural_process_setup_error", session_id=session_id, user_id=user_id,
                       error=str(_proc_nat_err)[:200])
+
+        _local_tools = False
+        _local_guidance = ""
+        if not str(arch_model or "").startswith("ollama:"):
+            try:
+                from services.local_exec import local_available as _local_on
+                from services.agent_tool_spec import local_text as _local_text
+                _local_tools = bool(_local_on(user_id))
+                if _local_tools:
+                    TAG_DEFS["local"] = {"open": "<local_cli>", "close": "</local_cli>"}
+                    if not _is_grok_model(arch_model):
+                        _local_guidance = (
+                            "\n"
+                            + _local_text("tag", process_offered=_process_tools)
+                            + "\n"
+                        )
+            except Exception as _local_nat_err:
+                _local_tools = False
+                _local_guidance = ""
+                _dlog("natural_local_setup_error", session_id=session_id, user_id=user_id,
+                      error=str(_local_nat_err)[:200])
 
         # ── History-search tag (Edit + Agent Mode) ──────────────────────────
         # Lets the agent/edit loop pull an OLDER/original version of a

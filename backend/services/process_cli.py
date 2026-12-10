@@ -55,7 +55,8 @@ def pipeline_gate(repo_ctx: dict | None, arch_model: str, form: str) -> tuple[bo
     del form
     if not process_agent_tools_enabled():
         return False, ""
-    if not repo_ctx or not repo_ctx.get("root"):
+    root = (repo_ctx or {}).get("root_path") or (repo_ctx or {}).get("root") or ""
+    if not str(root).strip():
         return False, ""
     model = (arch_model or "").strip().lower()
     if model.startswith("ollama") or model == "ollama":
