@@ -5,10 +5,12 @@ export type MeterHandle = {
   close: () => void
 }
 
+export type VoiceRecording = { blob: Blob; bytes: number; peak: number }
+
 export type VoiceRecorderHandle = {
-  stop: () => Promise<{ blob: Blob; bytes: number; peak: number }>
+  /** Resolves with the recording. Safe to call after an auto-stop; the result is kept. */
+  stop: () => Promise<VoiceRecording>
   cancel: () => void
-  onListening?: () => void
 }
 
 export type StartVoiceRecorderOpts = {
@@ -18,6 +20,11 @@ export type StartVoiceRecorderOpts = {
   maxMs: number
   createMeter: (stream: MediaStream) => MeterHandle
   onListening?: () => void
+  /**
+   * Fired after the max duration stopped the recorder. The audio is kept;
+   * call handle.stop() to get it (it resolves immediately).
+   */
+  onMaxDuration?: () => void
 }
 
 export function createBrowserMeter(stream: MediaStream): MeterHandle {
@@ -59,23 +66,28 @@ export async function startVoiceRecorder(
   })
   const meter = opts.createMeter(stream)
   const chunks: BlobPart[] = []
-  let mimeType = opts.mime || 'audio/webm'
   let cancelled = false
-  let stopResolve: ((v: { blob: Blob; bytes: number; peak: number }) => void) | null = null
-  let stopReject: ((e: unknown) => void) | null = null
+  let timer: ReturnType<typeof setTimeout> | null = null
 
   const recorder = new opts.RecorderCtor(
     stream,
     opts.mime ? { mimeType: opts.mime } : undefined,
   )
-  mimeType = recorder.mimeType || mimeType
+  const mimeType = recorder.mimeType || opts.mime || 'audio/webm'
 
   const releaseTracks = () => {
     stream.getTracks().forEach((t) => t.stop())
     meter.close()
   }
 
-  let timer: ReturnType<typeof setTimeout> | null = null
+  let resolveDone!: (v: VoiceRecording) => void
+  let rejectDone!: (e: unknown) => void
+  const done = new Promise<VoiceRecording>((resolve, reject) => {
+    resolveDone = resolve
+    rejectDone = reject
+  })
+  // A cancelled or failed session never has a consumer; avoid unhandled rejections.
+  done.catch(() => {})
 
   recorder.ondataavailable = (e: BlobEvent) => {
     if (e.data.size > 0) chunks.push(e.data)
@@ -86,27 +98,23 @@ export async function startVoiceRecorder(
   }
 
   recorder.onerror = () => {
-    releaseTracks()
     if (timer) clearTimeout(timer)
-    stopReject?.(new Error('Recording failed'))
-    stopResolve = null
-    stopReject = null
+    releaseTracks()
+    rejectDone(new Error('Recording failed'))
   }
 
   recorder.onstop = () => {
     if (timer) clearTimeout(timer)
+    // Order matters: blob and peak first, tracks after.
     const peak = meter.peak()
     const blob = new Blob(chunks, { type: mimeType })
-    const bytes = blob.size
+    const result = { blob, bytes: blob.size, peak }
     releaseTracks()
     if (cancelled) {
-      stopResolve = null
-      stopReject = null
+      rejectDone(new Error('Recording cancelled'))
       return
     }
-    stopResolve?.({ blob, bytes, peak })
-    stopResolve = null
-    stopReject = null
+    resolveDone(result)
   }
 
   recorder.start()
@@ -114,11 +122,12 @@ export async function startVoiceRecorder(
   timer = setTimeout(() => {
     if (recorder.state === 'recording') {
       try { recorder.stop() } catch { /* */ }
+      // Keep the audio: the owner finishes and transcribes it.
+      opts.onMaxDuration?.()
     }
   }, opts.maxMs)
 
   return {
-    onListening: opts.onListening,
     cancel() {
       cancelled = true
       if (timer) clearTimeout(timer)
@@ -126,23 +135,18 @@ export async function startVoiceRecorder(
         try { recorder.stop() } catch { /* */ }
       } else {
         releaseTracks()
+        rejectDone(new Error('Recording cancelled'))
       }
     },
     stop() {
-      return new Promise((resolve, reject) => {
-        stopResolve = resolve
-        stopReject = reject
-        if (recorder.state === 'inactive') {
-          const blob = new Blob(chunks, { type: mimeType })
-          resolve({ blob, bytes: blob.size, peak: meter.peak() })
-          return
-        }
+      if (recorder.state !== 'inactive') {
         try {
           recorder.stop()
         } catch (e) {
-          reject(e)
+          rejectDone(e)
         }
-      })
+      }
+      return done
     },
   }
 }
