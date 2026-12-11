@@ -39,6 +39,7 @@ import { SessionFilesTray } from '../SessionFilesTray'
 import { GitHubBranchChip } from '../GitHubBranchChip'
 import { ProcessesChip } from '../ProcessesChip'
 import { ProcessDock } from '../ProcessDock'
+import { BrowserAgentDock } from '../BrowserAgentDock'
 import { RepoChip } from '../Repositories'
 import { AgentMissionControl } from '../AgentMissionControl'
 import { PlanTab } from '../plan/PlanTab'
@@ -2376,6 +2377,7 @@ export function MobileChatPanel() {
       <LocalTerminalDock compact />
       <AwsTerminalDock compact />
       <ProcessDock />
+      <BrowserAgentDock />
       {planTabOpen && (
         <div className="fixed inset-0 z-[70] flex flex-col bg-base">
           <div className="flex items-center justify-between border-b border-border px-3 py-2">

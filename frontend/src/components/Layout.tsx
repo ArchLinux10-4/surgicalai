@@ -5,6 +5,7 @@ import { CodePanel } from './CodePanel'
 import { AwsTerminalDock } from './AwsTerminalDock'
 import { LocalTerminalDock } from './LocalTerminalDock'
 import { ProcessDock } from './ProcessDock'
+import { BrowserAgentDock } from './BrowserAgentDock'
 import { GitTerminalDock } from './GitTerminalDock'
 import { McpApprovalCard } from './McpApprovalCard'
 import { PreviewProbe } from './PreviewProbe'
@@ -187,6 +188,7 @@ export function Layout() {
       <LocalTerminalDock />
       <AwsTerminalDock />
       <ProcessDock />
+      <BrowserAgentDock />
       </div>
     </div>
   )

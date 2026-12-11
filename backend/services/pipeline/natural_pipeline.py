@@ -1406,6 +1406,24 @@ async def run_natural_pipeline_stream(
                 _dlog("natural_local_setup_error", session_id=session_id, user_id=user_id,
                       error=str(_local_nat_err)[:200])
 
+        # ── Browser agent (use_browser). Off unless the user turned it on. ──
+        _browser_agent_tools = False
+        _browser_agent_guidance = ""
+        try:
+            from services.browser_agent.gate import browser_agent_available as _ba_on
+            _browser_agent_tools = bool(_ba_on(user_id, arch_model))
+            if _browser_agent_tools:
+                from services.browser_agent.spec import browser_text as _ba_text
+                TAG_DEFS["browser_agent"] = {"open": "<browser_cli>", "close": "</browser_cli>"}
+                if not _is_grok_model(arch_model):
+                    _browser_agent_guidance = "\n" + _ba_text("tag", "edit") + "\n"
+        except Exception as _ba_nat_err:
+            _browser_agent_tools = False
+            _browser_agent_guidance = ""
+            TAG_DEFS.pop("browser_agent", None)
+            _dlog("natural_browser_agent_setup_error", session_id=session_id, user_id=user_id,
+                  error=str(_ba_nat_err)[:200])
+
         # ── History-search tag (Edit + Agent Mode) ──────────────────────────
         # Lets the agent/edit loop pull an OLDER/original version of a
         # session file from session_file_versions (already-existing,
@@ -1544,7 +1562,7 @@ async def run_natural_pipeline_stream(
             _browser_note = _browser_summary() if _browser_enabled_fn() else None
         except Exception:
             _browser_note = None
-        _browser_tool = bool(_browser_note)
+        _browser_tool = bool(_browser_note) and not _browser_agent_tools
 
         # ── Debug: confirm quality rules and project memory reached the prompt ──
         _total_sys_chars = sum(b.get("text", "") if isinstance(b, dict) else b for b in system_prompt if isinstance(b, dict)) if False else sum(len(b["text"]) for b in system_prompt if isinstance(b, dict) and "text" in b)
@@ -1602,6 +1620,7 @@ async def run_natural_pipeline_stream(
                     local_enabled=_local_tools,
                     process_enabled=_process_tools,
                     browser_enabled=_browser_tool,
+                    browser_agent_enabled=_browser_agent_tools,
                     browser_note=_browser_note or "",
                     dlog=_dlog, session_id=session_id, user_id=user_id)
                 _gpt_system_text += _grok_sys_suffix
@@ -1963,7 +1982,7 @@ async def run_natural_pipeline_stream(
         # freely use every stop tag. GPT's API only accepts the first four
         # (_agent_stop_seqs[:4] below). "preview" is last, so GPT captures it
         # in the stream parser instead of via a stop sequence, same as aws.
-        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "aws", "git", "local", "process", "preview", "sheet", "repo"]
+        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent"]
         _agent_stop_seqs = (
             [TAG_DEFS[t]["close"] for t in _stop_tag_order if t in TAG_DEFS]
             if _tag_stop_enabled else []
@@ -1996,6 +2015,9 @@ async def run_natural_pipeline_stream(
                 return ("local", (_block or "").strip())
             if _kind == "process":
                 return ("process", (_block or "").strip())
+            if _kind == "browser_agent":
+                from services.browser_agent.grammar import parse_body as _ba_parse
+                return ("browser_agent", _ba_parse(_block))
             if _kind == "preview":
                 return ("preview", (_block or "").strip())
             if _kind == "websearch":
@@ -2046,6 +2068,8 @@ async def run_natural_pipeline_stream(
         )
         if _browser_note:
             _AGENT_INSTRUCTION += "\n" + _browser_note + "\n"
+        if _browser_agent_guidance:
+            _AGENT_INSTRUCTION += _browser_agent_guidance
         if _sheet_guidance:
             _AGENT_INSTRUCTION += _sheet_guidance
 
@@ -2066,6 +2090,7 @@ async def run_natural_pipeline_stream(
                 local_enabled=_local_tools,
                 process_enabled=_process_tools,
                 browser_enabled=_browser_tool,
+                browser_agent_enabled=_browser_agent_tools,
                 browser_note=_browser_note or "",
                 dlog=_dlog, session_id=session_id, user_id=user_id)
 
@@ -2142,6 +2167,7 @@ async def run_natural_pipeline_stream(
                                   # consumed at the top of the next turn
         _browser_image_msg = None  # screenshot follows the tool text, after normalize
         _browser_reads = 0
+        _browser_agent_calls = 0
         _grok_loop_history: list = []  # cross-turn: no-op tool-call repeat
                                   # signatures for the circuit breaker (gap #3)
                                   # — NOT reset per-turn like _grok_blocked/
@@ -2801,6 +2827,7 @@ async def run_natural_pipeline_stream(
                         local_enabled=_local_tools,
                         process_enabled=_process_tools,
                         browser_enabled=_browser_tool,
+                        browser_agent_enabled=_browser_agent_tools,
                         diagram_enabled=not _wants_edit,
                         dlog=_dlog, session_id=session_id, user_id=user_id)
                     _gpt_call_kwargs["tools"] = _grok_tools
@@ -4300,6 +4327,42 @@ async def run_natural_pipeline_stream(
                         {"role": "user", "content": _terminal_followup(_proc_note)},
                     ]
                     _dispatch_end(True, _proc_note)
+                    continue
+
+                if _kind == "browser_agent":
+                    from services.browser_agent.runner import run_browser_call as _run_browser
+                    from services.browser_agent.format import (
+                        SNAP_OPEN as _BA_SNAP, elide_old_snapshots as _ba_elide,
+                    )
+                    _ba_done = {"note": "", "run": False}
+                    async for _ba_ev in _run_browser(
+                        _data, ("agent" if is_agent_task else "edit"), _browser_agent_calls, client_inbox,
+                        user_id=user_id, dlog=_dlog, session_id=session_id or "",
+                    ):
+                        if _ba_ev.get("type") == "browser_done":
+                            _ba_done = _ba_ev
+                        else:
+                            _o = _tool_tracker.observe(_ba_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_ba_ev)
+                    _browser_agent_calls += 1
+                    _streaming_t0 += float(_ba_done.get("waited_s") or 0)
+                    _ba_note = _ba_done.get("note") or "Browser call returned nothing."
+                    if _ba_done.get("image_jpeg_b64"):
+                        _browser_image_msg = {"role": "user", "content": [
+                            {"type": "text", "text": f"Screenshot of the browser tab ({_ba_done.get('url') or ''})."},
+                            {"type": "image_url", "image_url": {
+                                "url": "data:image/jpeg;base64," + _ba_done["image_jpeg_b64"],
+                            }},
+                        ]}
+                    if _BA_SNAP in _ba_note:
+                        current_messages = _ba_elide(current_messages)
+                    current_messages = current_messages + [
+                        {"role": "assistant", "content": _assistant_echo},
+                        {"role": "user", "content": _tool_footer("browser", _ba_note)},
+                    ]
+                    _dispatch_end(bool(_ba_done.get("run")), _ba_note)
                     continue
 
                 if _kind == "browser":

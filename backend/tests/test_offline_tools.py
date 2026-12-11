@@ -30,7 +30,7 @@ _OFFLINE_ALLOWED = {
 }
 _FORBIDDEN_OFFLINE = {
     "write_surgical_edit", "write_edit_plan", "aws_cli", "request_github",
-    "request_web_search", "request_mcp", "read_browser", "run_process",
+    "request_web_search", "request_mcp", "read_browser", "run_process", "use_browser",
     "report_blocked", "show_diagram",
 }
 

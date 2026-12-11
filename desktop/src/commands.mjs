@@ -1,4 +1,7 @@
+import { createAgentCommands } from './agentCommands.mjs'
+
 export function createCommandHandler(tabs) {
+  const agent = createAgentCommands(tabs)
   return async (cmd, args) => {
     switch (cmd) {
       case 'configure':
@@ -35,8 +38,11 @@ export function createCommandHandler(tabs) {
         return tabs.evaluate(args.expression, args.tab ?? tabs.active)
       case 'capture':
         return tabs.capture(args)
-      default:
+      default: {
+        const run = agent.get(cmd)
+        if (run) return run(args)
         throw new Error(`Unknown command: ${cmd}`)
+      }
     }
   }
 }

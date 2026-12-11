@@ -251,6 +251,7 @@ async def run_grok_ask_plan_native_stream(
     git_enabled: bool = False,
     local_enabled: bool = False,
     process_enabled: bool = False,
+    browser_agent_enabled: bool = False,
     sheet_enabled: bool = False,
     openai_client=None,
     web_search_sources: Optional[list] = None,
@@ -284,6 +285,7 @@ async def run_grok_ask_plan_native_stream(
         git_enabled=git_enabled,
         local_enabled=local_enabled,
         process_enabled=process_enabled,
+        browser_agent_enabled=browser_agent_enabled,
         sheet_enabled=sheet_enabled,
         diagram_enabled=(_eff_mode == "ask"),
         dlog=dlog, session_id=session_id, user_id=user_id,
@@ -303,6 +305,7 @@ async def run_grok_ask_plan_native_stream(
                 git_enabled=git_enabled,
                 local_enabled=local_enabled,
                 process_enabled=process_enabled,
+                browser_agent_enabled=browser_agent_enabled,
                 sheet_enabled=sheet_enabled,
                 dlog=dlog, session_id=session_id, user_id=user_id,
             )
@@ -343,6 +346,7 @@ async def run_grok_ask_plan_native_stream(
     _aws_calls = 0
     _git_calls = 0
     _local_calls = 0
+    _browser_agent_calls = 0
     _process_calls = 0
     _mcp_calls = 0
     _promise_nudged = False
@@ -733,6 +737,23 @@ async def run_grok_ask_plan_native_stream(
                     if _local_done.get("counted"):
                         _local_calls += 1
                     context_result = _local_done.get("note") or ""
+                elif tag_kind == "browser_agent":
+                    from services.browser_agent.grammar import parse_body as _ba_parse
+                    from services.browser_agent.runner import run_browser_call
+                    _ba_done = {"note": ""}
+                    async for _ba_ev in run_browser_call(
+                        _ba_parse(str(body or "")), mode, _browser_agent_calls, client_inbox,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "",
+                    ):
+                        if _ba_ev.get("type") == "browser_done":
+                            _ba_done = _ba_ev
+                        else:
+                            _o = _tracker.observe(_ba_ev)
+                            if _o:
+                                yield _sse(_o)
+                            yield _sse(_ba_ev)
+                    _browser_agent_calls += 1
+                    context_result = _ba_done.get("note") or "Browser call returned nothing."
                 elif tag_kind == "process":
                     from services.process_cli import resolve_process_call
                     _proc_root = ""
