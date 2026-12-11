@@ -629,15 +629,15 @@
  },
  "_grok_build_agent_instruction": {
   "type": "function",
-  "signature": "(mode='edit', github_enabled=False, history_enabled=False, sheet_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, local_enabled=False, process_enabled=False, browser_enabled=False, browser_note='')"
+  "signature": "(mode='edit', github_enabled=False, history_enabled=False, sheet_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, local_enabled=False, process_enabled=False, browser_enabled=False, browser_note='', browser_agent_enabled=False)"
  },
  "_grok_build_system_suffix": {
   "type": "function",
-  "signature": "(mode='edit', github_enabled=False, history_enabled=False, sheet_enabled=False, aws_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, process_enabled=False, browser_enabled=False, browser_note='')"
+  "signature": "(mode='edit', github_enabled=False, history_enabled=False, sheet_enabled=False, aws_enabled=False, dlog=None, session_id='', user_id='', wants_edit=True, preview_enabled=False, preflight_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, process_enabled=False, browser_enabled=False, browser_note='', browser_agent_enabled=False)"
  },
  "_grok_build_tools": {
   "type": "function",
-  "signature": "(mode='edit', github_enabled=False, history_enabled=False, aws_enabled=False, preview_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, process_enabled=False, sheet_enabled=False, browser_enabled=False, diagram_enabled=False, dlog=None, session_id='', user_id='')"
+  "signature": "(mode='edit', github_enabled=False, history_enabled=False, aws_enabled=False, preview_enabled=False, websearch_enabled=False, mcp_enabled=False, repo_enabled=False, git_enabled=False, local_enabled=False, process_enabled=False, sheet_enabled=False, browser_enabled=False, diagram_enabled=False, dlog=None, session_id='', user_id='', browser_agent_enabled=False)"
  },
  "_grok_chat_create_with_billing_guard": {
   "type": "function",
