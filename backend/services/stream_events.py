@@ -16,6 +16,8 @@ EVENT_TYPES = frozenset({
     "build_steps",
     "aws_cli",
     "aws_done",
+    "browser_action",
+    "browser_approval_needed",
     "chat",
     "checkpoint",
     "compacting",
