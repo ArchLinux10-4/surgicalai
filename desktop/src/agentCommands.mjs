@@ -46,8 +46,16 @@ export function createAgentCommands(tabs) {
           nativeVirtualKeyCode: Number(args.vk) || 0,
         }
         const down = args.text ? { ...base, text: String(args.text) } : base
-        await dbg.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', ...down })
-        await dbg.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+        // Chromium drops key events for a page that is not focused (hidden tab, app in the
+        // background, http pages). Focus emulation makes the page accept them. It is turned
+        // off again straight after so the user's page behaves normally.
+        await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+        try {
+          await dbg.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', ...down })
+          await dbg.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+        } finally {
+          await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {})
+        }
         return {}
       }
       if (args.kind === 'text') {

@@ -50,10 +50,17 @@ test('double click sends two press/release pairs', async () => {
 test('key sends keyDown with text then keyUp', async () => {
   const { tabs, sent } = fakeTabs()
   await createAgentCommands(tabs).get('agentInput')({ kind: 'key', key: 'Enter', code: 'Enter', vk: 13, text: '\r' })
-  assert.equal(sent[0][1].type, 'keyDown')
-  assert.equal(sent[0][1].text, '\r')
-  assert.equal(sent[1][1].type, 'keyUp')
-  assert.equal(sent[1][1].text, undefined)
+  const keys = sent.filter((s) => s[0] === 'Input.dispatchKeyEvent')
+  assert.equal(keys[0][1].type, 'keyDown')
+  assert.equal(keys[0][1].text, '\r')
+  assert.equal(keys[1][1].type, 'keyUp')
+  assert.equal(keys[1][1].text, undefined)
+  // focus emulation wraps the dispatch and is switched off again
+  assert.deepEqual(
+    sent.filter((s) => s[0] === 'Emulation.setFocusEmulationEnabled').map((s) => s[1].enabled),
+    [true, false],
+  )
+  assert.equal(sent[0][0], 'Emulation.setFocusEmulationEnabled')
 })
 
 test('text uses insertText', async () => {
