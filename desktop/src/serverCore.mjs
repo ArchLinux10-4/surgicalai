@@ -12,13 +12,14 @@ function resolvePort() {
 
 export const PORT = resolvePort()
 
-export function buildBackendEnv(base, { stateDir, bridgeTokenFile, ollamaApp }) {
+export function buildBackendEnv(base, { stateDir, bridgeTokenFile, ollamaApp, ripgrep }) {
   const env = { ...base }
   delete env.DATABASE_URL
   delete env.JWT_SECRET
   env.SURGICALAI_STATE_DIR = stateDir
   env.SURGICALAI_BRIDGE_TOKEN_FILE = bridgeTokenFile
   if (ollamaApp) env.SURGICALAI_OLLAMA_APP = ollamaApp
+  if (ripgrep) env.SURGICALAI_RIPGREP = ripgrep
   if (!env.SURGICALAI_PICKER_URL) {
     env.SURGICALAI_PICKER_URL = 'http://127.0.0.1:18765'
   }

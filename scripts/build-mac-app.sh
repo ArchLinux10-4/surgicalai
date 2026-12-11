@@ -69,6 +69,20 @@ rm -rf "$T/repo/desktop/build/Ollama.app"
 unzip -q "$T/repo/desktop/build/Ollama-darwin.zip" -d "$T/repo/desktop/build"
 test -d "$T/repo/desktop/build/Ollama.app"
 
+RPIN="$T/repo/desktop/ripgrep-pin.json"
+RG_URL="$(python3 -c "import json; print(json.load(open('$RPIN'))['url'])")"
+RG_SHA="$(python3 -c "import json; print(json.load(open('$RPIN'))['sha256'])")"
+RG_MEMBER="$(python3 -c "import json; print(json.load(open('$RPIN'))['binary'])")"
+echo "Fetching ripgrep..."
+curl -fsSL "$RG_URL" -o "$T/repo/desktop/build/ripgrep.tar.gz"
+echo "${RG_SHA}  $T/repo/desktop/build/ripgrep.tar.gz" | shasum -a 256 -c -
+rm -rf "$T/repo/desktop/build/bin"
+mkdir -p "$T/repo/desktop/build/bin"
+tar xzf "$T/repo/desktop/build/ripgrep.tar.gz" -C "$T/repo/desktop/build" "$RG_MEMBER"
+mv "$T/repo/desktop/build/$RG_MEMBER" "$T/repo/desktop/build/bin/rg"
+chmod +x "$T/repo/desktop/build/bin/rg"
+test -x "$T/repo/desktop/build/bin/rg"
+
 rsync -a --exclude tests --exclude __pycache__ --exclude .venv --exclude '.env*' --exclude '*.db' \
   "$T/repo/backend/" "$T/repo/desktop/build/backend/"
 rm -rf "$T/repo/desktop/build/helper"

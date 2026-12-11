@@ -12,6 +12,10 @@ module.exports = async function adhocSign(context) {
       }
     }
   }
+  const rg = path.join(appPath, 'Contents/Resources/bin/rg')
+  if (fs.existsSync(rg)) {
+    execFileSync('codesign', ['--force', '--sign', '-', rg], { stdio: 'inherit' })
+  }
   execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' })
   execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], { stdio: 'inherit' })
 }
