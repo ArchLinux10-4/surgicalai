@@ -31,6 +31,13 @@ test('buildBackendEnv strips hosted secrets and sets state', () => {
   assert.equal(withApp.SURGICALAI_OLLAMA_APP, '/Apps/Ollama.app')
 })
 
+test('buildBackendEnv passes the bundled ripgrep only when present', () => {
+  const none = buildBackendEnv({}, { stateDir: '/d', bridgeTokenFile: '/t', ripgrep: '' })
+  assert.equal(none.SURGICALAI_RIPGREP, undefined)
+  const some = buildBackendEnv({}, { stateDir: '/d', bridgeTokenFile: '/t', ripgrep: '/R/bin/rg' })
+  assert.equal(some.SURGICALAI_RIPGREP, '/R/bin/rg')
+})
+
 test('backendCommand points at resources layout', () => {
   const { cmd, args, cwd } = backendCommand('/Applications/SurgicalAI.app/Contents/Resources')
   assert.match(cmd, /python\/bin\/python3$/)

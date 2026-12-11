@@ -706,13 +706,13 @@ def _schema_request_repo():
                         "type": "string",
                         "enum": [
                             "list_repo_files", "find_files", "read_repo_file", "search_repo",
-                            "git_status", "git_diff",
+                            "find_symbol", "outline", "git_status", "git_diff",
                         ],
                     },
                     "path": {"type": "string", "description": "Repo-relative path. search_repo and find_files use it to limit the folder."},
                     "pattern": {
                         "type": "string",
-                        "description": "find_files only. Filename, part of a name, or a glob like **/*.tsx.",
+                        "description": "find_files and find_symbol. A filename, part of a name, or a glob like **/*.tsx; for find_symbol, the symbol name.",
                     },
                     "start_line": {
                         "type": "integer",
@@ -723,6 +723,13 @@ def _schema_request_repo():
                         "items": {"type": "string"},
                         "description": "Search strings for search_repo.",
                     },
+                    "regex": {"type": "string", "description": "search_repo only. A regular expression; use instead of terms."},
+                    "glob": {"type": "array", "items": {"type": "string"}, "description": "search_repo only. Path globs such as *.py or !tests/**."},
+                    "context": {"type": "integer", "description": "search_repo only. Lines of context around each match, up to 10."},
+                    "case": {"type": "string", "enum": ["smart", "insensitive", "sensitive"], "description": "search_repo only. smart (default) ignores case unless the query has a capital letter."},
+                    "files_only": {"type": "boolean", "description": "search_repo only. List matching files instead of lines."},
+                    "max_hits": {"type": "integer", "description": "search_repo only. Matches per page."},
+                    "offset": {"type": "integer", "description": "search_repo, find_files, list_repo_files. Skip this many results to get the next page."},
                     "scope": {
                         "type": "string",
                         "enum": ["unstaged", "staged", "worktree", "range"],
@@ -1547,6 +1554,10 @@ def _context_body(name, args):
             sent = args.get(field)
             if isinstance(sent, str) and sent.strip():
                 payload[field] = sent.strip()
+        # search_repo and paging fields, same rule. parse_repo_request clamps them.
+        for field in ("regex", "glob", "context", "case", "files_only", "max_hits", "offset"):
+            if field in args and args[field] not in (None, "", [], False):
+                payload[field] = args[field]
         return "repo", _json.dumps(payload)
     if name == TOOL_READ_BROWSER:
         return "browser", _json.dumps({"tab": args.get("tab")})

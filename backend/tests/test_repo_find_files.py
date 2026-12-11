@@ -90,12 +90,17 @@ def test_find_files_non_git_folder(tmp_path):
 def test_find_files_caps_at_fifty(tmp_path):
     root = tmp_path / "many"
     root.mkdir()
-    for i in range(60):
-        (root / f"match_{i:03d}.txt").write_text("", encoding="utf-8")
+    from services.limits import REPO_FIND_MAX
+
+    for i in range(REPO_FIND_MAX + 10):
+        (root / f"match_{i:04d}.txt").write_text("", encoding="utf-8")
     out = _find_files(str(root), "match_")
     lines = [ln for ln in out.splitlines() if ln.strip() and not ln.startswith("...")]
-    assert len(lines) == 50
-    assert "10 more" in out or "10 more." in out
+    assert len(lines) == REPO_FIND_MAX
+    assert "10 more" in out
+    assert f'"offset": {REPO_FIND_MAX}' in out
+    second = _find_files(str(root), "match_", "", offset=REPO_FIND_MAX)
+    assert len([ln for ln in second.splitlines() if ln.strip()]) == 10
 
 
 def test_search_repo_case_insensitive_git(tmp_path):

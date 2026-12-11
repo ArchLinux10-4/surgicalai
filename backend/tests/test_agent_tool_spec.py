@@ -328,6 +328,9 @@ def test_git_diff_is_described_for_both_forms():
     for text in (tag, function):
         assert "find_files" in text
         assert "case-insensitive" in text.lower()
+        assert "find_symbol" in text and "outline" in text
+        assert "regex" in text and "offset" in text
+        assert "not a regex" not in text
     assert _schema_request_repo()["function"]["parameters"]["required"] == ["tool"]
 
     _kind, body = _context_body("request_repo", {
@@ -342,6 +345,20 @@ def test_git_diff_is_described_for_both_forms():
     }
     _kind, plain = _context_body("request_repo", {"tool": "git_status"})
     assert json.loads(plain) == {"tool": "git_status", "path": "", "terms": []}
+
+    # GPT and Grok reach search_repo only through this function, so the new
+    # tools and fields must exist in the schema and survive the normalizer.
+    assert "find_symbol" in enum and "outline" in enum
+    for field in ("regex", "glob", "context", "case", "files_only", "max_hits", "offset"):
+        assert field in props
+    _kind, searched = _context_body("request_repo", {
+        "tool": "search_repo", "regex": "def \\w+", "glob": ["*.py"],
+        "context": 2, "offset": 300, "files_only": False,
+    })
+    assert json.loads(searched) == {
+        "tool": "search_repo", "path": "", "terms": [],
+        "regex": "def \\w+", "glob": ["*.py"], "context": 2, "offset": 300,
+    }
 
 
 def test_history_text_names_the_three_views():

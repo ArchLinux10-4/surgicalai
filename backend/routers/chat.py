@@ -2094,9 +2094,18 @@ async def smart_stream(req: dict, request: Request):
                                                       session_id=session_id,
                                                       user_id=current_user_id,
                                                       reason=("not_allowed" if _pq else "invalid"))
-                                            _plan_needs_retry = True
-                                            _forward_done = False
-                                            continue
+                                            from services.ask_plan_empty import is_empty_answer
+                                            if is_empty_answer(_early):
+                                                # Nothing to reformat: a second full stream
+                                                # would only repeat the empty answer.
+                                                _dlog("plan_fence_retry_skipped_empty",
+                                                      session_id=session_id,
+                                                      user_id=current_user_id)
+                                                yield "data: " + _json.dumps({"type": "plan_missing"}) + "\n\n"
+                                            else:
+                                                _plan_needs_retry = True
+                                                _forward_done = False
+                                                continue
                                     else:
                                         _plan_event = _persist_plan_event(_early)
                                         if _plan_event:

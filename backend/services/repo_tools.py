@@ -8,12 +8,20 @@ Offline mode does not get these tools.
 import fnmatch
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 
 from fastapi import HTTPException
 
 from database import _dlog
-from services.limits import MAX_SEARCH_TERMS, SEARCH_HITS_PER_FILE, SEARCH_MAX_HITS, READ_MAX_CHARS
+from services.limits import (
+    SEARCH_HITS_PER_FILE, SEARCH_MAX_HITS,
+    REPO_SEARCH_MAX_TERMS, REPO_SEARCH_HITS_PER_FILE, REPO_SEARCH_MAX_HITS,
+    REPO_SEARCH_MAX_CHARS, REPO_LIST_MAX, REPO_FIND_MAX, REPO_READ_MAX_CHARS,
+    REPO_ALL_FILES_LIMIT,
+)
+from services.ripgrep import ripgrep_path
 from services.repositories import (
     detect_git,
     git_diff_text,
@@ -24,14 +32,15 @@ from services.repositories import (
 )
 from services.repo_apply import stage_path
 
-_TOOLS = ("list_repo_files", "find_files", "read_repo_file", "search_repo", "git_status", "git_diff")
+_TOOLS = ("list_repo_files", "find_files", "read_repo_file", "search_repo",
+          "find_symbol", "outline", "git_status", "git_diff")
 _DIFF_FIELDS = ("scope", "base", "head", "view", "dots")
 _DIFF_FIELD_MAX = 200
-_MAX_LIST = 200
-_FIND_MAX = 50
-_ALL_FILES_LIMIT = 20000
+_MAX_LIST = REPO_LIST_MAX
+_FIND_MAX = REPO_FIND_MAX
+_ALL_FILES_LIMIT = REPO_ALL_FILES_LIMIT
 _MAX_HITS = SEARCH_MAX_HITS
-_MAX_RETURN = READ_MAX_CHARS
+_MAX_RETURN = REPO_READ_MAX_CHARS
 
 
 def session_repo(session_id: str):
@@ -67,7 +76,7 @@ def parse_repo_request(raw: str):
     parsed = {
         "tool": tool,
         "path": str(data.get("path") or "").strip(),
-        "terms": [str(t) for t in terms if str(t).strip()][:MAX_SEARCH_TERMS],
+        "terms": [str(t) for t in terms if str(t).strip()][:REPO_SEARCH_MAX_TERMS],
         "pattern": str(data.get("pattern") or "").strip()[:200],
     }
     try:
@@ -76,6 +85,30 @@ def parse_repo_request(raw: str):
         start_line = 0
     if start_line > 0:
         parsed["start_line"] = start_line
+    # search_repo / paging fields. Added only when sent, so the other tools
+    # keep their exact parsed shape.
+    regex = str(data.get("regex") or "").strip()[:400]
+    if regex:
+        parsed["regex"] = regex
+    globs = data.get("glob") or []
+    if isinstance(globs, str):
+        globs = [globs]
+    if isinstance(globs, list):
+        globs = [str(g).strip()[:200] for g in globs if str(g).strip()][:10]
+        if globs:
+            parsed["glob"] = globs
+    for field, ceiling in (("context", 10), ("max_hits", REPO_SEARCH_MAX_HITS),
+                           ("offset", 10_000_000)):
+        try:
+            value = int(data.get(field) or 0)
+        except (TypeError, ValueError):
+            value = 0
+        if value > 0:
+            parsed[field] = min(value, ceiling)
+    if data.get("case") in ("smart", "insensitive", "sensitive"):
+        parsed["case"] = data["case"]
+    if data.get("files_only") is True:
+        parsed["files_only"] = True
     # Only git_diff reads these, and only when the model actually sent them,
     # so the parsed shape of the other tools stays exactly as it was.
     if tool == "git_diff":
@@ -103,22 +136,24 @@ def _ignored_walk(root: str, prefix: str, limit: int = _MAX_LIST):
     return found
 
 
-def _all_files(root: str, prefix: str, limit: int = _ALL_FILES_LIMIT) -> list:
+def _all_files(root: str, prefix: str, limit: int = _ALL_FILES_LIMIT):
+    """(paths, total). A caller must not claim a clean miss on a list it only partly saw."""
     code, out, _err = _git(
         root,
         ["ls-files", "--cached", "--others", "--exclude-standard", "--", prefix or "."],
-        timeout=12,
+        timeout=30,
     )
     if code == 0 and out:
         lines = [ln for ln in out.splitlines() if ln.strip()]
         if prefix:
             p = prefix.rstrip("/")
             lines = [ln for ln in lines if ln.startswith(p + "/") or ln == p]
-        return lines[:limit]
-    return _ignored_walk(root, prefix, limit=limit)
+        return lines[:limit], len(lines)
+    found = _ignored_walk(root, prefix, limit=limit)
+    return found, len(found)
 
 
-def _find_files(root: str, pattern: str, prefix: str = "") -> str:
+def _find_files(root: str, pattern: str, prefix: str = "", offset: int = 0) -> str:
     if not pattern:
         return "find_files needs a pattern, for example PlanCard or **/*.tsx."
     if prefix:
@@ -133,33 +168,45 @@ def _find_files(root: str, pattern: str, prefix: str = "") -> str:
             return fnmatch.fnmatch(low, needle) or fnmatch.fnmatch(base, needle)
         return needle in low
 
-    found = [f for f in _all_files(root, prefix) if hit(f)]
+    files, total = _all_files(root, prefix)
+    found = [f for f in files if hit(f)]
     found.sort(key=lambda f: (needle not in f.rsplit("/", 1)[-1].lower(), len(f)))
     if not found:
+        if total > len(files):
+            return (
+                f"No match for '{pattern}' in the first {len(files)} of {total} files. "
+                "Narrow with path, or use search_repo."
+            )
         return (
             f"No files match '{pattern}'. Try a shorter pattern, "
             "or list_repo_files with a path."
         )
-    text = "\n".join(found[:_FIND_MAX])
-    if len(found) > _FIND_MAX:
-        text += f"\n... {len(found) - _FIND_MAX} more. Narrow the pattern or set path."
+    page = found[offset:offset + _FIND_MAX]
+    text = "\n".join(page)
+    rest = len(found) - offset - len(page)
+    if rest > 0:
+        text += (
+            f'\n... {rest} more. Narrow the pattern, set path, '
+            f'or add "offset": {offset + len(page)}.'
+        )
     return text
 
 
-def _list_files(root: str, prefix: str) -> str:
-    code, out, _err = _git(root, ["ls-files", "--", prefix or "."])
+def _list_files(root: str, prefix: str, offset: int = 0) -> str:
+    code, out, _err = _git(root, ["ls-files", "--", prefix or "."], timeout=30)
     if code == 0 and out:
         lines = [ln for ln in out.splitlines() if ln.strip()]
     else:
-        lines = _ignored_walk(root, prefix)
+        lines = _ignored_walk(root, prefix, limit=_ALL_FILES_LIMIT)
     if prefix:
         lines = [ln for ln in lines if ln.startswith(prefix.rstrip("/") + "/") or ln == prefix]
-    shown = lines[:_MAX_LIST]
+    shown = lines[offset:offset + _MAX_LIST]
     if not shown:
         return "No files found."
     text = "\n".join(shown)
-    if len(lines) > _MAX_LIST:
-        text += f"\n... {len(lines) - _MAX_LIST} more"
+    rest = len(lines) - offset - len(shown)
+    if rest > 0:
+        text += f'\n... {rest} more. Add "offset": {offset + len(shown)}.'
     return text
 
 
@@ -208,7 +255,142 @@ def _take_hit(hits: list, per_file: dict, rel: str, line: str) -> bool:
     return len(hits) >= _MAX_HITS
 
 
-def _search(root: str, terms: list, prefix: str = "") -> str:
+_RG_TIMEOUT_S = 20
+_RG_STDOUT_MAX = 8 * 1024 * 1024
+_SEARCH_EXCLUDE_GLOBS = tuple(f"!*{s}" for s in sorted(_SEARCH_SKIP_SUFFIXES))
+_RG_LINE = re.compile(r"(\d+)([:-])")
+
+
+def build_rg_argv(rg, *, terms=(), regex="", globs=(), context=0,
+                  case="smart", files_only=False, scope=""):
+    """argv for one ripgrep run. Pure, so tests can assert on it.
+
+    --null puts a NUL after every printed path, so a path such as a-1-b.py
+    cannot be confused with the line number that follows it.
+    """
+    argv = [rg, "--null", "--line-number", "--no-heading", "--with-filename",
+            "--color", "never", "--max-columns", "400",
+            "--max-columns-preview", "--no-messages"]
+    argv.append({"insensitive": "--ignore-case",
+                 "sensitive": "--case-sensitive"}.get(case, "--smart-case"))
+    if context > 0:
+        argv += ["--context", str(min(context, 10))]
+    if files_only:
+        argv.append("--files-with-matches")
+    if regex:
+        argv += ["--regexp", regex]
+    else:
+        argv.append("--fixed-strings")
+        for term in terms:
+            argv += ["--regexp", term]
+    for g in [g for g in globs if g] or _SEARCH_EXCLUDE_GLOBS:
+        argv += ["--glob", g]
+    return argv + (["--", scope] if scope else [])
+
+
+def _run_rg(root, argv):
+    """(stdout, timed_out, capped). stdout is None when rg could not run or failed."""
+    try:
+        proc = subprocess.run(argv, cwd=root, capture_output=True, text=True,
+                              errors="replace", timeout=_RG_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return "", True, False
+    except OSError:
+        return None, False, False
+    if proc.returncode not in (0, 1):
+        return None, False, False
+    out = proc.stdout
+    return out[:_RG_STDOUT_MAX], False, len(out) > _RG_STDOUT_MAX
+
+
+def _page_hits(lines, *, offset, max_hits, per_file, max_chars):
+    """(kept_lines, matches_shown, total_matches, files, more).
+
+    Only match lines count as hits. Context lines ride with the match they
+    belong to, and are dropped with it.
+    """
+    kept, counts, pending = [], {}, []
+    size = seen = shown = 0
+    keeping = more = False
+    for raw in lines:
+        rel, nul, rest = raw.partition("\0")
+        head = _RG_LINE.match(rest) if nul else None
+        if not head:
+            pending, keeping = [], False
+            continue
+        line = f"{rel}:{rest}"[:400]
+        if head.group(2) == "-":
+            (kept if keeping else pending).append(line)
+            continue
+        keeping = False
+        if counts.get(rel, 0) >= per_file:
+            pending = []
+            continue
+        counts[rel] = counts.get(rel, 0) + 1
+        seen += 1
+        block = pending + [line]
+        pending = []
+        if seen <= offset:
+            continue
+        cost = sum(len(b) + 1 for b in block)
+        if shown >= max_hits or size + cost > max_chars:
+            more = True
+            continue
+        kept += block
+        size += cost
+        shown += 1
+        keeping = True
+    return kept, shown, seen, len(counts), more
+
+
+def _search(root, terms, prefix="", *, regex="", globs=(), context=0,
+            case="smart", files_only=False, max_hits=REPO_SEARCH_MAX_HITS, offset=0):
+    if not terms and not regex:
+        return "search_repo needs terms or regex."
+    prefix = (prefix or "").strip().strip("/")
+    rg = ripgrep_path()
+    if not rg:
+        if not terms:
+            return "Regex search needs ripgrep, which this machine does not have. Use terms."
+        return _search_fallback(root, terms, prefix)
+    if prefix:
+        resolve_inside(root, prefix)
+    argv = build_rg_argv(rg, terms=terms, regex=regex, globs=globs, context=context,
+                         case=case, files_only=files_only, scope=prefix)
+    out, timed_out, capped = _run_rg(root, argv)
+    if out is None:
+        if regex:
+            return "ripgrep rejected that search. Check the regex syntax."
+        return _search_fallback(root, terms, prefix)
+    if files_only:
+        paths = [p for p in out.split("\0") if p.strip()]
+        page = paths[offset:offset + max_hits]
+        if not page:
+            return "No matches."
+        text = "\n".join(p.strip() for p in page)
+        if offset + len(page) < len(paths):
+            text += (f"\nShowing {offset + 1}-{offset + len(page)} of {len(paths)} files. "
+                     f'Next page: add "offset": {offset + len(page)}.')
+        return text
+    kept, shown, total, files, more = _page_hits(
+        out.splitlines(), offset=offset, max_hits=max_hits,
+        per_file=REPO_SEARCH_HITS_PER_FILE, max_chars=REPO_SEARCH_MAX_CHARS)
+    if not kept:
+        if timed_out:
+            return "Search timed out. Narrow it with path or glob."
+        return "No matches."
+    text = "\n".join(kept)
+    approx = "at least " if (capped or timed_out) else ""
+    text += (f"\nShowing matches {offset + 1}-{offset + shown} of {approx}{total} "
+             f"in {files} files.")
+    if more or capped:
+        text += f' Next page: add "offset": {offset + shown}.'
+    if timed_out:
+        text += " Search stopped after 20 seconds; narrow it with path or glob."
+    return text
+
+
+def _search_fallback(root: str, terms: list, prefix: str = "") -> str:
     if not terms:
         return "search_repo needs a terms array."
     hits = []
@@ -321,6 +503,48 @@ def _read_window(content: str, start_line: int):
     return start, end, total, "\n".join(chosen), continues
 
 
+def _read_disk_window(path, start_line, max_chars=REPO_READ_MAX_CHARS):
+    """A line window from a file too large to load into the chat.
+
+    Does not count total lines: on a 200 MB file that is a full read for a
+    number nobody uses. The caller gets the next line to ask for instead.
+    """
+    start = max(1, int(start_line or 1))
+    chosen, size, end = [], 0, start - 1
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        for number, line in enumerate(handle, start=1):
+            if number < start:
+                continue
+            if chosen and size + len(line) > max_chars:
+                return start, end, "".join(chosen), True
+            chosen.append(line)
+            size += len(line)
+            end = number
+    return start, end, "".join(chosen), False
+
+
+def _read_huge(target, rel, start_line):
+    """read_repo_file for a file over the staging limit: shown, never loaded into the chat."""
+    try:
+        with target.open("rb") as handle:
+            if b"\x00" in handle.read(_BINARY_PROBE):
+                return "That file looks binary, so it was not opened."
+    except OSError:
+        return "That file could not be read."
+    start, end, body, continues = _read_disk_window(target, start_line)
+    if not body:
+        return f"start_line {start} is past the end of {rel}."
+    more = ""
+    if continues:
+        more = f"\nFile continues at line {end + 1}. Call read_repo_file with start_line {end + 1}."
+    return (
+        f"FILE: {rel} lines {start}-{end}\n"
+        "This file is over 1 MB, so it is shown here but not loaded into the chat, "
+        "and edits to it cannot be staged from this chat. Use outline to find a "
+        f"symbol's line.{more}\n```\n{body}\n```"
+    )
+
+
 def execute_repo_tool(session_id: str, user_id: str, data: dict, session_files=None, content_lookup=None) -> str:
     """Run one repo tool. Always returns text. Never raises."""
     try:
@@ -350,15 +574,28 @@ def execute_repo_tool(session_id: str, user_id: str, data: dict, session_files=N
                 dots=data.get("dots") or "",
             )
         if tool == "list_repo_files":
-            return _list_files(root, data.get("path") or "")
+            return _list_files(root, data.get("path") or "", offset=data.get("offset") or 0)
         if tool == "find_files":
             pat = data.get("pattern") or ""
             if not pat:
                 terms = data.get("terms") or []
                 pat = terms[0] if terms else ""
-            return _find_files(root, pat, data.get("path") or "")
+            return _find_files(root, pat, data.get("path") or "", offset=data.get("offset") or 0)
         if tool == "search_repo":
-            return _search(root, data.get("terms") or [], data.get("path") or "")
+            return _search(
+                root, data.get("terms") or [], data.get("path") or "",
+                regex=data.get("regex") or "", globs=data.get("glob") or (),
+                context=data.get("context") or 0, case=data.get("case") or "smart",
+                files_only=bool(data.get("files_only")),
+                max_hits=data.get("max_hits") or REPO_SEARCH_MAX_HITS,
+                offset=data.get("offset") or 0,
+            )
+        if tool == "find_symbol":
+            from services.repo_symbols import find_symbol
+            return find_symbol(repo, data.get("pattern") or "", data.get("path") or "")
+        if tool == "outline":
+            from services.repo_symbols import outline
+            return outline(root, data.get("path") or "")
         if tool == "read_repo_file":
             path = data.get("path") or ""
             if not path:
@@ -369,7 +606,7 @@ def execute_repo_tool(session_id: str, user_id: str, data: dict, session_files=N
                 return "That path is outside the open folder."
             why = _unreadable_reason(target) if target.is_file() else "missing"
             if why == "too_large":
-                return "That file is larger than 1 MB, so it was not opened."
+                return _read_huge(target, path, data.get("start_line") or 1)
             if why == "binary":
                 return "That file looks binary, so it was not opened."
             if why == "unreadable":
@@ -377,7 +614,7 @@ def execute_repo_tool(session_id: str, user_id: str, data: dict, session_files=N
             if why == "missing":
                 base = path.rsplit("/", 1)[-1]
                 near = _find_files(root, base)
-                if near.startswith("No files match"):
+                if near.startswith(("No files match", "No match for")):
                     hint = "\nUse find_files with part of the name."
                 else:
                     hint = f"\nSimilar paths:\n{near}"

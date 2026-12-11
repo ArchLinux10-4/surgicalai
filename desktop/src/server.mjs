@@ -101,10 +101,12 @@ export function startBackend({ resourcesPath, stateDir, logFile, bridgeTokenFile
   const { cmd, args, cwd } = backendCommand(resourcesPath)
   const fd = fs.openSync(logPath, 'a')
   const ollamaApp = path.join(resourcesPath, 'Ollama.app')
+  const ripgrep = path.join(resourcesPath, 'bin', 'rg')
   const env = buildBackendEnv(process.env, {
     stateDir,
     bridgeTokenFile,
     ollamaApp: fs.existsSync(ollamaApp) ? ollamaApp : '',
+    ripgrep: fs.existsSync(ripgrep) ? ripgrep : '',
   })
   child = spawn(cmd, args, {
     cwd,

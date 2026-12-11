@@ -2,18 +2,18 @@
 import json
 
 from services.agent_tool_spec import limits_block
-from services.limits import MAX_SEARCH_TERMS
+from services.limits import MAX_SEARCH_TERMS, REPO_SEARCH_MAX_TERMS
 from services.repo_tools import parse_repo_request
 from services.tool_footer import tool_footer
 
 
 def test_prompt_and_parser_share_the_search_cap():
+    # limits_block describes attached-file search_request, which keeps its cap.
     assert str(MAX_SEARCH_TERMS) in limits_block()
-    parsed = parse_repo_request(json.dumps({
-        "tool": "search_repo",
-        "terms": ["a", "b", "c", "d", "e", "f"],
-    }))
-    assert parsed["terms"] == ["a", "b", "c", "d", "e"]
+    # The open-folder tool has its own, higher cap.
+    terms = [f"t{i}" for i in range(REPO_SEARCH_MAX_TERMS + 5)]
+    parsed = parse_repo_request(json.dumps({"tool": "search_repo", "terms": terms}))
+    assert parsed["terms"] == terms[:REPO_SEARCH_MAX_TERMS]
 
 
 def test_tool_footer_continues_and_names_the_next_line():

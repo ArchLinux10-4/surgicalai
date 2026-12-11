@@ -123,6 +123,12 @@ async function main() {
     mount = attached.mount
     stage = attached.stage
     const binary = path.join(attached.appPath, 'Contents/MacOS/SurgicalAI')
+    const bundledRg = path.join(attached.appPath, 'Contents/Resources/bin/rg')
+    try {
+      fs.accessSync(bundledRg, fs.constants.X_OK)
+    } catch {
+      throw new Error(`Bundled ripgrep missing or not executable: ${bundledRg}`)
+    }
     const appPort = await freePort()
     const debugPort = await freePort()
     userData = fs.mkdtempSync(path.join(os.tmpdir(), 'sai-smoke-data-'))
