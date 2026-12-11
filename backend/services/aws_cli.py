@@ -459,8 +459,9 @@ def context_tag_looks_real(tag_name: str, body: str) -> bool:
     """False when a streaming tag body is prose, not a tool call.
 
     Search, file, GitHub, and history bodies start with JSON. An AWS command
-    starts with ``aws`` or with the ``intent:`` line. Checking for ``[`` or
-    ``{`` would drop every real ``<aws_cli>`` tag as it streams.
+    starts with ``aws`` or with the ``intent:`` line. A process command starts
+    with start, read, input, stop or list. Checking for ``[`` or ``{`` would
+    drop every real ``<aws_cli>`` tag as it streams.
     """
     stripped = (body or "").lstrip()
     if not stripped:

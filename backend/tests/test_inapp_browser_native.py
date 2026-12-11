@@ -269,6 +269,45 @@ def test_read_for_model_after_tabs():
     asyncio.run(_run())
 
 
+def test_read_for_model_sends_an_invoked_expression_and_reads_the_text():
+    async def _run():
+        nb = NativeBrowser()
+        nb.bridge._ws = _FakeWS()
+        seen = {}
+
+        async def _fake_call(cmd, timeout=10.0, **args):
+            if cmd == "evaluate":
+                seen["expression"] = args["expression"]
+                return {"value": "hello   world"}
+            return {}
+
+        nb.bridge.call = _fake_call
+        await nb.on_bridge_event({
+            "event": "tabs",
+            "active": 0,
+            "tabs": [{"url": "https://x", "display_url": "https://x", "title": "X"}],
+        })
+        out = await nb.read_for_model()
+        assert seen["expression"].rstrip().endswith(")(null)")
+        assert "hello world" in out["text"]
+
+    asyncio.run(_run())
+
+
+def test_read_selection_reads_the_value_key():
+    async def _run():
+        nb = NativeBrowser()
+        nb.bridge._ws = _FakeWS()
+
+        async def _fake_call(cmd, timeout=10.0, **args):
+            return {"value": "picked text"} if cmd == "evaluate" else {}
+
+        nb.bridge.call = _fake_call
+        assert await nb.read_selection() == "picked text"
+
+    asyncio.run(_run())
+
+
 def test_active_picks_native_only_when_connected():
     from services import inapp_browser as mod
     native.bridge._ws = None
