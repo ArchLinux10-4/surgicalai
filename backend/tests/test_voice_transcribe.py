@@ -1,13 +1,14 @@
 """POST /api/voice/transcribe — key gate, validation, OpenAI call."""
 from __future__ import annotations
 
-import io
 import os
 import sys
 
+import httpx
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from openai import NotFoundError
 
 _BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _BACKEND)
@@ -43,10 +44,19 @@ def voice_env(monkeypatch, tmp_path):
     class _FakeTranscriptions:
         def __init__(self):
             self.calls = 0
+            self.models: list[str] = []
 
         def create(self, **kwargs):
             self.calls += 1
-            if kwargs.get("model") == "raise":
+            model = kwargs.get("model")
+            self.models.append(model)
+            if model == "gpt-transcribe":
+                req = httpx.Request(
+                    "POST", "https://api.openai.com/v1/audio/transcriptions"
+                )
+                resp = httpx.Response(404, request=req)
+                raise NotFoundError("model not found", response=resp, body=None)
+            if model == "raise":
                 raise RuntimeError("upstream boom")
             return type("R", (), {"text": " hello "})()
 
@@ -96,7 +106,8 @@ def test_no_key_returns_400(monkeypatch, tmp_path):
     assert "Settings" in r.json()["detail"]
 
 
-def test_happy_path(voice_env):
+def test_happy_path_fallback_model(voice_env):
+    """First model not found -> whisper-1 succeeds."""
     client = voice_env["client"]
     r = client.post(
         "/api/voice/transcribe",
@@ -105,17 +116,19 @@ def test_happy_path(voice_env):
     )
     assert r.status_code == 200
     assert r.json() == {"text": "hello"}
+    models = voice_env["fake"].audio.transcriptions.models
+    assert models == ["gpt-transcribe", "whisper-1"]
 
 
-def test_tiny_payload_skips_openai(voice_env):
+def test_tiny_payload_400(voice_env):
     client = voice_env["client"]
     r = client.post(
         "/api/voice/transcribe",
         files={"file": ("v.webm", b"tiny", "audio/webm")},
         headers={"X-Test-User": voice_env["uid"]},
     )
-    assert r.status_code == 200
-    assert r.json() == {"text": ""}
+    assert r.status_code == 400
+    assert "recorded" in r.json()["detail"].lower()
     assert voice_env["fake"].audio.transcriptions.calls == 0
 
 

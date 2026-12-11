@@ -10,12 +10,13 @@ import {
   ipcMain,
   dialog,
   session,
+  systemPreferences,
 } from 'electron'
 import { BridgeClient } from './bridge.mjs'
 import { reapAgentProcesses } from './processReaper.mjs'
 import { TabManager } from './tabs.mjs'
 import { createCommandHandler } from './commands.mjs'
-import { isAllowedUrl, splashPage } from './pure.mjs'
+import { isAllowedUrl, resolveMicAccess, splashPage } from './pure.mjs'
 import {
   PORT,
   pruneBackups,
@@ -187,6 +188,17 @@ function createWindow({ deferLoad = false } = {}) {
   ipcMain.handle('app:checkForUpdates', async (event) => {
     if (!gateSender(event)) return
     await checkForUpdates({ manual: true, getStateDir: () => stateDir })
+  })
+
+  ipcMain.handle('voice:ensureMicAccess', async (event) => {
+    if (!gateSender(event)) return 'denied'
+    if (process.platform !== 'darwin') return 'granted'
+    const status = systemPreferences.getMediaAccessStatus('microphone')
+    if (status === 'not-determined') {
+      const askedGranted = await systemPreferences.askForMediaAccess('microphone')
+      return resolveMicAccess(process.platform, status, askedGranted)
+    }
+    return resolveMicAccess(process.platform, status, undefined)
   })
 
   const sendShortcut = (name) => {

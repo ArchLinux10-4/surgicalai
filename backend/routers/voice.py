@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
-from openai import AuthenticationError, OpenAI
+from openai import AuthenticationError, NotFoundError, OpenAI, PermissionDeniedError
 
 from crypto_utils import decrypt_api_key
 from database import _dlog, get_user_api_key
@@ -12,7 +12,8 @@ from database import _dlog, get_user_api_key
 router = APIRouter()
 
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
-TRANSCRIBE_MODEL = "whisper-1"
+# gpt-transcribe first; whisper-1 until account access or Feb 2027 shutdown.
+TRANSCRIBE_MODELS = ("gpt-transcribe", "whisper-1")
 MIN_AUDIO_BYTES = 1000
 
 _EXT = {
@@ -51,6 +52,25 @@ def _normalize_content_type(raw: str | None) -> tuple[str, str]:
     return ctype, ext
 
 
+def _transcribe_sync(client: OpenAI, ext: str, data: bytes, ctype: str):
+    last_model_exc: Exception | None = None
+    for model in TRANSCRIBE_MODELS:
+        try:
+            result = client.audio.transcriptions.create(
+                model=model,
+                file=(f"voice.{ext}", data, ctype),
+            )
+            return result, model
+        except AuthenticationError:
+            raise
+        except (NotFoundError, PermissionDeniedError) as exc:
+            last_model_exc = exc
+            continue
+    if last_model_exc:
+        raise last_model_exc
+    raise RuntimeError("no transcription model configured")
+
+
 @router.post("/transcribe")
 async def transcribe(request: Request, file: UploadFile = File(...)):
     user_id = getattr(request.state, "user_id", "") or ""
@@ -69,14 +89,15 @@ async def transcribe(request: Request, file: UploadFile = File(...)):
     if len(data) > MAX_AUDIO_BYTES:
         raise HTTPException(status_code=413, detail="Audio file is too large.")
     if len(data) < MIN_AUDIO_BYTES:
-        return {"text": ""}
+        raise HTTPException(
+            status_code=400,
+            detail="No audio was recorded. Try again.",
+        )
 
     client = _client_for(key)
     try:
-        result = await asyncio.to_thread(
-            client.audio.transcriptions.create,
-            model=TRANSCRIBE_MODEL,
-            file=(f"voice.{ext}", data, ctype),
+        result, model = await asyncio.to_thread(
+            _transcribe_sync, client, ext, data, ctype
         )
     except AuthenticationError:
         raise HTTPException(
@@ -91,4 +112,12 @@ async def transcribe(request: Request, file: UploadFile = File(...)):
         )
 
     text = (getattr(result, "text", None) or "").strip()
+    _dlog(
+        "voice_transcribe",
+        user_id=user_id,
+        bytes=len(data),
+        content_type=ctype,
+        model=model,
+        text_len=len(text),
+    )
     return {"text": text}
