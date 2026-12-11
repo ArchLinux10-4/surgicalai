@@ -514,3 +514,50 @@ def test_parse_repo_request_keeps_diff_fields_and_drops_unknown_ones():
     assert other == {"tool": "git_status", "path": "", "terms": [], "pattern": ""}
     bad = parse_repo_request('{"tool":"rm"}')
     assert "git_diff" in bad["_error"]
+
+
+def test_apply_and_undo_tell_the_semantic_index_only_when_disk_changed(env, monkeypatch):
+    from services import semantic_index as sx
+    from services.repo_apply import apply_files, content_sha, sync_undo_to_disk
+    calls = []
+    monkeypatch.setattr(sx, "notify_repo_files_changed", lambda **kw: calls.append(kw) or True)
+    client, db = env["client"], env["db"]
+    folder = _repo(env["tmp"] / "notifyrepo")
+    opened = client.post("/api/repositories/open", json={"path": str(folder)}).json()
+    session = client.post("/api/chat/sessions", json={
+        "title": "Notify", "repository_id": opened["id"],
+    }).json()
+    staged = client.post(f"/api/repositories/{opened['id']}/stage", json={
+        "session_id": session["id"], "path": "app.py",
+    })
+    assert staged.status_code == 200, staged.text
+    file_id = staged.json()["id"]
+
+    def set_content(text, base_sha=None):
+        with db.get_db_ctx() as conn:
+            if base_sha is None:
+                conn.execute("UPDATE session_files SET content = ? WHERE id = ?", (text, file_id))
+            else:
+                conn.execute("UPDATE session_files SET content = ?, base_sha = ? WHERE id = ?",
+                             (text, base_sha, file_id))
+            conn.commit()
+
+    set_content("print('two')\n")
+    assert apply_files(session["id"], "user-a", [file_id], force=False)["applied"]
+    assert len(calls) == 1
+    assert calls[0]["session_id"] == session["id"] and calls[0]["user_id"] == "user-a"
+    assert calls[0]["repo"]["id"] == opened["id"]
+
+    (folder / "app.py").write_text("print('disk')\n", encoding="utf-8")        # drift
+    set_content("print('four')\n")
+    drifted = apply_files(session["id"], "user-a", [file_id], force=False)
+    assert drifted["conflicts"] and not drifted["applied"]
+    assert len(calls) == 1                                                     # nothing written
+
+    replaced, restored = "print('four')\n", "print('one')\n"
+    (folder / "app.py").write_text(replaced, encoding="utf-8")
+    set_content(restored, base_sha=content_sha(replaced))
+    assert sync_undo_to_disk(session["id"], file_id, replaced) == "written"
+    assert len(calls) == 2 and calls[1]["user_id"] == "user-a"
+    assert sync_undo_to_disk(session["id"], file_id, replaced) == "skipped"    # disk already restored
+    assert len(calls) == 2

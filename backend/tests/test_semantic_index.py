@@ -67,6 +67,7 @@ def env(tmp_path, monkeypatch):
     store._cache.clear()
     sx._threads.clear()
     sx._cancel.clear()
+    sx._dirty.clear()
     root = tmp_path / "proj"
     for rel, body in FILES.items():
         p = root / rel
@@ -460,3 +461,102 @@ def test_indexing_survives_a_machine_that_times_out_on_big_batches(env):
         assert store.meta_get(c, "state") == "ready"
     finally:
         c.close()
+
+
+# --- write notifications: never dropped, never noisy -----------------------------
+
+def test_a_start_while_a_worker_is_busy_is_remembered_not_dropped(env):
+    import threading
+    gate = threading.Event()
+    busy = threading.Thread(target=gate.wait, daemon=True)
+    busy.start()
+    sx._threads["r1"] = busy
+    try:
+        assert env["real_start"](env["repo"]) is True
+        assert "r1" in sx._dirty
+        assert sx._threads["r1"] is busy          # no second worker
+    finally:
+        gate.set()
+        busy.join()
+
+
+def test_a_write_during_a_pass_gets_one_more_pass(env):
+    import threading
+    calls, running, release = [], threading.Event(), threading.Event()
+
+    def run_index(repo, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            running.set()
+            assert release.wait(10)
+        return True
+
+    env["mp"].setattr(sx, "run_index", run_index)
+    assert env["real_start"](env["repo"]) is True
+    assert running.wait(10)
+    assert env["real_start"](env["repo"]) is True      # the write lands mid-pass
+    release.set()
+    worker = sx._threads["r1"]
+    worker.join(timeout=20)
+    assert not worker.is_alive()
+    assert len(calls) == 2 and "r1" not in sx._dirty
+    assert worker.sai_exiting is True
+
+
+def test_a_start_that_lands_as_the_worker_exits_gets_a_fresh_worker(env):
+    import threading
+    gate = threading.Event()
+    old = threading.Thread(target=gate.wait, daemon=True)
+    old.start()
+    old.sai_exiting = True
+    sx._threads["r1"] = old
+    try:
+        assert env["real_start"](env["repo"]) is True
+        new = sx._threads["r1"]
+        assert new is not old and "r1" not in sx._dirty
+        new.join(timeout=20)
+        assert sx._state("r1") == "ready"
+    finally:
+        gate.set()
+        old.join()
+
+
+def test_a_stale_dirty_flag_does_not_cause_an_extra_pass(env):
+    calls = []
+    env["mp"].setattr(sx, "run_index", lambda repo, **k: calls.append(1) or True)
+    sx._dirty.add("r1")
+    assert env["real_start"](env["repo"]) is True
+    sx._threads["r1"].join(timeout=20)
+    assert len(calls) == 1 and "r1" not in sx._dirty
+
+
+def test_notify_is_a_noop_when_the_feature_is_off(env):
+    env["mp"].setattr(sx, "enabled", lambda: False)
+    assert sx.notify_repo_files_changed(repo=env["repo"]) is False
+    assert env["started"] == []
+
+
+def test_notify_starts_indexing_for_a_repo_dict(env):
+    assert sx.notify_repo_files_changed(repo=env["repo"]) is True
+    assert env["started"] == ["r1"]
+
+
+def test_notify_resolves_the_repo_from_the_session(env):
+    row = {"id": "r1", "root_path": str(env["root"]), "name": "proj", "user_id": "user-a"}
+    env["mp"].setattr("services.repositories.repository_for_session",
+                      lambda sid: row if sid == "s1" else None)
+    assert sx.notify_repo_files_changed(session_id="s1", user_id="user-a") is True
+    assert env["started"] == ["r1"]
+    assert sx.notify_repo_files_changed(session_id="s1", user_id="user-b") is False   # not theirs
+    assert sx.notify_repo_files_changed(session_id="nope") is False
+    assert sx.notify_repo_files_changed() is False
+    assert env["started"] == ["r1"]
+
+
+def test_notify_refuses_a_missing_folder_and_never_raises(env):
+    assert sx.notify_repo_files_changed(repo={**env["repo"], "missing": True}) is False
+    gone = {**env["repo"], "root_path": str(env["root"] / "gone")}
+    assert sx.notify_repo_files_changed(repo=gone) is False
+    assert env["started"] == []
+    env["mp"].setattr(sx, "start_indexing", lambda r: (_ for _ in ()).throw(RuntimeError("x")))
+    assert sx.notify_repo_files_changed(repo=env["repo"]) is False

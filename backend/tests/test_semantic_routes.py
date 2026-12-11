@@ -44,6 +44,7 @@ def env(monkeypatch, tmp_path):
     store._cache.clear()
     sx._threads.clear()
     sx._cancel.clear()
+    sx._dirty.clear()
 
     app = FastAPI()
 
