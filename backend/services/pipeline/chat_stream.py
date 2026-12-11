@@ -12,6 +12,7 @@ from services.claude_web_search import (
     build_web_search_tool as _build_claude_web_search_tool,
 )
 from services.grok_ask_plan_native import run_grok_ask_plan_native_stream as _grok_run_ask_plan_native_stream
+from services.ask_plan_empty import empty_answer_text as _ask_plan_empty_answer
 from services.grok_provider import (
     _is_grok_model,
     get_grok_client,
@@ -1176,8 +1177,7 @@ async def run_chat_stream(
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
                     _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _browser_match) else _round_text
                     if not _clean_text.strip():
-                        _clean_text = ("I looked at the available code but couldn't fully answer within "
-                                       "my lookup budget — try asking about a more specific file or function.")
+                        _clean_text = _ask_plan_empty_answer()
                     yield sse({"type": "token", "content": _clean_text})
                     _ask_plan_reason = (
                         "model_finished" if _ask_plan_no_more_tools
@@ -1448,7 +1448,9 @@ async def run_chat_stream(
                         yield sse(_ev)
 
                 if not _tool_parts:
-                    yield sse({"type": "token", "content": _round_text})
+                    yield sse({"type": "token",
+                               "content": _ask_plan_strip_tool_tags(_round_text)
+                               or _ask_plan_empty_answer()})
                     break
 
                 _oai_msgs.append({"role": "assistant", "content": _round_text})
@@ -1611,6 +1613,8 @@ async def run_chat_stream(
                 yield sse({"type": "steer_ready"})
             from services.tool_activity import ToolTracker as _ToolTracker
             _ask_tracker = _ToolTracker(agent=chat_model, dlog=_dlog)
+            _ask_plan_empty_retries = 0
+            _ask_plan_low_effort = False
             while True:
                 if _tool_round > 0 and steer_inbox is not None:
                     from services.steering import apply_steer_at_boundary as _apply_steer
@@ -1629,6 +1633,8 @@ async def run_chat_stream(
                 }
                 _claude_kwargs.update(_get_thinking_kwargs(chat_model, 8000))
                 _claude_kwargs.update(_get_effort_kwargs(chat_model))
+                if _ask_plan_low_effort and "output_config" in _claude_kwargs:
+                    _claude_kwargs["output_config"] = {"effort": "low"}
                 if _web_search_enabled:
                     _claude_kwargs["tools"] = [_build_claude_web_search_tool()]
                 _dlog("run_chat_stream_claude", model=chat_model, user_id=user_id,
@@ -1637,6 +1643,8 @@ async def run_chat_stream(
                       web_search_enabled=_web_search_enabled)
                 in_thinking = False
                 _round_text = ""
+                _stop_reason = None
+                _final_msg = None
                 async with aclient.messages.stream(**_claude_kwargs) as _cstream:
                     async for event in _cstream:
                         if _ws_tracker is not None:
@@ -1682,8 +1690,20 @@ async def run_chat_stream(
                             if in_thinking:
                                 yield sse({"type": "thinking_end", "content": ""})
                                 in_thinking = False
+                    try:
+                        _final_msg = await _cstream.get_final_message()
+                        _stop_reason = getattr(_final_msg, "stop_reason", None)
+                    except Exception as _fin_err:
+                        _dlog("ask_plan_final_message_failed", session_id=session_id,
+                              user_id=user_id, tool_round=_tool_round,
+                              error=str(_fin_err)[:200])
                 if in_thinking:
                     yield sse({"type": "thinking_end", "content": ""})
+                _dlog("ask_plan_claude_round_done", session_id=session_id, user_id=user_id,
+                      tool_round=_tool_round, stop_reason=_stop_reason,
+                      text_chars=len(_round_text),
+                      block_types=[getattr(b, "type", "?")
+                                   for b in (getattr(_final_msg, "content", None) or [])])
 
                 if _ws_tracker is not None:
                     _web_search_sources_final = _ws_tracker.get_sources()
@@ -1740,6 +1760,22 @@ async def run_chat_stream(
                     if _ask_plan_sheet_enabled else None
                 )
 
+                if not _round_text.strip() and _stop_reason != "refusal":
+                    if _stop_reason == "pause_turn" and _final_msg is not None:
+                        _claude_msgs.append({"role": "assistant", "content": _final_msg.content})
+                        _dlog("ask_plan_claude_pause_turn_resumed", session_id=session_id,
+                              user_id=user_id, tool_round=_tool_round)
+                        _tool_round += 1
+                        if (_tool_round <= _ASK_PLAN_MAX_ROUNDS
+                                and time.time() - _ask_plan_t0 < _ASK_PLAN_DEADLINE_S):
+                            continue
+                    elif _ask_plan_empty_retries < 2:
+                        _ask_plan_empty_retries += 1
+                        _ask_plan_low_effort = True
+                        _dlog("ask_plan_claude_empty_round_retry", session_id=session_id,
+                              user_id=user_id, tool_round=_tool_round,
+                              attempt=_ask_plan_empty_retries, stop_reason=_stop_reason)
+                        continue
                 _ask_plan_elapsed = time.time() - _ask_plan_t0
                 _ask_plan_no_more_tools = (
                     not _sr_match and not _fr_match and not _gr_match and not _rr_match
@@ -1752,8 +1788,7 @@ async def run_chat_stream(
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
                     _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _browser_match) else _round_text
                     if not _clean_text.strip():
-                        _clean_text = ("I looked at the available code but couldn't fully answer within "
-                                       "my lookup budget — try asking about a more specific file or function.")
+                        _clean_text = _ask_plan_empty_answer(_stop_reason)
                     yield sse({"type": "token", "content": _clean_text})
                     _ask_plan_reason = (
                         "model_finished" if _ask_plan_no_more_tools
@@ -1963,7 +1998,9 @@ async def run_chat_stream(
                         yield sse(_ev)
 
                 if not _tool_parts:
-                    yield sse({"type": "token", "content": _round_text})
+                    yield sse({"type": "token",
+                               "content": _ask_plan_strip_tool_tags(_round_text)
+                               or _ask_plan_empty_answer(_stop_reason)})
                     break
 
                 _claude_msgs.append({"role": "assistant", "content": _round_text})
