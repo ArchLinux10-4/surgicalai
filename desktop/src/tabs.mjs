@@ -1,6 +1,7 @@
 import { WebContentsView, nativeImage } from 'electron'
 import {
   buildTabsPayload,
+  captureCssWidth,
   clampBounds,
   cleanUserAgent,
   isAllowedUrl,
@@ -349,7 +350,7 @@ export class TabManager {
       rect,
       format: args.format || 'jpeg',
       quality: args.quality ?? 80,
-      cssWidth: args.css_width,
+      cssWidth: captureCssWidth(args, tab.view.getBounds()),
     }).then((data) => ({ data }))
   }
 }

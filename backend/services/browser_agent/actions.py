@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from . import format as fmt
 from .constants import (CONSOLE_MAX_ENTRIES, DOM_MAX_CHARS, NETWORK_MAX_ENTRIES,
-                        SCREENSHOT_MAX_WIDTH, SETTLE_TIMEOUT_S)
+                        SCREENSHOT_MAX_WIDTH, SETTLE_TIMEOUT_S, SNAPSHOT_MAX_CHARS)
 from .driver import DriverError
 from .pagejs import page_call
 
@@ -63,7 +63,7 @@ async def _page(driver, method, arg):
 
 
 async def page_text(driver, full=False) -> str:
-    snap = await driver.eval(page_call("snapshot", {"full": bool(full)})) or {}
+    snap = await driver.eval(page_call("snapshot", {"full": bool(full), "maxChars": SNAPSHOT_MAX_CHARS})) or {}
     return fmt.render_page(snap, driver.status().get("display_url") or "")
 
 

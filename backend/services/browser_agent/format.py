@@ -14,8 +14,13 @@ def render_page(snap: dict, display_url: str = "") -> str:
     cut = len(body) > SNAPSHOT_MAX_CHARS
     if cut:
         body = body[:SNAPSHOT_MAX_CHARS].rsplit("\n", 1)[0]
-    if cut or snap.get("truncated"):
-        body += "\n(list cut short: scroll, or use dom on a ref, to see more)"
+    above, below = int(snap.get("above") or 0), int(snap.get("below") or 0)
+    if above:
+        body = f"({above} elements higher up are not listed: scroll up to list them)\n" + body
+    if below:
+        body += f"\n({below} more elements further down are not listed: scroll down to list them, or use dom on a ref)"
+    elif cut or (snap.get("truncated") and not above):
+        body += "\n(list cut short: scroll down, or use dom on a ref, to see more)"
     return (
         f"URL: {display_url or snap.get('url') or ''}\n"
         f"Title: {snap.get('title') or ''}\n"

@@ -141,6 +141,18 @@ export function normalizeRect(rect, pad = 0) {
   return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
 }
 
+// Width, in CSS pixels, to scale a capture to. An explicit css_width wins. css_scale means
+// "the view's own CSS width" and only applies to whole-view captures (a rect crop keeps its size).
+export function captureCssWidth(args, bounds) {
+  const explicit = Number(args?.css_width)
+  if (Number.isFinite(explicit) && explicit > 0) return Math.round(explicit)
+  if (args?.css_scale && !args?.rect) {
+    const w = Number(bounds?.width)
+    if (Number.isFinite(w) && w > 0) return Math.round(w)
+  }
+  return undefined
+}
+
 export function buildTabsPayload(tabs, active) {
   return tabs.map((t, i) => ({
     index: i,

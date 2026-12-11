@@ -30,3 +30,13 @@ test('unknown command throws', async () => {
   const run = createCommandHandler(tabs)
   await assert.rejects(() => run('nope', {}), /Unknown command/)
 })
+
+test('evaluate wraps the value in an object the bridge can carry', async () => {
+  const tabs = {
+    active: 0,
+    evaluate: async (expression, index) => `ran:${expression}:${index}`,
+  }
+  const run = createCommandHandler(tabs)
+  assert.deepEqual(await run('evaluate', { expression: '1+1' }), { value: 'ran:1+1:0' })
+  assert.deepEqual(await run('evaluate', { expression: 'x', tab: 2 }), { value: 'ran:x:2' })
+})

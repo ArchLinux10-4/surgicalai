@@ -69,6 +69,25 @@ app.whenReady().then(async () => {
     check('password flagged', (await run('resolve', { ref: pw })).password === true)
     check('dom strips password value', !/secret/.test((await run('dom', { ref: pw })).html))
     check('info', (await run('info')).app === false)
+    const LONG = '<!doctype html><title>Long</title><body>' +
+      Array.from({ length: 1000 }, (_, i) => `<p><a href="/i${i}">Item ${i}</a></p>`).join('') + '</body>'
+    await view.webContents.loadURL('data:text/html,' + encodeURIComponent(LONG))
+    const scrollTo = (y) => dbg.sendCommand('Runtime.evaluate', { expression: `window.scrollTo(0, ${y})` })
+    const top = await run('snapshot', {})
+    check('long page: first 400 from the top', top.lines.length === 400 && top.lines[0].includes('"Item 0"')
+      && top.above === 0 && top.below === 600 && top.truncated === true)
+    await run('scroll', { direction: 'down', amount: 10 })
+    const mid = await run('snapshot', {})
+    check('long page: list starts at the scroll position', mid.above > 0 && mid.lines[0].includes(`"Item ${mid.above}"`),
+      `above=${mid.above} first=${mid.lines[0]}`)
+    check('long page: counts add up', mid.above + mid.lines.length + mid.below === 1000)
+    await scrollTo('document.documentElement.scrollHeight')
+    const end = await run('snapshot', {})
+    check('long page: bottom reaches the last item', end.below === 0 && end.lines.at(-1).includes('"Item 999"'))
+    await scrollTo(0)
+    check('long page: back at the top is unchanged', JSON.stringify((await run('snapshot', {})).lines) === JSON.stringify(top.lines))
+    const small = await run('snapshot', { maxChars: 500 })
+    check('long page: character budget', small.lines.join('\n').length <= 500 && small.below > 0)
   } catch (err) {
     check('script ran', false, String(err))
   }

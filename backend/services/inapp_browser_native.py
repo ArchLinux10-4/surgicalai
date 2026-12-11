@@ -506,7 +506,7 @@ class NativeBrowser:
             ev = await self.bridge.call(
                 "evaluate",
                 tab=index,
-                expression=_JS_VISIBLE_TEXT,
+                expression=js_call(_JS_VISIBLE_TEXT, None),
             )
             visible = " ".join(str(ev.get("value") or "").split())
         except BrowserError as exc:

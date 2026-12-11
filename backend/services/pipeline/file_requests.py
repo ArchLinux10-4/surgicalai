@@ -250,7 +250,7 @@ def pick_no_edits_notice(
 # path must use this so the lists cannot drift apart again.
 CONTEXT_TAG_KINDS = (
     "search", "filereq", "github", "history", "aws", "git",
-    "websearch", "mcp", "local", "repo", "preview", "sheet", "browser_agent",
+    "websearch", "mcp", "local", "process", "repo", "preview", "sheet", "browser_agent",
 )
 
 
