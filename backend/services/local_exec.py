@@ -883,6 +883,19 @@ async def resolve_local_call(
     yield {"type": "progress", "content": f"Running {_running_label(state)}..."}
     started = time.perf_counter()
     out = await asyncio.to_thread(_perform, state)
+    if (
+        state.get("action") == "write"
+        and out.get("ok")
+        and "sha" in out
+        and session_id
+    ):
+        try:
+            from services.semantic_index import notify_repo_files_changed
+            await asyncio.to_thread(
+                notify_repo_files_changed, session_id=session_id, user_id=user_id or "",
+            )
+        except Exception:
+            pass
     if state.get("always"):
         _remember_always(state, user_id, rules)
     cap = OFFLINE_OUTPUT_MAX_CHARS if force_enabled else _OUTPUT_CAP

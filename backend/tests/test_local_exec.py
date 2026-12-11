@@ -273,3 +273,50 @@ def test_hosted_mode_is_off(tmp_path, monkeypatch):
     events = asyncio.run(go())
     assert events[-1]["note"] == "The local tool is off."
     assert events[-1]["run"] is False
+
+
+def _run_write(tmp_path, monkeypatch, write_result, body="action: write\npath: scratch-note.txt\n---\nnew\n"):
+    from services import semantic_index as sx
+    calls = []
+    monkeypatch.setattr(sx, "notify_repo_files_changed", lambda **kw: calls.append(kw) or True)
+    (tmp_path / "scratch-note.txt").write_text("old\n", encoding="utf-8")
+
+    def helper(endpoint, payload, timeout=120):
+        if endpoint == "/read":
+            return {"content": "old\n", "sha": "abc", "binary": False}
+        if endpoint == "/write":
+            return write_result
+        return {"exit_code": 0, "stdout": "ok", "stderr": ""}
+
+    _enable(monkeypatch, helper)
+    inbox = asyncio.Queue()
+
+    async def go():
+        task = asyncio.create_task(_drain(local_exec.resolve_local_call(
+            body, "edit", 0, inbox,
+            user_id="user-a", session_id="s1", root=str(tmp_path), timeout=2,
+        )))
+        await asyncio.sleep(0.05)
+        await inbox.put({"type": "local_cli_response", "action": "approve"})
+        return await task
+
+    return calls, asyncio.run(go())
+
+
+def test_a_successful_local_write_tells_the_semantic_index(tmp_path, monkeypatch):
+    calls, events = _run_write(tmp_path, monkeypatch, {"ok": True, "sha": "deadbeef", "created": False})
+    assert events[-1]["run"] is True
+    assert calls == [{"session_id": "s1", "user_id": "user-a"}]
+
+
+def test_a_failed_or_conflicting_local_write_does_not(tmp_path, monkeypatch):
+    calls, _ = _run_write(tmp_path, monkeypatch, {"conflict": True, "status": 409})
+    assert calls == []
+    calls, _ = _run_write(tmp_path, monkeypatch, {"error": "write failed", "status": 500})
+    assert calls == []
+
+
+def test_a_local_exec_does_not(tmp_path, monkeypatch):
+    calls, events = _run_write(tmp_path, monkeypatch, {"ok": True, "sha": "x"}, body="action: exec\nnpm test")
+    assert events[-1]["run"] is True
+    assert calls == []

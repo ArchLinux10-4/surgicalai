@@ -24,6 +24,7 @@ from services.semantic_models import DEFAULT_EMBED_MODEL, embed_model, is_instal
 
 _SKIP = {"plaintext", "json", "yaml", "markdown"}      # same set as repo_symbols
 _threads, _cancel, _lock = {}, set(), threading.Lock()
+_dirty = set()   # repo ids asked to index again while a worker was busy; guarded by _lock
 BATCH_TEXTS, BATCH_CHARS, EMBED_TIMEOUT_S = 16, 40_000, 120
 # A chunk is at most MAX_CHARS (3000) plus a short header, well under 2K tokens. Without
 # this Ollama sizes the model for its full 32K context: qwen3-embedding:0.6b (639 MB of
@@ -223,16 +224,25 @@ def run_index(repo, *, budget_s=None):
 
 
 def start_indexing(repo):
-    """One background thread per repo. Short and resumable: a quit just resumes from `files`."""
+    """One background thread per repo. Short and resumable: a quit just resumes from `files`.
+
+    A call that lands while a worker is busy is remembered in `_dirty`, and the worker makes
+    one more pass before it exits. Without that, a file written after the worker had already
+    passed it would wait for the next search. A worker that has decided to exit is flagged
+    `sai_exiting`; a call that lands then gets a fresh worker instead of trusting a thread
+    that is about to die."""
     if not enabled():
         return False
+    rid = repo["id"]
     with _lock:
-        alive = _threads.get(repo["id"])
-        if alive and alive.is_alive():
+        alive = _threads.get(rid)
+        if alive and alive.is_alive() and not getattr(alive, "sai_exiting", False):
+            _dirty.add(rid)
             return True
-        _cancel.discard(repo["id"])
+        _dirty.discard(rid)          # a fresh worker scans everything written so far
+        _cancel.discard(rid)
         t = threading.Thread(target=_background, args=(repo,), daemon=True)
-        _threads[repo["id"]] = t
+        _threads[rid] = t
         t.start()
         return True
 
@@ -250,17 +260,33 @@ def _mark_error(repo_id, reason):
         pass
 
 
+def _flag_exiting():
+    """Call with _lock held. Tells start_indexing this worker takes no further pass."""
+    threading.current_thread().sai_exiting = True
+
+
 def _background(repo):
+    rid = repo["id"]
     try:
         if not ensure_started(ollama_base()):
             return
-        while not run_index(repo, budget_s=20.0):
-            if repo["id"] in _cancel or not enabled():
+        while True:
+            if run_index(repo, budget_s=20.0):
+                with _lock:
+                    if rid not in _dirty:
+                        _flag_exiting()      # same lock hold as the check: no gap for a notify
+                        return
+                    _dirty.discard(rid)
+                continue                      # something was written meanwhile: one more pass
+            if rid in _cancel or not enabled():
                 return
-            if _state(repo["id"]) == "error":
+            if _state(rid) == "error":
                 return
     except Exception as exc:
-        _mark_error(repo["id"], type(exc).__name__)
+        _mark_error(rid, type(exc).__name__)
+    finally:
+        with _lock:
+            _flag_exiting()
 
 
 def search(repo, query, prefix="", limit=10):
@@ -406,5 +432,29 @@ def maybe_start(user_id, repo_id):
         if not row or not row.get("root_path") or not os.path.isdir(row["root_path"]):
             return False
         return start_indexing({"id": row["id"], "root_path": row["root_path"], "name": row.get("name") or ""})
+    except Exception:
+        return False
+
+
+def notify_repo_files_changed(*, repo=None, session_id="", user_id=""):
+    """Kick an incremental index pass after files were written. Best effort, never raises.
+    A no-op unless the user turned semantic search on."""
+    try:
+        if not enabled():
+            return False
+        row = repo
+        if not row or not row.get("id") or not row.get("root_path"):
+            if not session_id:
+                return False
+            from services.repositories import repository_for_session
+            row = repository_for_session(session_id)
+        if not row or row.get("missing") or not row.get("id") or not row.get("root_path"):
+            return False
+        if not os.path.isdir(row["root_path"]):
+            return False
+        if user_id and row.get("user_id") and row["user_id"] != user_id:
+            return False
+        return start_indexing({"id": row["id"], "root_path": row["root_path"],
+                               "name": row.get("name") or ""})
     except Exception:
         return False

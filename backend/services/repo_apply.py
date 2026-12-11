@@ -294,6 +294,12 @@ def apply_files(session_id: str, user_id: str, file_ids, force: bool = False) ->
             conn.commit()
         applied.append({"id": item["id"], "filename": item["filename"], "repo_path": rel})
     _dlog("repo_apply", session_id=session_id, applied=len(applied), conflicts=len(conflicts))
+    if applied:
+        try:
+            from services.semantic_index import notify_repo_files_changed
+            notify_repo_files_changed(repo=repo, session_id=session_id, user_id=user_id)
+        except Exception:
+            pass
     return {"applied": applied, "conflicts": conflicts, "skipped": skipped}
 
 
@@ -356,6 +362,12 @@ def sync_undo_to_disk(session_id: str, file_id: str, replaced_content: str) -> s
                 (result["sha"], file_id),
             )
             conn.commit()
+        try:
+            from services.semantic_index import notify_repo_files_changed
+            notify_repo_files_changed(repo=repo, session_id=session_id,
+                                      user_id=repo.get("user_id") or "")
+        except Exception:
+            pass
         return "written"
     except Exception:
         return "skipped"
