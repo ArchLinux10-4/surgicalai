@@ -1,6 +1,8 @@
 export type VoicePath = 'webspeech' | 'server'
 
 export const MAX_RECORD_MS = 60_000
+export const MIN_AUDIO_BYTES = 1000
+export const SILENT_PEAK_THRESHOLD = 0.0005
 
 const MIME_CANDIDATES = [
   'audio/webm;codecs=opus',
@@ -37,4 +39,15 @@ export function pickRecorderMime(
     if (isTypeSupported(mime)) return mime
   }
   return ''
+}
+
+export type RecordingClass = 'empty' | 'silent' | 'ok'
+
+export function classifyRecording(opts: {
+  bytes: number
+  peak: number
+}): RecordingClass {
+  if (opts.bytes < MIN_AUDIO_BYTES) return 'empty'
+  if (opts.peak < SILENT_PEAK_THRESHOLD) return 'silent'
+  return 'ok'
 }

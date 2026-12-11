@@ -3,6 +3,8 @@ import test from 'node:test'
 import {
   afterWebSpeechError,
   chooseVoicePath,
+  classifyRecording,
+  MIN_AUDIO_BYTES,
   pickRecorderMime,
 } from './voiceMode.ts'
 
@@ -54,4 +56,8 @@ test('pickRecorderMime prefers webm opus', () => {
 
 test('pickRecorderMime empty when none supported', () => {
   assert.equal(pickRecorderMime(() => false), '')
+})
+
+test('classifyRecording treats sub-min bytes as empty', () => {
+  assert.equal(classifyRecording({ bytes: MIN_AUDIO_BYTES - 1, peak: 1 }), 'empty')
 })

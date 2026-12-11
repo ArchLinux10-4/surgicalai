@@ -5,10 +5,16 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import {
   afterWebSpeechError,
   chooseVoicePath,
+  classifyRecording,
   MAX_RECORD_MS,
   pickRecorderMime,
 } from '../lib/voiceMode'
 import { transcribeAudio } from '../lib/voiceTranscribe'
+import {
+  createBrowserMeter,
+  startVoiceRecorder,
+  type VoiceRecorderHandle,
+} from '../lib/voiceRecorder'
 
 export type SpeechState = 'idle' | 'listening' | 'processing'
 
@@ -54,6 +60,9 @@ function forceServerVoice(): boolean {
   }
 }
 
+const MIC_SETTINGS_MSG =
+  'Microphone access is off for SurgicalAI. Turn it on in System Settings -> Privacy & Security -> Microphone.'
+
 function webSpeechErrorMessage(err: string, packaged: boolean): string {
   if (err === 'service-not-allowed') {
     return 'Voice input not supported on this device.'
@@ -67,6 +76,20 @@ function webSpeechErrorMessage(err: string, packaged: boolean): string {
   if (err === 'audio-capture') return 'No microphone found.'
   if (err === 'aborted') return ''
   return ''
+}
+
+async function ensureDesktopMicAccess(): Promise<boolean> {
+  if (!isPackagedDesktop()) return true
+  const ensure = (
+    globalThis as {
+      surgicalDesktop?: {
+        ensureMicAccess?: () => Promise<'granted' | 'denied' | 'restricted' | 'not-determined'>
+      }
+    }
+  ).surgicalDesktop?.ensureMicAccess
+  if (!ensure) return true
+  const status = await ensure()
+  return status === 'granted'
 }
 
 export function useSpeechRecognition(
@@ -84,87 +107,73 @@ export function useSpeechRecognition(
   const recRef = useRef<any>(null)
   const cbRef = useRef(onTranscript)
   const optsRef = useRef(opts)
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
-  const mediaStreamRef = useRef<MediaStream | null>(null)
-  const chunksRef = useRef<BlobPart[]>([])
-  const discardRef = useRef(false)
-  const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const recorderSessionRef = useRef<VoiceRecorderHandle | null>(null)
   const fallbackUsedRef = useRef(false)
+  const stoppingRef = useRef(false)
 
   useEffect(() => { cbRef.current = onTranscript }, [onTranscript])
   useEffect(() => { optsRef.current = opts }, [opts])
 
-  const clearRecordTimer = useCallback(() => {
-    if (recordTimerRef.current) {
-      clearTimeout(recordTimerRef.current)
-      recordTimerRef.current = null
+  const finishServerRecording = useCallback(async (session: VoiceRecorderHandle) => {
+    setState('processing')
+    try {
+      const { blob, bytes, peak } = await session.stop()
+      if (typeof console !== 'undefined' && console.debug) {
+        console.debug('[voice] recording peak', peak, 'bytes', bytes)
+      }
+      const kind = classifyRecording({ bytes, peak })
+      if (kind === 'empty') {
+        setErrorMsg('Recording was empty. Try again.')
+        setState('idle')
+        return
+      }
+      if (kind === 'silent') {
+        setErrorMsg(
+          'The microphone is silent. Check the selected input device and that the mic is not muted.',
+        )
+        setState('idle')
+        return
+      }
+      const text = (await transcribeAudio(blob)).trim()
+      if (!text) {
+        setErrorMsg('No speech detected. Tap and try again.')
+        setState('idle')
+        return
+      }
+      cbRef.current(text)
+      setTimeout(() => setState('idle'), 300)
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Voice transcription failed.')
+      setState('idle')
+    } finally {
+      stoppingRef.current = false
     }
   }, [])
-
-  const stopMediaTracks = useCallback(() => {
-    mediaStreamRef.current?.getTracks().forEach((t) => t.stop())
-    mediaStreamRef.current = null
-    mediaRecorderRef.current = null
-    chunksRef.current = []
-    clearRecordTimer()
-  }, [clearRecordTimer])
 
   const startRecording = useCallback(async () => {
     if (!hasRecorderSupport()) {
       setErrorMsg('Voice recording is not available in this browser.')
       return
     }
-    discardRef.current = false
     setErrorMsg('')
     setInterim('')
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      mediaStreamRef.current = stream
-      const mime = pickRecorderMime(MediaRecorder.isTypeSupported.bind(MediaRecorder))
-      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
-      mediaRecorderRef.current = recorder
-      chunksRef.current = []
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data)
-      }
-      recorder.onstart = () => setState('listening')
-      recorder.onstop = async () => {
-        clearRecordTimer()
-        const discard = discardRef.current
-        stopMediaTracks()
-        if (discard) {
-          setState('idle')
-          return
-        }
-        const blob = new Blob(chunksRef.current, {
-          type: recorder.mimeType || 'audio/webm',
-        })
-        setState('processing')
-        try {
-          const text = (await transcribeAudio(blob)).trim()
-          if (!text) {
-            setErrorMsg('No speech detected. Tap and try again.')
-            setState('idle')
-            return
-          }
-          cbRef.current(text)
-          setTimeout(() => setState('idle'), 300)
-        } catch (e) {
-          setErrorMsg(e instanceof Error ? e.message : 'Voice transcription failed.')
-          setState('idle')
-        }
-      }
-      recorder.onerror = () => {
-        setErrorMsg('Recording failed. Try again.')
+      const allowed = await ensureDesktopMicAccess()
+      if (!allowed) {
+        setErrorMsg(MIC_SETTINGS_MSG)
         setState('idle')
-        stopMediaTracks()
+        return
       }
-      recorder.start()
-      recordTimerRef.current = setTimeout(() => {
-        if (mediaRecorderRef.current?.state === 'recording') {
-          try { mediaRecorderRef.current.stop() } catch { /* */ }
-        }
-      }, MAX_RECORD_MS)
+      const mime = pickRecorderMime(MediaRecorder.isTypeSupported.bind(MediaRecorder))
+      const session = await startVoiceRecorder({
+        getUserMedia: (c) => navigator.mediaDevices.getUserMedia(c),
+        RecorderCtor: MediaRecorder,
+        mime,
+        maxMs: MAX_RECORD_MS,
+        createMeter: createBrowserMeter,
+        onListening: () => setState('listening'),
+      })
+      recorderSessionRef.current = session
     } catch (e) {
       const name = e instanceof Error ? e.name : ''
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
@@ -179,9 +188,10 @@ export function useSpeechRecognition(
         setErrorMsg('Could not open the microphone.')
       }
       setState('idle')
-      stopMediaTracks()
+      recorderSessionRef.current?.cancel()
+      recorderSessionRef.current = null
     }
-  }, [clearRecordTimer, stopMediaTracks])
+  }, [])
 
   const startWebSpeech = useCallback(() => {
     if (!SRClass.current) return
@@ -286,9 +296,11 @@ export function useSpeechRecognition(
   }, [hasWebSpeech, startRecording, startWebSpeech])
 
   const stopListening = useCallback(() => {
-    const mr = mediaRecorderRef.current
-    if (mr && mr.state !== 'inactive') {
-      try { mr.stop() } catch { /* */ }
+    const session = recorderSessionRef.current
+    if (session && !stoppingRef.current) {
+      stoppingRef.current = true
+      recorderSessionRef.current = null
+      void finishServerRecording(session)
       return
     }
     const rec = recRef.current
@@ -298,18 +310,14 @@ export function useSpeechRecognition(
     }
     setState('idle')
     setInterim('')
-  }, [])
+  }, [finishServerRecording])
 
   useEffect(() => () => {
-    discardRef.current = true
     const rec = recRef.current
     if (rec) { try { rec.abort() } catch { /* */ } }
-    const mr = mediaRecorderRef.current
-    if (mr && mr.state !== 'inactive') {
-      try { mr.stop() } catch { /* */ }
-    }
-    stopMediaTracks()
-  }, [stopMediaTracks])
+    recorderSessionRef.current?.cancel()
+    recorderSessionRef.current = null
+  }, [])
 
   useEffect(() => {
     if (!errorMsg) return

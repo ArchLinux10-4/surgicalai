@@ -181,3 +181,14 @@ export function latestMacRelease(releases, current, { skipVersions = [] } = {}) 
   }
   return best
 }
+
+/** macOS TCC microphone status after optional askForMediaAccess. */
+export function resolveMicAccess(platform, status, askedGranted) {
+  if (platform !== 'darwin') return 'granted'
+  if (status === 'not-determined') {
+    return askedGranted ? 'granted' : 'denied'
+  }
+  if (status === 'granted') return 'granted'
+  if (status === 'restricted') return 'restricted'
+  return 'denied'
+}

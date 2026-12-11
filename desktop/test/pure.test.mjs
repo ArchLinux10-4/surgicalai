@@ -10,6 +10,7 @@ import {
   nextPhase,
   pickExpression,
   rectsIntersect,
+  resolveMicAccess,
   shouldShowFirstTab,
   splashPage,
   toViewBounds,
@@ -83,6 +84,17 @@ test('normalizeRect', () => {
     x: 0, y: 4, width: 9, height: 10,
   })
   assert.equal(normalizeRect({ x: 0, y: 0, width: 0, height: 0 }), undefined)
+})
+
+test('resolveMicAccess non-mac is granted', () => {
+  assert.equal(resolveMicAccess('linux', 'denied', false), 'granted')
+})
+
+test('resolveMicAccess prompts on mac not-determined', () => {
+  assert.equal(resolveMicAccess('darwin', 'not-determined', true), 'granted')
+  assert.equal(resolveMicAccess('darwin', 'not-determined', false), 'denied')
+  assert.equal(resolveMicAccess('darwin', 'restricted', undefined), 'restricted')
+  assert.equal(resolveMicAccess('darwin', 'denied', undefined), 'denied')
 })
 
 test('buildTabsPayload', () => {

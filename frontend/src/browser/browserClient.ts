@@ -20,6 +20,7 @@ export interface SurgicalDesktop {
   bootOk?: () => void
   bootFailed?: (message: string) => void
   checkForUpdates?: () => Promise<void>
+  ensureMicAccess?: () => Promise<'granted' | 'denied' | 'restricted' | 'not-determined'>
 }
 
 export const desktop = (globalThis as { surgicalDesktop?: SurgicalDesktop }).surgicalDesktop

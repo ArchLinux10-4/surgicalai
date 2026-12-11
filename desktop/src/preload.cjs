@@ -15,4 +15,5 @@ contextBridge.exposeInMainWorld('surgicalDesktop', {
   bootOk: () => ipcRenderer.send('app:bootOk'),
   bootFailed: (message) => ipcRenderer.send('app:bootFailed', message),
   checkForUpdates: () => ipcRenderer.invoke('app:checkForUpdates'),
+  ensureMicAccess: () => ipcRenderer.invoke('voice:ensureMicAccess'),
 })
