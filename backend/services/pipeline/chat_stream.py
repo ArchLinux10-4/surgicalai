@@ -236,6 +236,7 @@ def _ask_plan_build_tool_instructions(
     local_enabled: bool = False,
     process_enabled: bool = False,
     sheet_enabled: bool = False,
+    browser_agent_enabled: bool = False,
 ) -> str:
     """
     Composes the Ask/Plan tool-instructions system-prompt block from
@@ -314,6 +315,10 @@ def _ask_plan_build_tool_instructions(
         from services.agent_tool_spec import process_text as _process_text
         tag_blocks.append(_process_text("tag"))
 
+    if browser_agent_enabled:
+        from services.browser_agent.spec import browser_text as _ba_text
+        tag_blocks.append(_ba_text("tag", "ask"))
+
     if websearch_enabled:
         tag_blocks.append(
             '<web_search_request>{"query": "what to look up", "reason": "why"}'
@@ -364,6 +369,7 @@ def _ask_plan_strip_tool_tags(text: str) -> str:
     text = re.sub(r'<git_cli>.*?</git_cli>', '', text, flags=re.DOTALL)
     text = re.sub(r'<local_cli>.*?</local_cli>', '', text, flags=re.DOTALL)
     text = re.sub(r'<process_cli>.*?</process_cli>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<browser_cli>.*?</browser_cli>', '', text, flags=re.DOTALL)
     text = re.sub(r'<web_search_request>.*?</web_search_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<mcp_request>.*?</mcp_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<repo_request>.*?</repo_request>', '', text, flags=re.DOTALL)
@@ -780,6 +786,15 @@ async def run_chat_stream(
             _local_tools = False
             _dlog("ask_plan_local_gate_error", session_id=session_id, user_id=user_id,
                   error=str(_local_gate_err)[:200])
+    _browser_agent_tools = False
+    if not _ask_plan_is_ollama:
+        try:
+            from services.browser_agent.gate import browser_agent_available as _ba_on
+            _browser_agent_tools = bool(_ba_on(user_id, chat_model))
+        except Exception as _ba_gate_err:
+            _browser_agent_tools = False
+            _dlog("ask_plan_browser_agent_gate_error", session_id=session_id, user_id=user_id,
+                  error=str(_ba_gate_err)[:200])
     _process_tools = False
     if _repo_tools and not _ask_plan_is_ollama:
         try:
@@ -797,7 +812,7 @@ async def run_chat_stream(
     _ask_plan_tools_enabled = (
         (_ask_plan_has_files or _gh_nat_enabled or _aws_connected
          or _oa_search_enabled or _ask_plan_mcp or _repo_tools or _local_tools
-         or _process_tools or _ask_plan_sheet_enabled)
+         or _process_tools or _ask_plan_sheet_enabled or _browser_agent_tools)
         and not _ask_plan_is_ollama
     )
     _dlog("ask_plan_tools_gate_evaluated", session_id=session_id, user_id=user_id,
@@ -892,7 +907,8 @@ async def run_chat_stream(
             git_enabled=_git_tools,
             local_enabled=_local_tools,
             process_enabled=_process_tools,
-            sheet_enabled=_ask_plan_sheet_enabled))
+            sheet_enabled=_ask_plan_sheet_enabled,
+            browser_agent_enabled=_browser_agent_tools))
         _dlog("ask_plan_tools_enabled", session_id=session_id, user_id=user_id,
               model=chat_model, num_files=len(file_content_lookup),
               github_enabled=_gh_nat_enabled, known_repos=_gh_known_repos)
@@ -1032,6 +1048,7 @@ async def run_chat_stream(
                 local_enabled=_local_tools,
                 process_enabled=_process_tools,
                 sheet_enabled=_ask_plan_sheet_enabled,
+                browser_agent_enabled=_browser_agent_tools,
                 openai_client=_oa_search_client,
                 web_search_sources=_web_search_sources_final,
                 client_inbox=client_inbox,
@@ -1060,6 +1077,7 @@ async def run_chat_stream(
             _aws_calls = 0
             _git_calls = 0
             _local_calls = 0
+            _browser_agent_calls = 0
             _process_calls = 0
             _mcp_calls = 0
             _oa_budget = None
@@ -1121,6 +1139,10 @@ async def run_chat_stream(
                     re.search(r'<local_cli>\s*(.*?)\s*</local_cli>', _round_text, re.DOTALL)
                     if _local_tools else None
                 )
+                _browser_match = (
+                    re.search(r'<browser_cli>\s*(.*?)\s*</browser_cli>', _round_text, re.DOTALL)
+                    if _browser_agent_tools else None
+                )
                 _process_match = (
                     re.search(r'<process_cli>\s*(.*?)\s*</process_cli>', _round_text, re.DOTALL)
                     if _process_tools else None
@@ -1147,12 +1169,12 @@ async def run_chat_stream(
                     not _sr_match and not _fr_match and not _gr_match and not _rr_match
                     and not _hr_match and not _aws_match and not _git_match and not _local_match
                     and not _process_match and not _wr_match
-                    and not _mcp_match and not _sheet_match
+                    and not _mcp_match and not _sheet_match and not _browser_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _browser_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = ("I looked at the available code but couldn't fully answer within "
                                        "my lookup budget — try asking about a more specific file or function.")
@@ -1259,6 +1281,30 @@ async def run_chat_stream(
                     if _local_done.get("counted"):
                         _local_calls += 1
                     _tool_parts = [_local_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                elif _browser_match:
+                    from services.browser_agent.grammar import parse_body as _ba_parse
+                    from services.browser_agent.runner import run_browser_call as _run_browser
+                    _ba_data = _ba_parse(_browser_match.group(1) or "")
+                    _ba_done = {"note": ""}
+                    _ev = _ask_tracker.start("browser_agent", _ba_data, turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _ba_ev in _run_browser(
+                        _ba_data, mode or "ask", _browser_agent_calls, client_inbox,
+                        user_id=user_id, dlog=_dlog, session_id=session_id or "",
+                    ):
+                        if _ba_ev.get("type") == "browser_done":
+                            _ba_done = _ba_ev
+                        else:
+                            _o = _ask_tracker.observe(_ba_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_ba_ev)
+                    _browser_agent_calls += 1
+                    _tool_parts = [_ba_done.get("note") or "Browser call returned nothing."]
                     _end = _ask_tracker.end(_tool_parts[0])
                     if _end:
                         yield sse(_end)
@@ -1558,6 +1604,7 @@ async def run_chat_stream(
             _aws_calls = 0
             _git_calls = 0
             _local_calls = 0
+            _browser_agent_calls = 0
             _process_calls = 0
             _mcp_calls = 0
             if steer_inbox is not None:
@@ -1674,6 +1721,10 @@ async def run_chat_stream(
                     re.search(r'<local_cli>\s*(.*?)\s*</local_cli>', _round_text, re.DOTALL)
                     if _local_tools else None
                 )
+                _browser_match = (
+                    re.search(r'<browser_cli>\s*(.*?)\s*</browser_cli>', _round_text, re.DOTALL)
+                    if _browser_agent_tools else None
+                )
                 _process_match = (
                     re.search(r'<process_cli>\s*(.*?)\s*</process_cli>', _round_text, re.DOTALL)
                     if _process_tools else None
@@ -1694,12 +1745,12 @@ async def run_chat_stream(
                     not _sr_match and not _fr_match and not _gr_match and not _rr_match
                     and not _hr_match and not _aws_match and not _git_match and not _local_match
                     and not _process_match and not _wr_match
-                    and not _mcp_match and not _sheet_match
+                    and not _mcp_match and not _sheet_match and not _browser_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _browser_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = ("I looked at the available code but couldn't fully answer within "
                                        "my lookup budget — try asking about a more specific file or function.")
@@ -1806,6 +1857,30 @@ async def run_chat_stream(
                     if _local_done.get("counted"):
                         _local_calls += 1
                     _tool_parts = [_local_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                elif _browser_match:
+                    from services.browser_agent.grammar import parse_body as _ba_parse
+                    from services.browser_agent.runner import run_browser_call as _run_browser
+                    _ba_data = _ba_parse(_browser_match.group(1) or "")
+                    _ba_done = {"note": ""}
+                    _ev = _ask_tracker.start("browser_agent", _ba_data, turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _ba_ev in _run_browser(
+                        _ba_data, mode or "ask", _browser_agent_calls, client_inbox,
+                        user_id=user_id, dlog=_dlog, session_id=session_id or "",
+                    ):
+                        if _ba_ev.get("type") == "browser_done":
+                            _ba_done = _ba_ev
+                        else:
+                            _o = _ask_tracker.observe(_ba_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_ba_ev)
+                    _browser_agent_calls += 1
+                    _tool_parts = [_ba_done.get("note") or "Browser call returned nothing."]
                     _end = _ask_tracker.end(_tool_parts[0])
                     if _end:
                         yield sse(_end)
