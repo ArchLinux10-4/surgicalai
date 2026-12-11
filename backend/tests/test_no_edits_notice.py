@@ -68,9 +68,7 @@ def test_real_prose_no_max_turns_gets_plan_only_message():
         agent_max_turns=24,
     )
     assert event == "no_edits_text_only_notice"
-    assert "No code was changed" in msg
-    assert "ask for them directly" in msg
-    assert "start with a plan" in msg
+    assert msg.strip() == "No code was changed."
     assert "Tell me to go ahead" not in msg
     assert "apply the edits" not in msg
     assert "⚠️" not in msg
@@ -106,3 +104,29 @@ def test_nothing_at_all_gives_no_notice():
     )
     assert event == "no_edits_silent"
     assert msg is None
+
+
+def test_plain_reply_to_a_non_edit_message_shows_nothing():
+    event, msg = pick_no_edits_notice(
+        hit_agent_max_turns=False,
+        has_skipped_changes=False,
+        normal_buf="Glad that helped.",
+        full_response="Glad that helped.",
+        agent_max_turns=24,
+        edit_requested=False,
+    )
+    assert event == "no_edits_text_only_silent"
+    assert msg is None
+
+
+def test_max_turns_notice_is_kept_even_when_no_edit_was_requested():
+    event, msg = pick_no_edits_notice(
+        hit_agent_max_turns=True,
+        has_skipped_changes=False,
+        normal_buf="",
+        full_response="<search_request>{",
+        agent_max_turns=24,
+        edit_requested=False,
+    )
+    assert event == "no_edits_max_turns_notice"
+    assert "ran out of steps" in msg

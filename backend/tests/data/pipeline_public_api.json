@@ -1127,7 +1127,7 @@
  },
  "pick_no_edits_notice": {
   "type": "function",
-  "signature": "(hit_agent_max_turns: bool, has_skipped_changes: bool, normal_buf: str, full_response: str, agent_max_turns: int)"
+  "signature": "(hit_agent_max_turns: bool, has_skipped_changes: bool, normal_buf: str, full_response: str, agent_max_turns: int, edit_requested: bool = True)"
  },
  "plan_window": {
   "type": "module"

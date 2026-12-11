@@ -54,7 +54,7 @@ def test_edit_request_still_nudges_and_shows_the_notice(monkeypatch):
 
     text = _tokens(events)
     assert "No code was changed" in text
-    assert "start with a plan" in text
+    assert "start with a plan" not in text
     assert "No code changes were produced" not in text
     assert "⚠️" not in text
     assert "Please try again" not in text
@@ -77,3 +77,21 @@ def test_agent_task_question_stays_on_the_strict_edit_loop(monkeypatch):
     assert "write the edits now" in first
     assert "MUST produce edits" in _user_text(client.messages.calls[1])
     assert "No code was changed" in _tokens(events)
+
+
+def test_conversation_in_edit_mode_has_no_banner_but_still_gets_edit_nudge(monkeypatch):
+    client, events = asyncio.run(_run(
+        monkeypatch,
+        "thanks, that makes sense",
+        [
+            _text_events("Glad that helped."),
+            _text_events("Same reply, still no edit."),
+        ],
+    ))
+
+    assert len(client.messages.calls) == 2
+    assert "[AGENTIC EDIT MODE]" in _user_text(client.messages.calls[0])
+    assert "MUST produce edits" in _user_text(client.messages.calls[1])
+    text = _tokens(events)
+    assert "Glad that helped" in text
+    assert "No code was changed" not in text

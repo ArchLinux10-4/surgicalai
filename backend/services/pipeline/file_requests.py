@@ -204,9 +204,11 @@ def pick_no_edits_notice(
     normal_buf: str,
     full_response: str,
     agent_max_turns: int,
+    edit_requested: bool = True,
 ):
     """Choose the right "no code changes" notice to show the user when an
     agent-mode turn ends with zero edit blocks and zero skipped-plan-items.
+    A plain reply to a message that did not ask for a change shows nothing.
 
     Returns (event_name_for_dlog, message_or_None). message is None when
     nothing should be shown (caller still yields the "done" event).
@@ -234,10 +236,9 @@ def pick_no_edits_notice(
             "I'll go straight to it."
         )
     if normal_buf.strip():
-        return "no_edits_text_only_notice", (
-            "\n\nNo code was changed. If you want code changes, ask for "
-            "them directly, or start with a plan first."
-        )
+        if not edit_requested:
+            return "no_edits_text_only_silent", None
+        return "no_edits_text_only_notice", "\n\nNo code was changed."
     if full_response.strip():
         return "no_edits_notext_notice", (
             "\n\nI couldn't finish in time and made no changes. "
