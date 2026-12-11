@@ -76,11 +76,31 @@ if docker image inspect surgicalai:latest >/dev/null 2>&1; then
 fi
 
 docker image inspect surgicalai:latest >/dev/null 2>&1 && docker tag surgicalai:latest surgicalai:previous || true
+# Host python3 on a fresh Mac has no project dependencies. Prefer the repo
+# virtualenv (the other Mac), then the image that already installed them.
+# A missing price never blocks the rebuild; a missing interpreter must not
+# either.
+run_model_price_check() {
+  local py="$PWD/backend/.venv/bin/python"
+  if [ -x "$py" ] && "$py" -c 'import httpx' >/dev/null 2>&1; then
+    (cd backend && PYTHONPATH=. "$py" scripts/check_model_prices.py)
+    return
+  fi
+  if docker image inspect surgicalai:latest >/dev/null 2>&1; then
+    docker run --rm \
+      -v "$PWD/backend:/src:ro" \
+      -e PYTHONPATH=/src \
+      -w /src \
+      --entrypoint python \
+      surgicalai:latest \
+      scripts/check_model_prices.py
+    return
+  fi
+  echo "model price check skipped: no backend/.venv and no surgicalai image" >&2
+  return 1
+}
 if [ -f backend/scripts/check_model_prices.py ]; then
-  # Absolute path: the check runs after `cd backend`.
-  _PY=python3
-  if [ -x "$PWD/backend/.venv/bin/python" ]; then _PY="$PWD/backend/.venv/bin/python"; fi
-  (cd backend && PYTHONPATH=. "$_PY" scripts/check_model_prices.py) || \
+  run_model_price_check || \
     echo "WARNING: model price coverage check failed — see backend/data/PRICING.md"
 fi
 docker compose up -d --build
