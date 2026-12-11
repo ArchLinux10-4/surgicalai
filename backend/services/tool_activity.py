@@ -63,7 +63,18 @@ _REPO_LABELS = {
     "find_files": ("Finding files", "Found files"),
     "read_repo_file": ("Reading a repository file", "Read a repository file"),
     "search_repo": ("Searching the repository", "Searched the repository"),
+    "find_symbol": ("Finding a definition", "Found definitions"),
+    "outline": ("Outlining a file", "Outlined a file"),
+    "semantic_search": ("Searching by meaning", "Searched by meaning"),
 }
+
+# Replies a repo tool sends when it could not do the job. They are plain text, so the
+# row would otherwise show a success check.
+_REPO_FAIL_PREFIXES = (
+    "Repo tool failed", "That path is outside the open folder",
+    "Semantic search is turned off", "Semantic search needs",
+    "Semantic search could not", "Semantic search failed", "The embedding model ",
+)
 
 _prefix_n = 0
 
@@ -212,7 +223,13 @@ def _describe(kind, data):
         tool = parsed.get("tool", "") if isinstance(parsed, dict) else ""
         label, done = _REPO_LABELS.get(str(tool), ("Reading the repository", "Read the repository"))
         if isinstance(parsed, dict):
-            target = _names(parsed.get("terms")) or _clip(parsed.get("path") or "", MAX_TARGET)
+            # What the call is about: a meaning query, the search terms, a regex, a symbol or
+            # filename pattern, and only then the path (read_repo_file, outline, git_diff).
+            target = (_clip(parsed.get("query") or "", MAX_TARGET)
+                      or _names(parsed.get("terms"))
+                      or _clip(parsed.get("regex") or "", MAX_TARGET)
+                      or _clip(parsed.get("pattern") or "", MAX_TARGET)
+                      or _clip(parsed.get("path") or "", MAX_TARGET))
     elif ck == "git":
         label, done = "Running git", "Ran git"
         cmd = parsed if isinstance(parsed, str) else ""
@@ -313,6 +330,8 @@ def _summarize(kind, note):
     text = "" if note is None else str(note)
     ok = not _is_failure(text)
     ck = canonical_kind(kind)
+    if ck == "repo" and text.lstrip().startswith(_REPO_FAIL_PREFIXES):
+        ok = False
     if ck == "file":
         headers = _FILE_HDR.findall(text)
         if headers:

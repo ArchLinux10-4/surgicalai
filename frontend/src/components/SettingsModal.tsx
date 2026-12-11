@@ -9,6 +9,7 @@ import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import { clientLog } from '../lib/clientLog'
 import { effortOptions } from '../lib/effortOptions'
+import { etaMinutes, etaText, pushSample, type EtaSample } from '../lib/indexEta'
 import { AwsConnectModal, shortAwsCli } from './AwsConnectModal'
 import { McpPanel } from './McpPanel'
 import { RepositoryManager } from './Repositories'
@@ -991,6 +992,15 @@ export function SettingsModal() {
                     </div>
                   )}
                 </div>
+
+                {!settings?.is_hosted && (
+                  <div className="mt-6 pt-5 border-t border-border">
+                    <SemanticSearchSection
+                      baseUrl={form.ollama_base_url}
+                      ollamaSettingsDirty={ollamaSettingsDirty}
+                    />
+                  </div>
+                )}
               </div>
             )}
 
@@ -1589,6 +1599,190 @@ function OllamaCatalogCard({
         </div>
       )}
       {pulling && <div className="text-[10px] text-faint truncate">{pulling.status}</div>}
+    </div>
+  )
+}
+
+// How long indexing takes depends on the Mac and the folder, so no number is promised here.
+// The section shows an estimate from this Mac's own speed once indexing is running.
+const SEMANTIC_INDEX_TIME_NOTE =
+  'The first index of a large folder takes a while, longer on a slower Mac. It runs in the background and you can keep working.'
+
+function SemanticSearchSection({
+  baseUrl,
+  ollamaSettingsDirty,
+}: {
+  baseUrl: string
+  ollamaSettingsDirty: boolean
+}) {
+  const [s, setS] = useState<Awaited<ReturnType<typeof api.settings.semantic>> | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [pull, setPull] = useState<{ pct: number; status: string } | undefined>()
+  const aliveRef = useRef(true)
+  const abortRef = useRef<AbortController | null>(null)
+  const samplesRef = useRef<EtaSample[]>([])
+  const [eta, setEta] = useState('')
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.settings.semantic()
+      if (aliveRef.current) {
+        setS(r)
+        setError('')
+        const busy = r.repos.filter((x) => x.state === 'indexing')
+        if (busy.length === 0) {
+          samplesRef.current = []
+          setEta('')
+        } else {
+          const done = busy.reduce((n, x) => n + x.indexed, 0)
+          const left = busy.reduce((n, x) => n + Math.max(0, x.todo - x.indexed), 0)
+          samplesRef.current = pushSample(samplesRef.current, Date.now(), done)
+          setEta(etaText(etaMinutes(samplesRef.current, left)))
+        }
+      }
+    } catch (e: any) {
+      if (aliveRef.current) setError(e?.message || String(e))
+    }
+  }, [])
+
+  useEffect(() => {
+    aliveRef.current = true
+    load()
+    return () => {
+      aliveRef.current = false
+      abortRef.current?.abort()
+    }
+  }, [load])
+
+  const indexing = !!s?.repos.some((r) => r.state === 'indexing')
+  useEffect(() => {
+    if (!indexing) return
+    const t = window.setInterval(load, 3000)
+    return () => window.clearInterval(t)
+  }, [indexing, load])
+
+  const toggle = async (enabled: boolean) => {
+    setBusy(true)
+    setError('')
+    try {
+      const r = await api.settings.setSemantic(enabled)
+      if (aliveRef.current) setS(r)
+    } catch (e: any) {
+      if (aliveRef.current) setError(e?.message || String(e))
+    } finally {
+      if (aliveRef.current) setBusy(false)
+    }
+  }
+
+  const startDownload = async () => {
+    if (!s) return
+    setError('')
+    const ac = new AbortController()
+    abortRef.current = ac
+    const layers: Record<string, { total: number; completed: number }> = {}
+    setPull({ pct: 0, status: 'Starting…' })
+    try {
+      await api.settings.ollamaPull(
+        s.model,
+        baseUrl,
+        (evt) => {
+          if (!aliveRef.current) return
+          if (evt.digest && evt.total != null && evt.completed != null) {
+            layers[evt.digest] = { total: evt.total, completed: evt.completed }
+            const main = Object.values(layers).reduce(
+              (best, cur) => (cur.total > best.total ? cur : best),
+              { total: 0, completed: 0 },
+            )
+            const pct = main.total > 0 ? Math.round((100 * main.completed) / main.total) : 0
+            setPull({ pct: evt.status === 'success' ? 100 : pct, status: evt.status })
+          } else {
+            setPull((p) => ({ pct: evt.status === 'success' ? 100 : p?.pct ?? 0, status: evt.status }))
+          }
+        },
+        ac.signal,
+      )
+      await load()
+    } catch (e: any) {
+      if (e?.name !== 'AbortError' && aliveRef.current) setError(e?.message || String(e))
+    } finally {
+      abortRef.current = null
+      if (aliveRef.current) setPull(undefined)
+    }
+  }
+
+  const stateText = (r: { state: string; indexed: number; todo: number; chunks: number }) => {
+    if (r.state === 'indexing') return `Indexing ${r.indexed} of ${r.todo} files`
+    if (r.state === 'ready') return `Ready, ${r.chunks} chunks`
+    if (r.state === 'error') return 'Stopped. The embedding model did not answer.'
+    return 'Not indexed yet'
+  }
+
+  return (
+    <div className="space-y-3">
+      <label className="flex items-start gap-3 cursor-pointer group">
+        <input
+          type="checkbox"
+          checked={!!s?.enabled}
+          disabled={!s || busy}
+          onChange={(e) => toggle(e.target.checked)}
+          className="mt-0.5 accent-accent"
+        />
+        <div>
+          <div className="text-sm font-medium text-ink">Semantic code search</div>
+          <div className="text-xs text-muted mt-0.5">
+            Lets the agent find code by meaning, such as &ldquo;where do we retry failed payments&rdquo;, when it does
+            not know what anything is called. Your code is turned into numbers by a small model running on this Mac
+            through the Ollama app that ships with SurgicalAI. It never leaves this Mac.
+            {s ? ` One-time download of about ${s.size_gb} GB.` : ''} {SEMANTIC_INDEX_TIME_NOTE}
+          </div>
+        </div>
+      </label>
+
+      {error && <div className="text-xs text-red-500">{error}</div>}
+
+      {s?.enabled && !s.ollama_reachable && (
+        <div className="text-xs text-muted">
+          Ollama is not answering. Open the Ollama app on this Mac. Stay on the SurgicalAI page.
+        </div>
+      )}
+
+      {s?.enabled && s.ollama_reachable && !s.installed && (
+        <>
+          {ollamaSettingsDirty && (
+            <div className="text-xs text-muted">Save settings first to download models.</div>
+          )}
+          <OllamaCatalogCard
+            m={{
+              id: s.model,
+              label: s.label,
+              description: 'Finds code by meaning. Runs on this Mac.',
+              uncensored: false,
+              large: false,
+              min_ram_gb: 0,
+              size_gb: s.size_gb,
+              installed: s.installed,
+            }}
+            pulling={pull}
+            ollamaSettingsDirty={ollamaSettingsDirty}
+            systemRamGb={null}
+            onDownload={startDownload}
+          />
+          <div className="text-xs text-faint">Closing Settings pauses the download. Download again to resume.</div>
+        </>
+      )}
+
+      {s?.enabled && s.repos.length > 0 && (
+        <div className="space-y-1">
+          {s.repos.map((r) => (
+            <div key={r.id} className="flex items-center justify-between gap-3 text-xs">
+              <span className="text-ink truncate">{r.name}</span>
+              <span className="text-muted shrink-0">{stateText(r)}</span>
+            </div>
+          ))}
+          {eta && <div className="text-xs text-faint">Estimate from this Mac&apos;s speed: {eta}.</div>}
+        </div>
+      )}
     </div>
   )
 }

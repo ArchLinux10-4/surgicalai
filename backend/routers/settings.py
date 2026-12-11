@@ -639,8 +639,10 @@ def ollama_catalog(base_url: str = ""):
 async def ollama_pull(body: dict):
     _local_only()
     from services.offline.ollama_models import lookup
+    from services.semantic_models import pull_entry
 
-    entry = lookup(str((body or {}).get("name", "")))
+    name = str((body or {}).get("name", ""))
+    entry = lookup(name) or pull_entry(name)
     if entry is None:
         raise HTTPException(status_code=400, detail="Unknown model.")
     if entry.large:
@@ -661,6 +663,12 @@ async def ollama_pull(body: dict):
     base = _ollama_call_base((body or {}).get("base_url"))
     if entry.id in _PULLS:
         raise HTTPException(status_code=409, detail="That model is already downloading.")
+    # Start the bundled Ollama app when its server is down (the catalog route does this too).
+    # Blocks up to 8 seconds, so it runs off the event loop.
+    from services.offline.bundled_ollama import ensure_started
+    import asyncio as _asyncio
+
+    await _asyncio.to_thread(ensure_started, base)
 
     async def relay():
         _PULLS.add(entry.id)
@@ -688,6 +696,43 @@ async def ollama_pull(body: dict):
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/semantic")
+def semantic_status(request: Request):
+    """Read-only. Never starts Ollama: the UI polls this every 3 seconds while indexing,
+    and ensure_started() can block for 8 seconds and runs `open -a`."""
+    _local_only()
+    from services import semantic_index as sx
+    from services.semantic_models import is_installed
+
+    base = _ollama_call_base(None)
+    reachable, installed = False, False
+    try:
+        tags = httpx.get(f"{base}/api/tags", timeout=2).json().get("models", [])
+        reachable = True
+        installed = is_installed(sx.model_id().id, [m.get("name", "") for m in tags])
+    except Exception:
+        pass
+    m = sx.model_id()
+    return {"enabled": sx.enabled(), "model": m.id, "label": m.label, "size_gb": m.size_gb,
+            "ollama_reachable": reachable, "installed": installed,
+            "repos": sx.status_for_user(_get_user_id(request))}
+
+
+@router.post("/semantic")
+def semantic_set(body: dict, request: Request):
+    _local_only()
+    from services import semantic_index as sx
+    from services.offline.bundled_ollama import ensure_started
+
+    enabled = bool((body or {}).get("enabled"))
+    set_setting("semantic_search_enabled", "true" if enabled else "false")
+    _dlog("semantic_search_toggled", user_id=_get_user_id(request), enabled=enabled)
+    if enabled:
+        ensure_started(_ollama_call_base(None))   # once, on the user's click
+        sx.start_for_user(_get_user_id(request))
+    return semantic_status(request)
 
 
 @router.post("/test-ollama")

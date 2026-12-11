@@ -360,6 +360,21 @@ def test_git_diff_is_described_for_both_forms():
         "regex": "def \\w+", "glob": ["*.py"], "context": 2, "offset": 300,
     }
 
+    # semantic_search: GPT and Grok would silently lose the query without the schema fields
+    # and the normalizer entries.
+    assert "semantic_search" in enum
+    for field in ("query", "limit"):
+        assert field in props
+    for text in (tag, function):
+        assert "semantic_search" in text
+    assert '<repo_request>{"tool":"semantic_search","query":"where are failed payments retried"}</repo_request>' in tag
+    assert "semantic_search (needs query)" in function
+    _kind, meaning = _context_body("request_repo", {
+        "tool": "semantic_search", "query": "x", "limit": 5})
+    assert json.loads(meaning) == {
+        "tool": "semantic_search", "path": "", "terms": [], "query": "x", "limit": 5,
+    }
+
 
 def test_history_text_names_the_three_views():
     for form in ("tag", "function"):

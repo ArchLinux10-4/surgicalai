@@ -115,6 +115,8 @@ The installed app starts its own server. It does not use Docker. Your existing D
 
 **Offline mode:** the Mac app includes the Ollama application. Turning offline mode on opens it. Models are not downloaded until you press Download in Settings → Models. An optional **Qwen3.8 27B** entry (32 GB Mac, ~18 GB download) adds read tools and new-file proposals; smaller local models behave as before. Cloud chats are unchanged while offline mode is off.
 
+**Semantic code search (local Mac app, off by default):** Settings → Models → Semantic code search lets the agent find code by meaning ("where do we retry failed payments") when it does not know what anything is called. It uses the Ollama app that ships with SurgicalAI and a one-time ~0.64 GB embedding model (`qwen3-embedding:0.6b`); your code is turned into vectors on this Mac and never leaves it. Indexing runs in the background and resumes if you quit, and Settings shows an estimate from your own Mac's speed. The first index of a large folder takes minutes (about 9 minutes for this 721-file repo on an M1 Max, roughly 3x longer with no GPU). Measured on this repo: the right file is in the top 5 for 9 of 12 test questions and in the top 10 for 11 of 12. Hosted installs do not have it. `scripts/eval_semantic.py` reproduces the measurement.
+
 **Build (maintainers, Apple Silicon Mac):** See [AGENTS.md](AGENTS.md) for the full checklist agents should follow after Mac-facing changes (merge alone does not update installed apps via **Help → Check for Updates**).
 
 ```bash

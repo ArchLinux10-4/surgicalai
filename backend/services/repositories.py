@@ -334,7 +334,14 @@ def open_repository(user_id: str, path: str, name: str | None = None) -> dict:
     if not user_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
     real = validate_directory(path)
-    return _upsert(user_id, real, name)
+    repo = _upsert(user_id, real, name)
+    try:
+        # A no-op unless the user turned semantic search on.
+        from services.semantic_index import maybe_start
+        maybe_start(user_id, repo["id"])
+    except Exception:
+        pass
+    return repo
 
 
 def ensure_legacy_workspace(user_id: str) -> None:
@@ -448,6 +455,11 @@ def delete_repository_permanently(user_id: str, repo_id: str) -> dict:
             (repo_id, user_id),
         )
         conn.commit()
+    try:
+        from services.repo_symbols import remove_index
+        remove_index(repo_id)
+    except Exception:
+        pass
     _dlog("repository_deleted", user_id=user_id, repo_id=repo_id)
     return {"ok": True, "deleted": True}
 

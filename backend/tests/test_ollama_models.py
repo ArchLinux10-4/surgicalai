@@ -189,6 +189,9 @@ def test_ollama_pull_relay_and_error_line(monkeypatch):
             return FakeStream()
 
     monkeypatch.setattr(settings_router.httpx, "AsyncClient", lambda **k: FakeClient())
+    # The route now starts the bundled app first; without this it would probe a real Ollama.
+    import services.offline.bundled_ollama as _bo
+    monkeypatch.setattr(_bo, "ensure_started", lambda base, **k: True)
 
     async def _run():
         resp = await settings_router.ollama_pull(
