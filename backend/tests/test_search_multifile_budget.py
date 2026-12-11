@@ -30,16 +30,22 @@ def test_matches_per_term_and_per_file_are_bounded():
     files = {f"mod{i}.py": "\n".join(
         f"def f{i}_{j}():\n    return 'generic'\n" for j in range(10)) for i in range(30)}
     out = _search(files, "generic")
-    assert 0 < out.count("GREP MATCH") <= 12
+    # Exactly the cap, not "at most": the old code returned 1, which would
+    # satisfy an upper bound and prove nothing about the new budget.
+    assert out.count("GREP MATCH") == 12
     per_file = {name: out.count(f"[{name} ::") for name in files}
-    assert max(per_file.values()) <= 3
+    assert max(per_file.values()) == 3
+    assert sum(1 for n in per_file.values() if n) == 4
 
 
 def test_a_pathological_file_stays_under_the_character_cap():
     huge = "\n".join("x = 'needle' + '" + "y" * 2000 + "'" for _ in range(600))
     out = _search({"big.py": huge}, "needle")
+    # Each window here is about 83 KB, so the character cap keeps the first
+    # and must say the others were dropped rather than silently losing them.
     assert len(out) < 140_000
-    assert "GREP MATCH" in out
+    assert out.count("GREP MATCH") == 1
+    assert "more match(es) omitted" in out
 
 
 def test_no_enclosing_symbol_does_not_repeat_overlapping_windows():

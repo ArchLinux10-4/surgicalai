@@ -97,7 +97,7 @@ def test_regex_context_and_paging_end_to_end(tmp_path):
     (tmp_path / "a.py").write_text("x\n" * 3 + "def go_one():\n    pass\n" + "def go_two():\n", encoding="utf-8")
     out = _search(str(tmp_path), [], "", regex=r"def go_\w+", context=1)
     assert "a.py:4:def go_one" in out and "a.py:6:def go_two" in out
-    assert "2 matches" in out or "of 2 in 1 files" in out
+    assert "Showing matches 1-2 of 2 in 1 files." in out
     page = _search(str(tmp_path), [], "", regex=r"def go_\w+", max_hits=1)
     assert "go_one" in page and "go_two" not in page
     assert '"offset": 1' in page
