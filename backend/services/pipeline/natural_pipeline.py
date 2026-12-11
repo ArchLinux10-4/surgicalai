@@ -1136,6 +1136,14 @@ async def run_natural_pipeline_stream(
         _dlog("edit_intent_classified",
               session_id=session_id, user_id=user_id,
               wants_edit=_wants_edit, is_agent_task=bool(is_agent_task))
+        # A reply to a message that did not ask for a change needs no
+        # "no code was changed" line. Agent tasks and plan builds always do.
+        try:
+            from services.edit_intent import answer_without_edit as _answer_without_edit
+            _edit_requested = bool(is_agent_task or forced_edit_plan or plan_run_id) \
+                or not _answer_without_edit(user_request)
+        except Exception:
+            _edit_requested = True
         from services.edit_intent import stop_after_command as _stop_after_command_fn
         _stop_after_command = _stop_after_command_fn(user_request, _wants_edit)
 
@@ -6695,6 +6703,7 @@ async def run_natural_pipeline_stream(
                         _hit_agent_max_turns, bool(skipped_changes_struct),
                         normal_buf if normal_buf.strip() else _shown_prose,
                         full_response, AGENT_MAX_TURNS,
+                        edit_requested=_edit_requested,
                     )
                     _dlog(_notice_event,
                           session_id=session_id, user_id=user_id,
