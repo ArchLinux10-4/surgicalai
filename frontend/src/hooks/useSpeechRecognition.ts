@@ -110,6 +110,7 @@ export function useSpeechRecognition(
   const recorderSessionRef = useRef<VoiceRecorderHandle | null>(null)
   const fallbackUsedRef = useRef(false)
   const stoppingRef = useRef(false)
+  const endRecordingRef = useRef<() => void>(() => {})
 
   useEffect(() => { cbRef.current = onTranscript }, [onTranscript])
   useEffect(() => { optsRef.current = opts }, [opts])
@@ -172,6 +173,9 @@ export function useSpeechRecognition(
         maxMs: MAX_RECORD_MS,
         createMeter: createBrowserMeter,
         onListening: () => setState('listening'),
+        // Time limit reached: keep the audio, transcribe it, and return to idle
+        // so the user can tap the mic again to append more.
+        onMaxDuration: () => endRecordingRef.current(),
       })
       recorderSessionRef.current = session
     } catch (e) {
@@ -311,6 +315,8 @@ export function useSpeechRecognition(
     setState('idle')
     setInterim('')
   }, [finishServerRecording])
+
+  useEffect(() => { endRecordingRef.current = stopListening }, [stopListening])
 
   useEffect(() => () => {
     const rec = recRef.current
