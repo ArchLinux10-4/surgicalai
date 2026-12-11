@@ -328,6 +328,9 @@ def test_git_diff_is_described_for_both_forms():
     for text in (tag, function):
         assert "find_files" in text
         assert "case-insensitive" in text.lower()
+        assert "find_symbol" in text and "outline" in text
+        assert "regex" in text and "offset" in text
+        assert "not a regex" not in text
     assert _schema_request_repo()["function"]["parameters"]["required"] == ["tool"]
 
     _kind, body = _context_body("request_repo", {
