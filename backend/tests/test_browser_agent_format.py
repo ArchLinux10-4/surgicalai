@@ -37,3 +37,12 @@ def test_elide_replaces_in_user_and_tool_roles_and_is_idempotent():
     twice = fmt.elide_old_snapshots(once)
     assert twice == once
     assert twice[1] is once[1]                      # already-elided messages are not rewritten
+
+
+def test_render_says_which_way_to_scroll():
+    text = fmt.render_page({"lines": ['- link "x" [ref=e5]'], "truncated": True, "above": 120, "below": 300})
+    assert "120 elements higher up" in text and "scroll up" in text
+    assert "300 more elements further down" in text and "scroll down" in text
+    assert text.index("120 elements") < text.index('link "x"') < text.index("300 more")
+    only_above = fmt.render_page({"lines": ['- link "x" [ref=e5]'], "truncated": True, "above": 7})
+    assert "7 elements higher up" in only_above and "cut short" not in only_above

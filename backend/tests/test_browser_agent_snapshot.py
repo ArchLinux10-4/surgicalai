@@ -56,3 +56,37 @@ def test_snapshot_refs_and_actions():
             await browser.close()
 
     _run(go())
+
+
+def test_long_page_list_follows_the_scroll_position():
+    from playwright.async_api import async_playwright
+
+    long_html = "<!doctype html><title>Long</title><body>" + "".join(
+        f'<p><a href="/i{i}">Item {i}</a></p>' for i in range(1000)) + "</body>"
+
+    async def go():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page()
+            await page.set_content(long_html)
+
+            async def call(method, arg=None):
+                return await page.evaluate(page_call(method, arg))
+
+            top = await call("snapshot", {})
+            assert len(top["lines"]) == 400 and '"Item 0"' in top["lines"][0]
+            assert (top["above"], top["below"], top["truncated"]) == (0, 600, True)
+            await call("scroll", {"direction": "down", "amount": 10})
+            mid = await call("snapshot", {})
+            assert mid["above"] > 0 and f'"Item {mid["above"]}"' in mid["lines"][0]
+            assert mid["above"] + len(mid["lines"]) + mid["below"] == 1000
+            await page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+            end = await call("snapshot", {})
+            assert end["below"] == 0 and '"Item 999"' in end["lines"][-1]
+            await page.evaluate("window.scrollTo(0, 0)")
+            assert (await call("snapshot", {}))["lines"] == top["lines"]
+            small = await call("snapshot", {"maxChars": 500})
+            assert len("\n".join(small["lines"])) <= 500 and small["below"] > 0
+            await browser.close()
+
+    _run(go())

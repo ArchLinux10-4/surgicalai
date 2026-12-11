@@ -89,21 +89,22 @@
     }),
     snapshot: (opts) => {
       const full = !!opts.full
-      const lines = []
-      let truncated = false
+      const maxChars = Number(opts.maxChars) || 24000
+      // Every element that would be listed, in document order, with its bottom edge.
+      const picked = []
       walk(document, (el) => {
-        if (truncated) return
         const interactive = el.matches(INTERACTIVE)
         if (!interactive) {
           if (!el.matches(full ? TEXT : HEAD)) return
           if (el.closest(INTERACTIVE) || el.querySelector(TEXT)) return
         }
         if (!visible(el)) return
-        if (lines.length >= MAX_ITEMS) { truncated = true; return }
+        picked.push([el, interactive, el.getBoundingClientRect().bottom])
+      })
+      const lineFor = (el, interactive) => {
         if (!interactive) {
           const t = clean(el.innerText, full ? 200 : 100)
-          if (t) lines.push('- ' + (/^H\d$/.test(el.tagName) ? 'heading' : 'text') + ' "' + t + '"')
-          return
+          return t ? '- ' + (/^H\d$/.test(el.tagName) ? 'heading' : 'text') + ' "' + t + '"' : ''
         }
         const role = roleOf(el)
         let line = '- ' + role + ' "' + nameOf(el) + '" [ref=' + refOf(el) + ']'
@@ -119,10 +120,36 @@
           if (v) line += ' value="' + clean(v, 80) + '"'
         }
         if (el.tagName === 'A') line += ' -> ' + clean(el.getAttribute('href'), 120)
-        lines.push(line)
-      })
+        return line
+      }
+      // Lines for as many items as fit both limits. left = items not reached.
+      const build = (items) => {
+        const lines = []
+        let chars = 0
+        let used = 0
+        for (const [el, interactive] of items) {
+          if (lines.length >= MAX_ITEMS) break
+          const line = lineFor(el, interactive)
+          if (line && chars + line.length + 1 > maxChars) break
+          used += 1
+          if (!line) continue
+          lines.push(line)
+          chars += line.length + 1
+        }
+        return { lines, left: items.length - used }
+      }
+      // A page that fits is listed whole. A longer page is listed from the current
+      // scroll position down, so scrolling moves the list.
+      let out = build(picked)
+      let above = 0
+      if (out.left > 0) {
+        const rest = picked.filter((item) => item[2] >= 0)
+        above = picked.length - rest.length
+        if (above > 0) out = build(rest)
+      }
       return {
-        ok: true, url: location.href, title: document.title, lines, truncated, app: appPage(),
+        ok: true, url: location.href, title: document.title, lines: out.lines,
+        truncated: above > 0 || out.left > 0, above, below: out.left, app: appPage(),
         scrollY: Math.round(scrollY), scrollMax: Math.max(0, Math.round(root.scrollHeight - innerHeight)),
       }
     },
