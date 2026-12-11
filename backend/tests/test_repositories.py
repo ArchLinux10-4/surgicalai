@@ -196,6 +196,30 @@ def test_permanent_delete_forgets_folder_and_detaches_chats(env):
     assert other.status_code == 404
 
 
+def test_permanent_delete_removes_both_index_databases(env, monkeypatch):
+    db = env["db"]
+    state = env["tmp"] / "state"
+    state.mkdir()
+    monkeypatch.setattr(db, "DB_DIR", state)  # never the real ~/.surgicalai
+    client = env["client"]
+    folder = _repo(env["tmp"] / "indexed")
+    opened = client.post("/api/repositories/open", json={"path": str(folder)}).json()
+    made = []
+    for sub, name in (("symbol-index", ".db"), ("semantic-index", ".db"), ("semantic-index", ".db-wal")):
+        path = state / sub / f"{opened['id']}{name}"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"x")
+        made.append(path)
+    keep = state / "symbol-index" / "someone-else.db"
+    keep.write_bytes(b"x")
+    # Removing from the list (not permanent) must keep the index for a re-open.
+    client.delete(f"/api/repositories/{opened['id']}")
+    assert all(p.exists() for p in made)
+    assert client.delete(f"/api/repositories/{opened['id']}?permanent=true").status_code == 200
+    assert not any(p.exists() for p in made)
+    assert keep.exists()
+
+
 def test_environment_block_only_for_scoped_local_chats(env, monkeypatch):
     import database as db
     from routers.chat import _load_effective_memory

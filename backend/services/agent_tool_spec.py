@@ -452,7 +452,11 @@ def repo_text(form="tag", repo=None) -> str:
         "find_symbol takes a name in pattern and lists where it is defined across "
         "the whole folder. outline takes a path and lists that file's symbols with "
         "line numbers; use it before reading a long file. read_repo_file works on "
-        "files of any size: pass start_line to page through it."
+        "files of any size: pass start_line to page through it. "
+        "semantic_search takes a plain-English query and returns the code that means "
+        "that, even when it shares no words with it. It only works when the user has "
+        "turned on semantic search; if it says it is off or still building, use "
+        "search_repo and find_symbol instead. Confirm its hits with read_repo_file."
     )
     git_routing = (
         "git_status and git_diff read the open folder. Other git work uses the dedicated "
@@ -467,6 +471,7 @@ def repo_text(form="tag", repo=None) -> str:
             '<repo_request>{"tool":"search_repo","regex":"def \\\\w+_handler","glob":["*.py"]}</repo_request>',
             '<repo_request>{"tool":"find_symbol","pattern":"PlanCard"}</repo_request>',
             '<repo_request>{"tool":"outline","path":"src/app.py"}</repo_request>',
+            '<repo_request>{"tool":"semantic_search","query":"where are failed payments retried"}</repo_request>',
             '<repo_request>{"tool":"git_status"}</repo_request>',
             '<repo_request>{"tool":"git_diff"}</repo_request>',
             '<repo_request>{"tool":"git_diff","scope":"worktree","view":"patch","path":"backend/app.py"}</repo_request>',
@@ -475,7 +480,8 @@ def repo_text(form="tag", repo=None) -> str:
         examples = (
             f"Call {n['repo']} with tool list_repo_files, find_files (needs pattern), "
             "read_repo_file (needs path), search_repo (needs terms or regex), "
-            "find_symbol (needs pattern), outline (needs path), git_status, or git_diff."
+            "find_symbol (needs pattern), outline (needs path), semantic_search (needs query), "
+            "git_status, or git_diff."
         )
     return (
         f"{where}\n{when}\n{examples}\n{find_hint}\n{search_hint}\n{symbol_hint}\n{diff}\n{git_routing}\n"

@@ -33,7 +33,7 @@ from services.repositories import (
 from services.repo_apply import stage_path
 
 _TOOLS = ("list_repo_files", "find_files", "read_repo_file", "search_repo",
-          "find_symbol", "outline", "git_status", "git_diff")
+          "find_symbol", "outline", "semantic_search", "git_status", "git_diff")
 _DIFF_FIELDS = ("scope", "base", "head", "view", "dots")
 _DIFF_FIELD_MAX = 200
 _MAX_LIST = REPO_LIST_MAX
@@ -97,8 +97,11 @@ def parse_repo_request(raw: str):
         globs = [str(g).strip()[:200] for g in globs if str(g).strip()][:10]
         if globs:
             parsed["glob"] = globs
+    query = str(data.get("query") or "").strip()[:500]
+    if query:
+        parsed["query"] = query
     for field, ceiling in (("context", 10), ("max_hits", REPO_SEARCH_MAX_HITS),
-                           ("offset", 10_000_000)):
+                           ("offset", 10_000_000), ("limit", 30)):
         try:
             value = int(data.get(field) or 0)
         except (TypeError, ValueError):
@@ -593,6 +596,10 @@ def execute_repo_tool(session_id: str, user_id: str, data: dict, session_files=N
         if tool == "find_symbol":
             from services.repo_symbols import find_symbol
             return find_symbol(repo, data.get("pattern") or "", data.get("path") or "")
+        if tool == "semantic_search":
+            from services.semantic_index import search
+            return search(repo, data.get("query") or "", data.get("path") or "",
+                          limit=data.get("limit") or 10)
         if tool == "outline":
             from services.repo_symbols import outline
             return outline(root, data.get("path") or "")

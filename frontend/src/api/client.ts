@@ -410,6 +410,18 @@ export const api = {
     browseDirectory: () => request<any>('/settings/browse-directory', { method: 'POST' }),
     localAgent: () => request<{ enabled: boolean; helper: boolean; rules: string[] }>('/settings/local-agent'),
     saveLocalAllowlist: (rules: string[]) => request('/settings/local-allowlist', { method: 'PUT', body: JSON.stringify({ rules }) }),
+    semantic: () =>
+      request<{
+        enabled: boolean; model: string; label: string; size_gb: number
+        ollama_reachable: boolean; installed: boolean
+        repos: { id: string; name: string; state: string; indexed: number; todo: number; chunks: number }[]
+      }>('/settings/semantic'),
+    setSemantic: (enabled: boolean) =>
+      request<{
+        enabled: boolean; model: string; label: string; size_gb: number
+        ollama_reachable: boolean; installed: boolean
+        repos: { id: string; name: string; state: string; indexed: number; todo: number; chunks: number }[]
+      }>('/settings/semantic', { method: 'POST', body: JSON.stringify({ enabled }) }),
     ollamaCatalog: (baseUrl: string) =>
       request<{
         reachable: boolean

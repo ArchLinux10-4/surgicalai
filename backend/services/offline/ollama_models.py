@@ -77,10 +77,14 @@ def offline_model_choices(installed_names):
             "cost": 0,
             "installed": ready,
         })
+    from services.semantic_models import is_embed_name  # lazy: that module imports this one
+
     for name in installed_names or []:
         raw = str(name).strip()
         if not raw or raw.lower() in seen:
             continue
+        if is_embed_name(raw):
+            continue  # an embedding model cannot chat; it belongs to semantic search
         seen.add(raw.lower())
         models.append({
             "id": f"ollama:{raw}",

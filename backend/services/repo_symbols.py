@@ -46,6 +46,31 @@ def _connect(repo_id):
     return conn
 
 
+def index_files(repo_id):
+    """Every on-disk file belonging to one repo's indexes (symbol and semantic)."""
+    out = []
+    for folder in ("symbol-index", "semantic-index"):
+        base = database.DB_DIR / folder / repo_id
+        for suffix in (".db", ".db-wal", ".db-shm"):
+            out.append(base.with_name(base.name + suffix))
+    return out
+
+
+def remove_index(repo_id):
+    """Delete a repo's index files. Stops a running semantic index first: its connect()
+    would otherwise recreate the database right after it is deleted."""
+    try:
+        from services.semantic_index import cancel
+        cancel(repo_id)
+    except Exception:
+        pass
+    for path in index_files(repo_id):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def _match_query(name):
     """A quoted prefix phrase. A raw name containing - or $ is an FTS5 syntax error."""
     return '"' + name.replace('"', '""') + '"*'
@@ -56,6 +81,10 @@ def refresh(repo, budget_files=1500, budget_s=3.0):
     from services.repo_tools import _all_files
 
     root = repo["root_path"]
+    if not os.path.isdir(root):
+        # A missing folder lists as zero files; treating that as "everything was
+        # deleted" would erase the whole index (unmounted drive, renamed folder).
+        return 0
     paths, total = _all_files(root, "")
     started, done = time.monotonic(), 0
     parser = ASTParser()

@@ -84,6 +84,42 @@ def test_a_truncated_file_list_never_deletes_what_it_did_not_see(repo, monkeypat
     assert "helper" in find_symbol(repo, "helper", background=False)
 
 
+def test_remove_index_deletes_both_indexes_and_tolerates_missing_files(repo):
+    from services.repo_symbols import index_files, remove_index
+    remove_index("r1")  # nothing exists yet: must not raise
+    sym = database.DB_DIR / "symbol-index" / "r1.db"
+    wal = database.DB_DIR / "semantic-index" / "r1.db-wal"
+    other = database.DB_DIR / "symbol-index" / "r2.db"
+    for p in (sym, wal, other):
+        p.parent.mkdir(exist_ok=True)
+        p.write_bytes(b"x")
+    assert sym in index_files("r1") and wal in index_files("r1")
+    remove_index("r1")
+    assert not sym.exists() and not wal.exists()
+    assert other.exists()
+
+
+def test_a_missing_folder_does_not_wipe_the_index(repo):
+    refresh(repo)
+
+    def rows():
+        conn = sqlite3.connect(str(database.DB_DIR / "symbol-index" / "r1.db"))
+        try:
+            return (conn.execute("SELECT count(*) FROM symbols").fetchone()[0],
+                    conn.execute("SELECT count(*) FROM indexed_files").fetchone()[0])
+        finally:
+            conn.close()
+
+    before = rows()
+    assert before[0] > 0 and before[1] == 2
+    good = repo["root_path"]
+    repo["root_path"] = good + "-unmounted"
+    assert refresh(repo) == 0
+    # Read the database itself: a later refresh of the restored folder would
+    # quietly re-index and hide a wipe.
+    assert rows() == before
+
+
 def test_budget_stop_is_recorded_so_the_background_finishes_the_job(repo):
     assert refresh(repo, budget_files=1) == 1
     assert repo_symbols._incomplete["r1"] is True

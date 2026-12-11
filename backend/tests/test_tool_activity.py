@@ -229,3 +229,80 @@ def test_grok_blocked_round_leaves_no_open_tool_row():
     started = {e["id"] for e in activity if e["phase"] == "start"}
     ended = {e["id"] for e in activity if e["phase"] == "end"}
     assert started == ended
+
+
+# --- repo tool rows: find_symbol, outline, semantic_search, honest failures ---------
+
+def test_repo_rows_name_find_symbol_outline_and_semantic_search():
+    sem = describe_request("repo", {"tool": "semantic_search", "query": "retry failed payments"})
+    assert sem["label"] == "Searching by meaning" and sem["done_label"] == "Searched by meaning"
+    assert sem["target"] == "retry failed payments" and sem["tool"] == "semantic_search"
+
+    sym = describe_request("repo", {"tool": "find_symbol", "pattern": "PlanCard"})
+    assert sym["label"] == "Finding a definition" and sym["target"] == "PlanCard"
+
+    out = describe_request("repo", {"tool": "outline", "path": "a.py"})
+    assert out["label"] == "Outlining a file" and out["target"] == "a.py"
+
+
+def test_repo_target_falls_back_from_query_to_terms_regex_pattern_then_path():
+    assert describe_request("repo", {"tool": "search_repo", "regex": r"def \w+_handler"})["target"] == r"def \w+_handler"
+    assert describe_request("repo", {"tool": "search_repo", "terms": ["alpha", "beta"]})["target"] == "alpha, beta"
+    assert describe_request("repo", {"tool": "find_files", "pattern": "**/*.tsx"})["target"] == "**/*.tsx"
+    assert describe_request("repo", {"tool": "read_repo_file", "path": "src/x.py"})["target"] == "src/x.py"
+    # terms still win over a path, as before
+    assert describe_request("repo", {"tool": "search_repo", "terms": ["t"], "path": "src"})["target"] == "t"
+
+
+def test_repo_payload_as_a_json_string_describes_the_same():
+    body = {"tool": "semantic_search", "query": "where do we retry"}
+    assert describe_request("repo", json.dumps(body)) == describe_request("repo", body)
+
+
+def test_repo_targets_are_redacted_like_every_other_target():
+    row = describe_request("repo", {"tool": "semantic_search", "query": "token sk-abcdefghijklmnopqrstuvwxyz here"})
+    assert "sk-abcdefghijklmnopqrstuvwxyz" not in row["target"]
+
+
+def test_repo_failure_replies_show_as_failed_but_results_and_building_do_not():
+    for text in (
+        "Repo tool failed: boom",
+        "That path is outside the open folder.",
+        "Semantic search is turned off. The user can turn it on in Settings, Models. Use search_repo",
+        "Semantic search needs the local Ollama app, which is not running. Use search_repo meanwhile.",
+        "Semantic search could not reach the embedding model right now. Use search_repo.",
+        "Semantic search failed (RuntimeError). Use search_repo meanwhile.",
+        "The embedding model qwen3-embedding:0.6b is not downloaded yet. The user can download it",
+    ):
+        ok, summary, preview = summarize_result("repo", text)
+        assert ok is False, text
+        assert summary and preview == ""
+    hit = "src/payments/retry.py:1-3  function retry_failed_payments  (0.52)\n    def retry_failed_payments(order):"
+    ok, summary, preview = summarize_result("repo", hit)
+    assert ok is True and summary.startswith("src/payments/retry.py:1-3")
+    building = "The semantic index is still being built for this folder, nothing is searchable yet. Files indexed so far: 4 of 90."
+    ok, summary, _ = summarize_result("repo", building)
+    assert ok is True and summary.startswith("The semantic index is still being built")
+
+
+def test_the_failure_prefixes_apply_to_repo_rows_only():
+    # A file body that happens to start the same way is not a failed repo call elsewhere.
+    ok, _s, _p = summarize_result("search", "Repo tool failed: not a repo row")
+    assert ok is True
+
+
+def test_tracker_start_and_end_for_a_semantic_search_call():
+    tracker = ToolTracker(agent="claude", id_prefix="")
+    start = tracker.start("repo", {"tool": "semantic_search", "query": "retry failed payments"})
+    assert start["label"] == "Searching by meaning" and start["target"] == "retry failed payments"
+    end = tracker.end("src/payments/retry.py:1-3  function retry_failed_payments  (0.52)\n    def retry...")
+    assert end["id"] == start["id"] and end["ok"] is True
+    assert end["summary"].startswith("src/payments/retry.py:1-3")
+    assert end["phase"] == "end" and end["preview"].startswith("src/payments/retry.py:1-3")
+    # The done label travels on the start event; the frontend uses it when the row finishes.
+    assert start["done_label"] == "Searched by meaning"
+
+    failed = ToolTracker(agent="claude", id_prefix="")
+    failed.start("repo", {"tool": "semantic_search", "query": "x"})
+    row = failed.end("Semantic search is turned off. The user can turn it on in Settings, Models.")
+    assert row["ok"] is False
