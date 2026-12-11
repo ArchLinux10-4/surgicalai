@@ -1211,11 +1211,18 @@ def _resolve_search_multifile(
     seen_paths: set = set()
 
     from services.limits import MAX_SEARCH_TERMS as _search_cap
+    # Per term, across all attached files. The old code stopped at the first
+    # match because an uncapped generic term once returned 2.27 MB. A count,
+    # plus the character cap at the end, bounds it without pretending that
+    # one hit is the whole answer.
+    _MATCHES_PER_TERM = 12
+    _MATCHES_PER_FILE = 3
     for term in terms[:_search_cap]:  # cap to avoid context explosion
         term_lower = term.lower()
-        found_anything = False
+        term_hits = 0
 
         for fname, (smap, _sf) in symbol_maps_by_name.items():
+            file_hits = 0
             # Images are stored as a raw base64 data-URL, not source text
             # (see routers/session_files.py _normalize_image_for_claude).
             # That URL has no newlines, so it collapses into one giant
@@ -1262,13 +1269,18 @@ def _resolve_search_multifile(
                         f"({sym.symbol_type.value}, L{sym.start_line}–{sym.end_line})]:\n"
                         f"{numbered}{trunc}"
                     )
-                    found_anything = True
-                    break
+                    term_hits += 1
+                    file_hits += 1
+                    if file_hits >= _MATCHES_PER_FILE or term_hits >= _MATCHES_PER_TERM:
+                        break
 
-            if found_anything:
+            if term_hits >= _MATCHES_PER_TERM:
                 break
+            if file_hits:
+                continue  # a symbol match stands in for grep in this file
 
             # 2. Grep — find line containing term, expand to enclosing symbol
+            raw_shown_to = -1
             for line_idx, line in enumerate(content_lines):
                 if term_lower not in line.lower():
                     continue
@@ -1284,7 +1296,9 @@ def _resolve_search_multifile(
                             best_size, best_sym = sz, sym
 
                 if best_sym:
-                    path_key = f"{fname}::{best_sym.full_path}::{lineno}"
+                    # Keyed by symbol, not line: each hit prints up to 181 lines of
+                    # its symbol, so a line key would repeat the same window.
+                    path_key = f"{fname}::{best_sym.full_path}"
                     if path_key in seen_paths:
                         continue
                     seen_paths.add(path_key)
@@ -1312,6 +1326,9 @@ def _resolve_search_multifile(
                     )
                 else:
                     # No enclosing symbol — show ±40 lines of raw context
+                    if line_idx <= raw_shown_to:
+                        continue  # already inside the previous window
+                    raw_shown_to = line_idx + 40
                     start = max(0, line_idx - 40)
                     end = min(len(content_lines), line_idx + 41)
                     snippet = "\n".join(
@@ -1321,19 +1338,18 @@ def _resolve_search_multifile(
                     result_parts.append(
                         f"GREP MATCH ('{term}') [{fname} L{lineno}]:\n{snippet}"
                     )
-                found_anything = True
+                term_hits += 1
+                file_hits += 1
+                if file_hits >= _MATCHES_PER_FILE or term_hits >= _MATCHES_PER_TERM:
+                    break
+
+            # A generic term matched file after file once produced 2,271,172
+            # characters in a real trace. The per-term count stops the scan;
+            # the character cap below is the structural backstop.
+            if term_hits >= _MATCHES_PER_TERM:
                 break
 
-            # BUG FIX: this `break` above only exits the inner per-line loop.
-            # Without exiting the outer per-file loop too, a generic term
-            # (e.g. a common UI string) matches in file after file with no
-            # cap, producing an unbounded result (proven: 2,271,172 chars in
-            # one real trace). Mirror the step-1 guard so a term stops
-            # searching further files the moment ANY match is found.
-            if found_anything:
-                break
-
-        if not found_anything:
+        if not term_hits:
             result_parts.append(f"NOT FOUND: '{term}' — not in any uploaded file.")
 
     if not result_parts:
@@ -1344,7 +1360,7 @@ def _resolve_search_multifile(
     # returned size so a search can never blow the model's context budget,
     # regardless of upload size or content — this must hold true no matter
     # how large future uploads get.
-    _MAX_SEARCH_RESULT_CHARS = 50_000
+    _MAX_SEARCH_RESULT_CHARS = 120_000
     kept_parts: list = []
     total_chars = 0
     omitted = 0
