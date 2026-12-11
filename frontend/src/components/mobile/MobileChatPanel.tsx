@@ -2251,6 +2251,7 @@ export function MobileChatPanel() {
                 lastResponse={messages.filter(m => m.role === 'assistant' && m.content).slice(-1)[0]?.content}
                 disabled={isStreaming || isCompacting}
                 size="compact"
+                hasOpenAiKey={!!settings?.openai_api_key_set}
               />
 
               {/* Mode chip — opens MobileModeSheet (Edit/Ask/Plan/Agent) */}

@@ -27,6 +27,7 @@ mac:
   icon: build/icon.png
   identity: null
   extendInfo:
+    NSMicrophoneUsageDescription: SurgicalAI uses the microphone for voice input in chat.
     NSAppleEventsUsageDescription: SurgicalAI uses Finder to let you choose a project folder.
     NSDesktopFolderUsageDescription: SurgicalAI reads and edits project files you choose.
     NSDocumentsFolderUsageDescription: SurgicalAI reads and edits project files you choose.

@@ -32,6 +32,7 @@ from routers import github_app as github_app_router
 from routers import inapp_browser as inapp_browser_router
 from routers import mcp as mcp_router
 from routers import repositories as repositories_router
+from routers import voice as voice_router
 
 app = FastAPI(
     title="SurgicalAI",
@@ -171,6 +172,7 @@ app.include_router(datalab_router.router, prefix="/api/datalab", tags=["datalab"
 app.include_router(inapp_browser_router.router, prefix="/api/browser", tags=["browser"])
 app.include_router(mcp_router.router, prefix="/api/mcp", tags=["mcp"])
 app.include_router(repositories_router.router, prefix="/api/repositories", tags=["repositories"])
+app.include_router(voice_router.router, prefix="/api/voice", tags=["voice"])
 from routers import processes as processes_router
 app.include_router(processes_router.router, prefix="/api/processes", tags=["processes"])
 app.include_router(debug_router.router)

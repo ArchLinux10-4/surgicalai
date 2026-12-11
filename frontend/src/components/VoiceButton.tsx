@@ -1,14 +1,8 @@
 /**
  * VoiceButton — microphone input + speaker output for SurgicalAI.
  *
- * Self-contained. Returns null on non-Chrome browsers.
- * Receives onTranscript (fill the input box) and lastResponse (text to speak).
- *
- * Two modes in one button:
- *   • Mic mode  — tap to start/stop voice input
- *   • Speaker   — separate small button to read Claude's last response aloud
- *
- * No backend. No new API calls. No store changes.
+ * Mic uses Web Speech where available, else server transcription (OpenAI key).
+ * Returns null when neither path is available.
  */
 import React, { useEffect } from 'react'
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition'
@@ -23,6 +17,8 @@ interface VoiceButtonProps {
   disabled?: boolean
   /** compact = mobile style (smaller) */
   size?: 'default' | 'compact'
+  /** Server voice path needs a stored OpenAI API key */
+  hasOpenAiKey?: boolean
 }
 
 // Animated waveform shown while listening
@@ -88,9 +84,10 @@ export function VoiceButton({
   lastResponse,
   disabled = false,
   size = 'default',
+  hasOpenAiKey = false,
 }: VoiceButtonProps) {
   const { isSupported, state, interimTranscript, startListening, stopListening, errorMessage }
-    = useSpeechRecognition(onTranscript)
+    = useSpeechRecognition(onTranscript, { hasOpenAiKey })
 
   const { isSpeaking, speak, stop: stopSpeaking } = useSpeechOutput()
 
@@ -148,7 +145,7 @@ export function VoiceButton({
       <button
         onClick={handleMicClick}
         disabled={disabled || isProcessing}
-        title={isListening ? 'Stop recording' : 'Voice input (Chrome only)'}
+        title={isListening ? 'Stop recording' : 'Voice input'}
         className={`
           ${btnSize} flex items-center justify-center transition-all relative
           ${isListening
