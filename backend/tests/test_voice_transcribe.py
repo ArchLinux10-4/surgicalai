@@ -1,0 +1,160 @@
+"""POST /api/voice/transcribe — key gate, validation, OpenAI call."""
+from __future__ import annotations
+
+import io
+import os
+import sys
+
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+_BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _BACKEND)
+
+
+@pytest.fixture()
+def voice_env(monkeypatch, tmp_path):
+    import database as db
+    from crypto_utils import encrypt_api_key
+    from database import init_db, set_user_api_key
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(db, "USE_POSTGRES", False)
+    monkeypatch.setattr(db, "DB_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "voice.db")
+    init_db()
+
+    from routers import voice as voice_router
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _stamp(request: Request, call_next):
+        request.state.user_id = request.headers.get("X-Test-User", "")
+        return await call_next(request)
+
+    app.include_router(voice_router.router, prefix="/api/voice")
+    client = TestClient(app)
+
+    uid = "user-voice"
+    set_user_api_key(uid, "openai", encrypt_api_key("sk-test"))
+
+    class _FakeTranscriptions:
+        def __init__(self):
+            self.calls = 0
+
+        def create(self, **kwargs):
+            self.calls += 1
+            if kwargs.get("model") == "raise":
+                raise RuntimeError("upstream boom")
+            return type("R", (), {"text": " hello "})()
+
+    fake_client = type(
+        "C",
+        (),
+        {"audio": type("A", (), {"transcriptions": _FakeTranscriptions()})()},
+    )()
+
+    monkeypatch.setattr(voice_router, "_client_for", lambda _k: fake_client)
+
+    return {
+        "client": client,
+        "uid": uid,
+        "voice": voice_router,
+        "fake": fake_client,
+    }
+
+
+def test_no_key_returns_400(monkeypatch, tmp_path):
+    import database as db
+    from database import init_db
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(db, "USE_POSTGRES", False)
+    monkeypatch.setattr(db, "DB_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "voice2.db")
+    init_db()
+
+    from routers import voice as voice_router
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _stamp(request: Request, call_next):
+        request.state.user_id = "nobody"
+        return await call_next(request)
+
+    app.include_router(voice_router.router, prefix="/api/voice")
+    client = TestClient(app)
+    r = client.post(
+        "/api/voice/transcribe",
+        files={"file": ("v.webm", b"x" * 2000, "audio/webm")},
+        headers={"X-Test-User": "nobody"},
+    )
+    assert r.status_code == 400
+    assert "Settings" in r.json()["detail"]
+
+
+def test_happy_path(voice_env):
+    client = voice_env["client"]
+    r = client.post(
+        "/api/voice/transcribe",
+        files={"file": ("v.webm", b"x" * 2000, "audio/webm;codecs=opus")},
+        headers={"X-Test-User": voice_env["uid"]},
+    )
+    assert r.status_code == 200
+    assert r.json() == {"text": "hello"}
+
+
+def test_tiny_payload_skips_openai(voice_env):
+    client = voice_env["client"]
+    r = client.post(
+        "/api/voice/transcribe",
+        files={"file": ("v.webm", b"tiny", "audio/webm")},
+        headers={"X-Test-User": voice_env["uid"]},
+    )
+    assert r.status_code == 200
+    assert r.json() == {"text": ""}
+    assert voice_env["fake"].audio.transcriptions.calls == 0
+
+
+def test_unsupported_type(voice_env):
+    client = voice_env["client"]
+    r = client.post(
+        "/api/voice/transcribe",
+        files={"file": ("t.txt", b"x" * 2000, "text/plain")},
+        headers={"X-Test-User": voice_env["uid"]},
+    )
+    assert r.status_code == 415
+
+
+def test_oversize(voice_env, monkeypatch):
+    monkeypatch.setattr(voice_env["voice"], "MAX_AUDIO_BYTES", 500)
+    client = voice_env["client"]
+    r = client.post(
+        "/api/voice/transcribe",
+        files={"file": ("v.webm", b"x" * 2000, "audio/webm")},
+        headers={"X-Test-User": voice_env["uid"]},
+    )
+    assert r.status_code == 413
+
+
+def test_upstream_error_502_no_key_leak(voice_env, monkeypatch):
+    def _boom(_k):
+        class T:
+            def create(self, **kwargs):
+                raise RuntimeError("sk-test leaked")
+
+        return type("C", (), {"audio": type("A", (), {"transcriptions": T()})()})()
+
+    monkeypatch.setattr(voice_env["voice"], "_client_for", _boom)
+    client = voice_env["client"]
+    r = client.post(
+        "/api/voice/transcribe",
+        files={"file": ("v.webm", b"x" * 2000, "audio/webm")},
+        headers={"X-Test-User": voice_env["uid"]},
+    )
+    assert r.status_code == 502
+    body = r.text
+    assert "sk-test" not in body

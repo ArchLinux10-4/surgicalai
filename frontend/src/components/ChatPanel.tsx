@@ -3664,6 +3664,7 @@ export function ChatPanel() {
                 onTranscript={(text) => setInput(prev => prev ? prev + ' ' + text : text)}
                 lastResponse={messages.filter(m => m.role === 'assistant' && m.content).slice(-1)[0]?.content}
                 disabled={isStreaming || isCompacting}
+                hasOpenAiKey={!!settings?.openai_api_key_set}
               />
               {/* "Research" checkbox. See webResearchAvailable comment above. */}
               {webResearchAvailable && (
