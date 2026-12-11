@@ -4,6 +4,7 @@ import { BrowserNative } from './BrowserNative'
 import { applyStatus, useBrowserSocket } from './useBrowserSocket'
 import { useBrowserStore } from './browserStore'
 import { AddressBar } from './AddressBar'
+import { AgentBanner } from './AgentBanner'
 import { TabStrip } from './TabStrip'
 import { BrowserViewport } from './BrowserViewport'
 import { BrowserFrame } from './BrowserFrame'
@@ -181,6 +182,7 @@ export function BrowserTab() {
     <div className="relative flex min-h-0 flex-1 flex-col">
       <TabStrip />
       <AddressBar onNavigate={navigate} onReload={reload} previewActive={previewActive} />
+      <AgentBanner />
       {bridgeGaveUp && desktop && mode !== 'native' && (
         <div className="border-b border-border bg-surface/90 px-3 py-1 text-center text-[11px] text-muted">
           {browserStrings.nativeFallbackBanner}

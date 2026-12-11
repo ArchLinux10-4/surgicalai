@@ -6,6 +6,7 @@
  */
 import type { StreamEvent } from './streamEvents.ts'
 import { publishProcessEvent } from '../lib/processEvents.ts'
+import { publishBrowserAgentEvent } from '../lib/browserAgentEvents.ts'
 
 type Send = (msg: unknown) => void
 
@@ -202,6 +203,31 @@ export function dispatchStreamChunk(chunk: StreamEvent, h: StreamHandlers) {
       })
       return
     }
+    case 'browser_approval_needed':
+      publishBrowserAgentEvent({
+        kind: 'approval',
+        sessionId: String(chunk.session_id ?? ''),
+        host: String(chunk.host ?? ''),
+        action: String(chunk.action ?? ''),
+        summary: String(chunk.summary ?? ''),
+        password: !!chunk.password,
+        reply: (resp) => {
+          const sender = send()
+          if (!sender) return
+          sender({ type: 'browser_cli_response', ...resp })
+        },
+      })
+      return
+    case 'browser_action':
+      publishBrowserAgentEvent({
+        kind: 'action',
+        sessionId: String(chunk.session_id ?? ''),
+        action: String(chunk.action ?? ''),
+        target: String(chunk.target ?? ''),
+        ok: !!chunk.ok,
+        url: String(chunk.url ?? ''),
+      })
+      return
     case 'git_step':
       h.onGitStep?.(chunk)
       return

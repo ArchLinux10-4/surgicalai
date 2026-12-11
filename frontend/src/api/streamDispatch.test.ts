@@ -68,4 +68,24 @@ describe('dispatchStreamChunk', () => {
     dispatchStreamChunk({ type: 'build_steps', steps: [] } as any, handlers(calls))
     assert.deepEqual(calls, [])
   })
+
+  it('publishes browser approval and replies with browser_cli_response', async () => {
+    const { subscribeBrowserAgentEvents } = await import('../lib/browserAgentEvents.ts')
+    const seen: any[] = []
+    const sent: any[] = []
+    const off = subscribeBrowserAgentEvents((ev) => { seen.push(ev) })
+    const h = { ...handlers([]), getSendToServer: () => (msg: unknown) => { sent.push(msg) } }
+    dispatchStreamChunk({
+      type: 'browser_approval_needed', session_id: 's1', host: 'shop.example.com',
+      action: 'click', summary: 'click Buy', password: false,
+    } as any, h)
+    dispatchStreamChunk({ type: 'browser_action', session_id: 's1', action: 'click', target: 'e1', ok: true, url: 'u' } as any, h)
+    off()
+    assert.equal(seen[0].kind, 'approval')
+    assert.equal(seen[0].host, 'shop.example.com')
+    seen[0].reply({ action: 'approve', always: true })
+    assert.deepEqual(sent, [{ type: 'browser_cli_response', action: 'approve', always: true }])
+    assert.equal(seen[1].kind, 'action')
+    assert.equal(seen[1].ok, true)
+  })
 })
