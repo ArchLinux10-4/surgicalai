@@ -35,7 +35,7 @@ export function createCommandHandler(tabs) {
         await tabs.setPick(!!args.on)
         return {}
       case 'evaluate':
-        return tabs.evaluate(args.expression, args.tab ?? tabs.active)
+        return { value: await tabs.evaluate(args.expression, args.tab ?? tabs.active) }
       case 'capture':
         return tabs.capture(args)
       default: {
