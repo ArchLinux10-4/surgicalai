@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { api } from '../api/client'
 import { chipPollDelayMs, type ProjectPreviewStatus } from '../lib/projectPreview'
+import { createStatusPoller } from '../lib/statusPoller'
 
 type Scope = 'file' | 'session'
 
@@ -28,49 +29,20 @@ export function selectProjectPreview(
   return bySession[sessionId] ?? null
 }
 
-let watchSessionId = ''
-let watchers = 0
-let timer: ReturnType<typeof setTimeout> | null = null
-let generation = 0
-
-async function tick(gen: number) {
-  const sessionId = watchSessionId
-  if (!sessionId || watchers <= 0 || gen !== generation) return
-  try {
-    const status = await api.previewProject.status(sessionId)
-    if (gen !== generation || watchSessionId !== sessionId) return
+const poller = createStatusPoller<ProjectPreviewStatus>({
+  fetchStatus: (sessionId) => api.previewProject.status(sessionId),
+  onStatus: (sessionId, status) => {
     useProjectPreviewStore.getState().setStatus(sessionId, status, 'session')
-    const delay = chipPollDelayMs(status.state)
-    if (delay == null || watchers <= 0 || gen !== generation) return
-    timer = setTimeout(() => { void tick(gen) }, delay)
-  } catch {
-    if (gen !== generation || watchers <= 0) return
-    timer = setTimeout(() => { void tick(gen) }, 5000)
-  }
-}
+  },
+  delayMs: (status) => chipPollDelayMs(status.state),
+})
 
 /** One poller per session, shared by the card, the chip, and the Browser banner. */
 export function watchProjectPreview(sessionId: string): () => void {
-  if (!sessionId) return () => {}
-  if (watchSessionId !== sessionId) {
-    generation += 1
-    watchSessionId = sessionId
-    if (timer) clearTimeout(timer)
-    timer = null
-    watchers = 0
-  }
-  watchers += 1
-  const gen = generation
-  if (watchers === 1) void tick(gen)
-  let released = false
-  return () => {
-    if (released || generation !== gen) return
-    released = true
-    watchers = Math.max(0, watchers - 1)
-    if (watchers === 0) {
-      generation += 1
-      if (timer) clearTimeout(timer)
-      timer = null
-    }
-  }
+  return poller.watch(sessionId)
+}
+
+/** Call after start, stop, or restart so polling resumes if it had gone quiet while idle. */
+export function pokeProjectPreview(sessionId: string): void {
+  poller.poke(sessionId)
 }

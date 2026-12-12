@@ -788,6 +788,13 @@ def _run(job: _Job) -> None:
             if outcome != "ok":
                 _fail(job, "install_failed", tail_log(job.install_id))
                 return
+        if job.needs_install:
+            # The install itself writes the lockfile. Re-baseline so that does
+            # not show up as "dependencies changed" on a fresh run.
+            try:
+                job.fp = fingerprint(job.project_dir, job.root)
+            except Exception:
+                pass
         if not _phase(job, "starting"):
             return
         row = pm.start(

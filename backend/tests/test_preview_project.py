@@ -173,6 +173,7 @@ def _npm_body(mode: str, port: int, marker: str = "") -> str:
         'if [ "$1" = "install" ]; then\n'
         "  echo installing\n"
         "  mkdir -p node_modules\n"
+        "  echo '{}' > package-lock.json\n"
         f"  {touch}"
         "  exit 0\n"
         "fi\n"
@@ -299,6 +300,9 @@ def test_confirm_then_install_and_dev(world, monkeypatch):
     assert pp.INSTALL_NAME in names
     plain = pm.read_output(st["process_id"], 0).get("plain") or ""
     assert "BROWSER=none" in plain
+    # Real npm writes a lockfile during install. That must not read as "dependencies changed".
+    assert (root / "package-lock.json").is_file()
+    assert st["restart_hint"] is None, st["restart_hint"]
 
     again = pp.status(sid, "user-a", "")
     assert again["state"] == "running"
