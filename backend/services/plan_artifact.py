@@ -874,6 +874,39 @@ def build_saved_plan(session_id: str) -> dict | None:
     }
 
 
+HANDOFF_DEFAULT_STEPS = 6
+
+
+def handoff_threshold() -> int:
+    """Steps above this go to the supervisor. 0 turns hand-off off."""
+    import os
+    try:
+        from database import get_setting
+        raw = get_setting("build_handoff_steps", "") or os.environ.get("BUILD_HANDOFF_STEPS", "")
+        return max(0, int(raw)) if str(raw).strip() else HANDOFF_DEFAULT_STEPS
+    except Exception:
+        return HANDOFF_DEFAULT_STEPS
+
+
+def persist_handoff_run(session_id: str, steps: list[dict]) -> str | None:
+    """Create a plan run for hand-off. None when a live plan must not be replaced."""
+    latest = latest_plan_run(session_id)
+    if latest and latest["phase"] in ("ready", "blocked", "implementing"):
+        return None
+    run_id = str(uuid.uuid4())
+    create_tasks(session_id, run_id, steps_to_task_payloads(steps))
+    return run_id
+
+
+def handoff_user_request(user_request: str, steps: list[dict]) -> str:
+    return (
+        user_request
+        + "\n\nImplementation checklist (execute every step; this list is authoritative):\n"
+        + json.dumps({"steps": steps}, indent=2)
+        + "\n\nImplement these steps exactly. Do not emit an edit_plan or implementation_plan."
+    )
+
+
 def _plan_tasks(session_id: str, run_id: str) -> list[dict]:
     tasks = [t for t in list_tasks(session_id, run_id) if (t.get("source") or "") == "plan"]
     tasks.sort(key=lambda t: t.get("seq") or 0)

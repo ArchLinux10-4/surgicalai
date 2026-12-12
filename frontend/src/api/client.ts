@@ -968,6 +968,13 @@ export const api = {
                   : chunk)
             onCreditPaused?.(info)
           }
+          else if (chunk.type === 'build_message') {
+            try {
+              window.dispatchEvent(new CustomEvent('sai-build-message', {
+                detail: { sessionId: chunk.session_id },
+              }))
+            } catch { /* noop */ }
+          }
           else if (chunk.type === 'steer_ready') { setSteerLive(controller, true); onSteer?.(chunk) }
           else if (chunk.type === 'steer_closed') { setSteerLive(controller, false); onSteer?.(chunk) }
           else if (chunk.type === 'steer_applied' || chunk.type === 'steer_unapplied') onSteer?.(chunk)

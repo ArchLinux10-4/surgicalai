@@ -401,6 +401,13 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             apply_out = apply_segment_result(
                 session_id, parsed, label=f"Build segment {run.segment}",
             )
+            try:
+                from services.build_syntax_check import syntax_notes
+                _syn = syntax_notes(session_id, parsed, ctx["session_files"])
+                if _syn:
+                    collected.append("\n\n**Syntax check**\n" + _syn)
+            except Exception:
+                pass
             for fail in apply_out.get("failed") or []:
                 skips = list(parsed.get("skipped_changes") or [])
                 skips.append({

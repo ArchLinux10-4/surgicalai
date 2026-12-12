@@ -44,6 +44,7 @@ EVENT_TYPES = frozenset({
     "phase",
     "plan_coverage",
     "plan_failed",
+    "plan_handoff",
     "plan_locked",
     "plan_missing",
     "plan_questions",

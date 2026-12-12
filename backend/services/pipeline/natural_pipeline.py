@@ -733,6 +733,7 @@ async def _execute_single_edit(
 
         _chunks = []
         _acc = ""
+        _t_step = time.monotonic()
         async with _asyncio_se.timeout(SINGLE_EDIT_TIMEOUT):
             async with aclient.messages.stream(**call_kwargs) as _stream:
                 async for _t in _stream.text_stream:
@@ -760,7 +761,8 @@ async def _execute_single_edit(
             _dlog("plan_execute_success",
                   session_id=session_id, user_id=user_id,
                   filename=filename, symbol=symbol_name,
-                  raw_len=len(raw))
+                  raw_len=len(raw),
+                  elapsed_s=round(time.monotonic() - _t_step, 1))
             return raw
 
         _dlog("plan_execute_no_block",
@@ -810,9 +812,14 @@ async def run_natural_pipeline_stream(
     plan_run_id: str = None,
     segment_budget_s: float | None = None,
     plan_step_timeouts: dict | None = None,
+    allow_build_handoff: bool = False,
 ):
     """
     Natural conversation pipeline — Claude talks like Claude.
+
+    allow_build_handoff : when True and the edit plan exceeds build_handoff_steps,
+        persist a plan run and emit plan_handoff instead of executing inline.
+        Opt-in only (Edit smart_stream / Agent execute_task); default False.
 
     web_search_enabled : per-request, per-session opt-in for Claude's native
         web-search tool during Edit/Agent-mode turns (Ask/Plan mode has its
@@ -5726,6 +5733,24 @@ async def run_natural_pipeline_stream(
                       for k, v in _grouped_plan.items() if len(v) > 1
                   ],
                   pipeline_elapsed_s=round(time.time() - _pipeline_t0, 1))
+
+            if (allow_build_handoff and not _plan_build and not _resume_seeded
+                    and not edit_blocks_raw and not new_file_blocks_raw
+                    and session_id and user_id):
+                from services.plan_artifact import handoff_threshold, persist_handoff_run
+                _limit = handoff_threshold()
+                if _limit and len(_effective_plan) > _limit:
+                    _handoff_run = persist_handoff_run(session_id, _effective_plan)
+                    if _handoff_run:
+                        _dlog("plan_handoff", session_id=session_id, user_id=user_id,
+                              run_id=_handoff_run, steps=len(_effective_plan), limit=_limit,
+                              pipeline_elapsed_s=round(time.time() - _pipeline_t0, 1))
+                        yield sse({"type": "plan_handoff", "run_id": _handoff_run,
+                                   "steps": len(_effective_plan)})
+                        for _ev in _tool_tracker.close_all():
+                            yield sse(_ev)
+                        yield sse(_natural_done_payload(_model_used))
+                        return
 
             def _plan_step_event(filename: str, symbol: str, status: str, reason: str = ""):
                 if not plan_run_id or not filename or not symbol:

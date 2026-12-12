@@ -1175,7 +1175,7 @@
  },
  "run_natural_pipeline_stream": {
   "type": "function",
-  "signature": "(session_files: list, user_request: str, conversation_history: list, session_id: str = None, project_memory: str = None, session_summary: str = '', user_id: str = '', client_inbox=None, steer_inbox=None, is_agent_task: bool = False, answer_only: bool = False, web_search_enabled: bool = False, forced_edit_plan: list = None, resume_completed_edit_blocks: list = None, resume_completed_new_file_blocks: list = None, resume_held_grok_writes: list = None, resume_file_content_snapshot: dict = None, resume_pause_id: str = None, plan_run_id: str = None, segment_budget_s: float | None = None, plan_step_timeouts: dict | None = None)"
+  "signature": "(session_files: list, user_request: str, conversation_history: list, session_id: str = None, project_memory: str = None, session_summary: str = '', user_id: str = '', client_inbox=None, steer_inbox=None, is_agent_task: bool = False, answer_only: bool = False, web_search_enabled: bool = False, forced_edit_plan: list = None, resume_completed_edit_blocks: list = None, resume_completed_new_file_blocks: list = None, resume_held_grok_writes: list = None, resume_file_content_snapshot: dict = None, resume_pause_id: str = None, plan_run_id: str = None, segment_budget_s: float | None = None, plan_step_timeouts: dict | None = None, allow_build_handoff: bool = False)"
  },
  "run_qa_agent": {
   "type": "function",

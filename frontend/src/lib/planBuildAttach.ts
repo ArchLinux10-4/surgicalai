@@ -31,6 +31,13 @@ export function handleBuildEvent(sessionId: string, event: any) {
   }
 }
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('sai-build-message', ((e: CustomEvent<{ sessionId?: string }>) => {
+    const sid = e.detail?.sessionId
+    if (sid) handleBuildEvent(sid, { type: 'build_message' })
+  }) as EventListener)
+}
+
 export function attachPlanBuild(sessionId: string, runId: string) {
   if (!sessionId || !runId) return
   const key = `${sessionId}:${runId}`
