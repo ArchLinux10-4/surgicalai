@@ -1132,6 +1132,7 @@ async def run_chat_stream(
             _oai_msgs = list(all_messages)
             _cg_base_len = len(_oai_msgs)
             _tool_round = 0
+            _ask_plan_malformed_retries = 0
             _aws_calls = 0
             _git_calls = 0
             _local_calls = 0
@@ -1186,6 +1187,11 @@ async def run_chat_stream(
                     if _delta.content:
                         _round_text += _delta.content
 
+                _round_text, _n_fixed = close_dangling_tags(_round_text)
+                if _n_fixed:
+                    _dlog("ask_plan_dangling_tag_repaired", session_id=session_id,
+                          user_id=user_id, model=chat_model, tool_round=_tool_round,
+                          count=_n_fixed, web_search_enabled=_ask_plan_websearch)
                 _sr_match = re.search(r'<search_request>\s*(.*?)\s*</search_request>', _round_text, re.DOTALL)
                 _fr_match = re.search(r'<file_request>\s*(.*?)\s*</file_request>', _round_text, re.DOTALL)
                 _gr_match = (
@@ -1252,10 +1258,28 @@ async def run_chat_stream(
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
+                if (_ask_plan_no_more_tools
+                        and not _ask_plan_round_cap_hit
+                        and not _ask_plan_deadline_hit
+                        and _ask_plan_malformed_retries < 2
+                        and has_malformed_tool_markup(_round_text)):
+                    _ask_plan_malformed_retries += 1
+                    _dlog("ask_plan_malformed_tool_markup", session_id=session_id,
+                          user_id=user_id, model=chat_model, tool_round=_tool_round,
+                          attempt=_ask_plan_malformed_retries,
+                          web_search_enabled=_ask_plan_websearch,
+                          tail=_round_text[-160:])
+                    _oai_msgs.append({
+                        "role": "assistant",
+                        "content": strip_dangling_markup(_round_text) or "(tool call not sent)",
+                    })
+                    _oai_msgs.append({"role": "user", "content": _ASK_PLAN_MALFORMED_NUDGE})
+                    continue
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
                     _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = _ask_plan_empty_answer()
+                    _clean_text = strip_dangling_markup(_clean_text) or _clean_text
                     yield sse({"type": "token", "content": _clean_text})
                     _ask_plan_reason = (
                         "model_finished" if _ask_plan_no_more_tools
@@ -1528,7 +1552,7 @@ async def run_chat_stream(
 
                 if not _tool_parts:
                     yield sse({"type": "token",
-                               "content": _ask_plan_strip_tool_tags(_round_text)
+                               "content": strip_dangling_markup(_ask_plan_strip_tool_tags(_round_text))
                                or _ask_plan_empty_answer()})
                     break
 
