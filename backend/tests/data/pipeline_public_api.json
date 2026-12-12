@@ -1167,7 +1167,7 @@
  },
  "run_chat_stream": {
   "type": "function",
-  "signature": "(messages: list, file_content: Optional[str] = None, symbol_context: Optional[str] = None, model: Optional[str] = None, pinned_context: Optional[list] = None, project_memory: Optional[str] = None, user_id: str = '', session_id: Optional[str] = None, session_files: Optional[list] = None, mode: Optional[str] = None, web_search_enabled: bool = False, client_inbox=None, steer_inbox=None)"
+  "signature": "(messages: list, file_content: Optional[str] = None, symbol_context: Optional[str] = None, model: Optional[str] = None, pinned_context: Optional[list] = None, project_memory: Optional[str] = None, user_id: str = '', session_id: Optional[str] = None, session_files: Optional[list] = None, mode: Optional[str] = None, web_search_enabled: bool = False, client_inbox=None, steer_inbox=None, session_summary: str = '')"
  },
  "run_impact_analysis": {
   "type": "function",

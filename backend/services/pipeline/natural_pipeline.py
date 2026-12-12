@@ -2191,6 +2191,10 @@ async def run_natural_pipeline_stream(
         else:
             current_messages = current_messages + [{"role": "user", "content": _active_agent_instruction}]
 
+        _cg_base_len = len(current_messages)
+        _cg_force_next = False
+        _cg_est_last = 0
+
         yield sse({"type": "progress", "content": "Working..."})
         _dlog("agent_loop_start",
               session_id=session_id, user_id=user_id,
@@ -2465,6 +2469,7 @@ async def run_natural_pipeline_stream(
             _agent_loop_turn = _turn
             _last_stop_reason = None
             _matched_stop_seq = None
+            _cg_overflow_retried = False
             _edits_before = len(edit_blocks_raw) + len(new_file_blocks_raw)
 
             _dlog("agent_turn_start",
@@ -2487,6 +2492,28 @@ async def run_natural_pipeline_stream(
                     current_messages, steer_inbox, session_id or "")
                 for _sev in _steer_evs:
                     yield sse(_sev)
+
+            from services.context_guard import fit_messages as _cg_fit
+            _cg = _cg_fit(
+                current_messages, model=arch_model, base_len=_cg_base_len,
+                extra_chars=_total_sys_chars, max_output=_max_output_tokens(arch_model),
+                aggressive=_cg_force_next, result_marker="Continue.", stub_suffix="\nContinue.",
+                where="edit_loop", dlog=_dlog, session_id=session_id, user_id=user_id)
+            _cg_force_next = False
+            _cg_est_last = _cg.est_before
+            if _cg.acted:
+                current_messages = _cg.messages
+                yield sse({"type": "progress",
+                           "content": f"Freed ~{max(1, _cg.freed_tokens // 1000)}k tokens of old tool output to stay within the context window"})
+            if _cg.hard_stop:
+                _dlog("context_guard_hard_stop", session_id=session_id, user_id=user_id,
+                      turn=_turn, est_tokens=_cg.est_after, hard=_cg.hard,
+                      edit_blocks=len(edit_blocks_raw), new_file_blocks=len(new_file_blocks_raw))
+                yield sse({"type": "token", "content":
+                           "\n\nThis task has used up the model's context window, so I stopped here"
+                           + (" and will apply the changes made so far." if (edit_blocks_raw or new_file_blocks_raw) else ".")
+                           + " Send a follow-up with a narrower scope to continue."})
+                break
 
             if _natural_use_claude:
                 stream_kwargs = {
@@ -2782,6 +2809,24 @@ async def run_natural_pipeline_stream(
                             _final = await astream.get_final_message()
                             _last_stop_reason = _final.stop_reason if _final else None
                             _matched_stop_seq = getattr(_final, "stop_sequence", None) if _final else None
+                            if _last_stop_reason == "model_context_window_exceeded":
+                                _cg_force_next = True
+                                _dlog("context_window_exceeded_stop",
+                                      session_id=session_id, user_id=user_id, turn=_turn,
+                                      est_tokens=_cg_est_last)
+                            try:
+                                _usage = getattr(_final, "usage", None) if _final else None
+                                if _usage is not None:
+                                    _observed = (
+                                        int(getattr(_usage, "input_tokens", 0) or 0)
+                                        + int(getattr(_usage, "cache_creation_input_tokens", 0) or 0)
+                                        + int(getattr(_usage, "cache_read_input_tokens", 0) or 0)
+                                    )
+                                    _dlog("context_guard_calibration",
+                                          session_id=session_id, user_id=user_id, turn=_turn,
+                                          est_tokens=_cg_est_last, observed_input=_observed)
+                            except Exception:
+                                pass
                         except Exception:
                             _last_stop_reason = None
                             _matched_stop_seq = None
@@ -2794,6 +2839,22 @@ async def run_natural_pipeline_stream(
 
                     except Exception as stream_err:
                         err_str = str(stream_err)
+                        from services.context_guard import is_context_overflow as _cg_overflow, guard_mode as _cg_mode
+                        if (_cg_mode() != "0" and not _cg_overflow_retried and _attempt < 2
+                                and _cg_overflow(stream_err)):
+                            _cg_overflow_retried = True
+                            _cg_rec = _cg_fit(current_messages, model=arch_model, base_len=_cg_base_len,
+                                              extra_chars=_total_sys_chars, max_output=_max_output_tokens(arch_model),
+                                              aggressive=True, result_marker="Continue.", stub_suffix="\nContinue.",
+                                              where="edit_loop_overflow", dlog=_dlog,
+                                              session_id=session_id, user_id=user_id)
+                            if _cg_rec.cleared:
+                                current_messages = _cg_rec.messages
+                                stream_kwargs["messages"] = current_messages
+                                _dlog("context_guard_overflow_recovered", session_id=session_id,
+                                      user_id=user_id, turn=_turn, cleared=_cg_rec.cleared)
+                                yield sse({"type": "progress", "content": "Context was too large; freed old tool output and retrying..."})
+                                continue
                         is_transient = (
                             "500" in err_str or "529" in err_str
                             or "overloaded" in err_str.lower()
@@ -3147,6 +3208,23 @@ async def run_natural_pipeline_stream(
                         break  # success
 
                     except Exception as _gpt_err:
+                        from services.context_guard import is_context_overflow as _cg_overflow, guard_mode as _cg_mode
+                        if (_cg_mode() != "0" and not _cg_overflow_retried and _attempt < 2
+                                and _cg_overflow(_gpt_err)):
+                            _cg_overflow_retried = True
+                            _cg_rec = _cg_fit(current_messages, model=arch_model, base_len=_cg_base_len,
+                                              extra_chars=_total_sys_chars, max_output=_max_output_tokens(arch_model),
+                                              aggressive=True, result_marker="Continue.", stub_suffix="\nContinue.",
+                                              where="edit_loop_overflow", dlog=_dlog,
+                                              session_id=session_id, user_id=user_id)
+                            if _cg_rec.cleared:
+                                current_messages = _cg_rec.messages
+                                _gpt_msgs = [{"role": "system", "content": _gpt_system_text}] + list(current_messages)
+                                _gpt_call_kwargs["messages"] = _gpt_msgs
+                                _dlog("context_guard_overflow_recovered", session_id=session_id,
+                                      user_id=user_id, turn=_turn, cleared=_cg_rec.cleared)
+                                yield sse({"type": "progress", "content": "Context was too large; freed old tool output and retrying..."})
+                                continue
                         _gpt_transient = (
                             "500" in str(_gpt_err) or "529" in str(_gpt_err)
                             or "overloaded" in str(_gpt_err).lower()
