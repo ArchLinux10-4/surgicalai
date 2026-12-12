@@ -9,6 +9,7 @@ import re
 import time
 import uuid
 from database import get_setting
+from services.model_roles import model_for
 from models.schemas import (
     SurgicalChange,
     SymbolInfo,
@@ -108,6 +109,7 @@ from .llm_calls import (
     _get_client_for_model,
     _iter_openai_stream_chunks,
     _safe_claude_call,
+    _safe_claude_call_refusal_fallback,
     _stream_and_collect,
 )
 from .model_caps import (
@@ -404,6 +406,7 @@ async def _execute_single_new_file(
     max_wait_s: float = 120.0,
     *,
     on_text=None,
+    hard_ceiling_s: float | None = None,
 ) -> str | None:
     """One <new_file> block for a plan step that creates a file."""
     focused_system = (
@@ -421,7 +424,11 @@ async def _execute_single_new_file(
     try:
         chunks = []
         _acc = ""
-        async with asyncio.timeout(max(5.0, float(max_wait_s))):
+        _idle_s = 45.0
+        _loop = asyncio.get_running_loop()
+        _window = max(5.0, float(max_wait_s))
+        _hard_stop = _loop.time() + max(_window, float(hard_ceiling_s or 0))
+        async with asyncio.timeout(_window) as _cm:
             async with aclient.messages.stream(
                 model=model,
                 max_tokens=_max_output_tokens(model),
@@ -430,12 +437,25 @@ async def _execute_single_new_file(
             ) as stream:
                 async for piece in stream.text_stream:
                     chunks.append(piece)
+                    _cm.reschedule(min(_hard_stop, max(_cm.when() or 0.0, _loop.time() + _idle_s)))
                     if on_text is not None:
                         _acc += piece
                         try:
                             on_text(_acc)
                         except Exception:
                             pass
+                _final = None
+                if hasattr(stream, "get_final_message"):
+                    _final = await stream.get_final_message()
+        if _final is not None and getattr(_final, "stop_reason", None) == "refusal":
+            _fb = model_for("qa_refusal_fallback")
+            if _fb and _fb != model:
+                _dlog("plan_step_refusal_fallback", session_id=session_id, user_id=user_id,
+                      filename=filename, model=model, fallback_model=_fb)
+                return await _execute_single_new_file(
+                    aclient, _fb, filename, description, user_request,
+                    session_id, user_id, max_wait_s=max_wait_s, on_text=on_text,
+                    hard_ceiling_s=hard_ceiling_s)
         text = "".join(chunks)
         start = text.find("<new_file>")
         end = text.find("</new_file>")
@@ -467,6 +487,7 @@ async def _execute_single_edit(
     max_wait_s: float = 120.0,
     *,
     on_text=None,
+    hard_ceiling_s: float | None = None,
 ) -> str | None:
     """
     Focused single-symbol edit call for Plan→Execute orchestration.
@@ -734,16 +755,35 @@ async def _execute_single_edit(
         _chunks = []
         _acc = ""
         _t_step = time.monotonic()
-        async with _asyncio_se.timeout(SINGLE_EDIT_TIMEOUT):
+        _t_first = None
+        _IDLE_S = 45.0
+        loop = _asyncio_se.get_running_loop()
+        _hard_stop = loop.time() + max(SINGLE_EDIT_TIMEOUT, float(hard_ceiling_s or 0))
+        async with _asyncio_se.timeout(SINGLE_EDIT_TIMEOUT) as _cm:
             async with aclient.messages.stream(**call_kwargs) as _stream:
                 async for _t in _stream.text_stream:
                     _chunks.append(_t)
+                    if _t_first is None:
+                        _t_first = time.monotonic() - _t_step
+                    _cm.reschedule(min(_hard_stop, max(_cm.when() or 0.0, loop.time() + _IDLE_S)))
                     if on_text is not None:
                         _acc += _t
                         try:
                             on_text(_acc)
                         except Exception:
                             pass
+                _final = None
+                if hasattr(_stream, "get_final_message"):
+                    _final = await _stream.get_final_message()
+        if _final is not None and getattr(_final, "stop_reason", None) == "refusal":
+            _fb = model_for("qa_refusal_fallback")
+            if _fb and _fb != model:
+                _dlog("plan_step_refusal_fallback", session_id=session_id, user_id=user_id,
+                      filename=filename, symbol=symbol_name, model=model, fallback_model=_fb)
+                return await _execute_single_edit(
+                    aclient, _fb, filename, symbol_name, change_description, file_content,
+                    symbol_map, user_request, session_id, user_id,
+                    max_wait_s=max_wait_s, on_text=on_text, hard_ceiling_s=hard_ceiling_s)
 
         text = "".join(_chunks)
 
@@ -775,7 +815,11 @@ async def _execute_single_edit(
         _dlog("plan_execute_timeout",
               session_id=session_id, user_id=user_id,
               filename=filename, symbol=symbol_name,
-              timeout_sec=SINGLE_EDIT_TIMEOUT)
+              timeout_sec=SINGLE_EDIT_TIMEOUT,
+              chars_streamed=sum(len(c) for c in _chunks),
+              first_text_s=_t_first,
+              idle_s_limit=45.0,
+              hard_ceiling_s=hard_ceiling_s)
         raise _PlanStepTimeout(f"{symbol_name} in {filename}")
 
     except Exception as e:
@@ -1420,6 +1464,25 @@ async def run_natural_pipeline_stream(
                 _local_guidance = ""
                 _dlog("natural_local_setup_error", session_id=session_id, user_id=user_id,
                       error=str(_local_nat_err)[:200])
+        try:
+            from services.local_exec import local_gate_report as _local_gate_report
+            _local_report = _local_gate_report()
+        except Exception:
+            _local_report = {}
+        _dlog("natural_local_process_gate", session_id=session_id, user_id=user_id,
+              local_offered=_local_tools, process_offered=_process_tools,
+              has_repo=bool(_repo_ctx), arch_model=arch_model,
+              local_report=_local_report)
+        if mode in ("edit", "agent") and (_local_tools or _process_tools):
+            _verify = (
+                "\nBefore you tell the user a change is ready or that a pull request can be opened, "
+                "run a syntax check and the named tests with run_local or process_cli and report the result. "
+                "If a command is refused or unavailable, say which one and why.\n"
+            )
+            if _local_tools:
+                _local_guidance = (_local_guidance or "") + _verify
+            elif _process_tools:
+                _process_guidance = (_process_guidance or "") + _verify
 
         # ── Browser agent (use_browser). Off unless the user turned it on. ──
         _browser_agent_tools = False
@@ -3442,10 +3505,16 @@ async def run_natural_pipeline_stream(
                                 _sym, _ = _fuzzy_find_symbol(_smap, _sn)
                                 return _sym
 
+                            def _arch_file_text(_fn, _maps=symbol_maps_by_name):
+                                _pair = _maps.get(_fn)
+                                _sf = _pair[1] if isinstance(_pair, tuple) and len(_pair) > 1 else None
+                                return _sf.get("content") if isinstance(_sf, dict) else None
+
                             _enrich_thin(
                                 _arch_ckpt_payload,
                                 _ckpt_resolved,
                                 lookup_symbol=_arch_thin_lookup,
+                                file_text=_arch_file_text,
                                 make_diff=_make_diff,
                                 resolve_file_id=lambda _fn: _rsf_ckpt(session_id, _fn),
                                 session_id=session_id,
@@ -5531,7 +5600,7 @@ async def run_natural_pipeline_stream(
                                        "content": f"Retrying {_retry_sym} in {_retry_fname}..."})
                             if aclient is not None:
                                 _redit_coro = _retry_truncated_edit(
-                                    aclient, "claude-sonnet-5",  # R25: corrections always Claude
+                                    aclient, model_for("qa_correction"),  # R25: corrections always Claude
                                     _retry_fname, _retry_sym, _retry_content,
                                     _retry_smap, user_request,
                                     session_id, user_id
@@ -5626,7 +5695,7 @@ async def run_natural_pipeline_stream(
                                    "content": f"Retrying {_retry_fname}..."})
                         if aclient is not None:
                             _rnf_coro = _retry_truncated_newfile(
-                                aclient, "claude-sonnet-5",  # R25: corrections always Claude
+                                aclient, model_for("qa_correction"),  # R25: corrections always Claude
                                 _retry_fname, user_request,
                                 session_id, user_id
                             )
@@ -6091,11 +6160,12 @@ async def run_natural_pipeline_stream(
                             except Exception:
                                 _step_stream = None
                             _create_task = asyncio.ensure_future(_execute_single_new_file(
-                                aclient, "claude-sonnet-5",
+                                aclient, model_for("plan_step"),
                                 p_filename, p_description, user_request,
                                 session_id, user_id,
                                 max_wait_s=max(5.0, min(_step_cap, _budget_left)),
                                 on_text=_step_stream.on_text if _step_stream else None,
+                                hard_ceiling_s=max(5.0, _budget_left),
                             ))
                             _create_start = time.monotonic()
                             _create_hb = _create_start
@@ -6241,10 +6311,16 @@ async def run_natural_pipeline_stream(
                                     _sym, _ = _fuzzy_find_symbol(_smap, _sn)
                                     return _sym
 
+                                def _plan_file_text(_fn, _maps=symbol_maps_by_name):
+                                    _pair = _maps.get(_fn)
+                                    _sf = _pair[1] if isinstance(_pair, tuple) and len(_pair) > 1 else None
+                                    return _sf.get("content") if isinstance(_sf, dict) else None
+
                                 _enrich_thin(
                                     _plan_ckpt_payload,
                                     _plan_ckpt_resolved,
                                     lookup_symbol=_plan_thin_lookup,
+                                    file_text=_plan_file_text,
                                     make_diff=_make_diff,
                                     resolve_file_id=lambda _fn: _rsf_ckpt(session_id, _fn),
                                     session_id=session_id,
@@ -6305,12 +6381,13 @@ async def run_natural_pipeline_stream(
                         _on_text = None
                     if aclient is not None:
                         _edit_coro = _execute_single_edit(
-                            aclient, "claude-sonnet-5",  # R25: corrections always Claude
+                            aclient, model_for("plan_step"),  # R25: corrections always Claude
                             p_filename, p_symbol, p_description,
                             p_content, p_smap, user_request,
                             session_id, user_id,
                             max_wait_s=max(5.0, min(_step_cap, _budget_left)),
                             on_text=_on_text,
+                            hard_ceiling_s=max(5.0, _budget_left),
                         )
                     elif _is_grok_model(arch_model):
                         # No Anthropic key AND the architect model is Grok —
@@ -7802,7 +7879,7 @@ async def run_natural_pipeline_stream(
                                      "forcing Option A old_code match",
                             )
                             full_new, ok_snip, snip_reason = _apply_snippet_to_symbol(
-                                _accum_base, old_code, new_code
+                                _accum_base, old_code, new_code, filename
                             )
                             _optb_used_olda = bool(ok_snip)
                             if not ok_snip:
@@ -7998,7 +8075,7 @@ async def run_natural_pipeline_stream(
                         # pristine original.
                         _accum_base = _symbol_accum.get(_akey, symbol.code)
                         full_new, ok_snip, snip_reason = _apply_snippet_to_symbol(
-                            _accum_base, old_code, new_code
+                            _accum_base, old_code, new_code, filename
                         )
                         if ok_snip:
                             # Structural-balance guard: detect when new_code changes
@@ -8060,7 +8137,9 @@ async def run_natural_pipeline_stream(
                                       reason=str(snip_reason)[:300],
                                       old_code_len=len(old_code or ""),
                                       new_code_len=len(new_code or ""),
-                                      result_len=len(full_new or ""))
+                                      result_len=len(full_new or ""),
+                                      symbol_len=len(_accum_base),
+                                      shrunk=len(full_new or "") < len(_accum_base))
                             edit_data["new_code"] = full_new
                             edit_data.pop("old_code", None)  # now a full-symbol edit
                         else:
@@ -8466,12 +8545,12 @@ async def run_natural_pipeline_stream(
             try:
                 # Run non-streaming call with keepalive pings so proxy stays alive
                 if aclient is not None:
-                    _corr_correction_model = "claude-sonnet-5"  # R25: corrections always use Claude
+                    _corr_correction_model = model_for("qa_correction")  # R25: corrections always use Claude
                     _dlog("correction_call_config", session_id=session_id,
                           model=_corr_correction_model,
                           wrapper="safe_claude_call",
                           resolve_round=resolve_round)
-                    _corr_coro = _safe_claude_call(
+                    _corr_coro = _safe_claude_call_refusal_fallback(
                         aclient,
                         model=_corr_correction_model,
                         desired_text_tokens=12000,
@@ -8674,12 +8753,12 @@ async def run_natural_pipeline_stream(
                                 ]
                                 _dlog("correction_followup_call_config",
                                       session_id=session_id,
-                                      model="claude-sonnet-5",
+                                      model=model_for("qa_correction"),
                                       wrapper="safe_claude_call")
                                 if aclient is not None:
-                                    _fu_coro = _safe_claude_call(
+                                    _fu_coro = _safe_claude_call_refusal_fallback(
                                         aclient,
-                                        model="claude-sonnet-5",
+                                        model=model_for("qa_correction"),
                                         desired_text_tokens=12000,
                                         thinking_budget=4000,
                                         retry_on_starve=True,
@@ -8784,13 +8863,13 @@ async def run_natural_pipeline_stream(
                                         ]
                                         _dlog("correction_followup2_call_config",
                                               session_id=session_id,
-                                              model="claude-sonnet-5",
+                                              model=model_for("qa_correction"),
                                               wrapper="safe_claude_call",
                                               resolve_round=resolve_round)
                                         if aclient is not None:
-                                            _fu2_coro = _safe_claude_call(
+                                            _fu2_coro = _safe_claude_call_refusal_fallback(
                                                 aclient,
-                                                model="claude-sonnet-5",
+                                                model=model_for("qa_correction"),
                                                 desired_text_tokens=12000,
                                                 thinking_budget=4000,
                                                 retry_on_starve=True,
@@ -8921,13 +9000,13 @@ async def run_natural_pipeline_stream(
                                 ]
                                 _dlog("correction_followup_call_config",
                                       session_id=session_id,
-                                      model="claude-sonnet-5",
+                                      model=model_for("qa_correction"),
                                       wrapper="safe_claude_call",
                                       resolve_round=resolve_round)
                                 if aclient is not None:
-                                    _fu0_coro = _safe_claude_call(
+                                    _fu0_coro = _safe_claude_call_refusal_fallback(
                                         aclient,
-                                        model="claude-sonnet-5",
+                                        model=model_for("qa_correction"),
                                         desired_text_tokens=12000,
                                         thinking_budget=4000,
                                         retry_on_starve=True,
@@ -9337,7 +9416,7 @@ async def run_natural_pipeline_stream(
                     "new_code": cs.get("new_code") or "",
                     "diff": cs.get("diff") or "",
                     "description": cs.get("description") or "",
-                    "confidence": 8,
+                    "confidence": None,
                     "applied": False,
                     "qa_result": None,
                 })
@@ -9359,6 +9438,10 @@ async def run_natural_pipeline_stream(
             yield sse({"type": "smart_result", "model": _model_used,
                        "content": json.dumps(_pending_result)})
             _diff_first_sent = True
+            for _cs in change_shells:
+                yield sse({"type": "qa_progress", "change_id": _cs["change_id"],
+                           "phase": "running", "model": model_for("qa"),
+                           "total": len(change_shells), "done": 0, "elapsed_s": 0})
         _skip_llm_qa = _qa_over_budget or _plan_build or not _qa_enabled
         if _qa_over_budget:
             _dlog("qa_skipped_over_budget",
@@ -9394,8 +9477,26 @@ async def run_natural_pipeline_stream(
 
         # Wait for all QA to finish, sending visible progress every 20 s
         pending = set(qa_tasks)
+        _reviewed: set = set()
         while pending:
             done_set, pending = await asyncio.wait(pending, timeout=20.0)
+            for _t in done_set:
+                _ti = qa_tasks.index(_t)
+                if _ti in _reviewed:
+                    continue
+                _reviewed.add(_ti)
+                try:
+                    _r = _t.result()
+                except (Exception, asyncio.CancelledError):
+                    _r = {}
+                if not isinstance(_r, dict):
+                    _r = {}
+                yield sse({"type": "qa_progress",
+                           "change_id": change_shells[_ti]["change_id"],
+                           "phase": "reviewed", "verdict": _r.get("verdict"),
+                           "score": _r.get("qa_score"), "model": model_for("qa"),
+                           "done": len(_reviewed), "total": len(qa_tasks),
+                           "elapsed_s": round(time.time() - _qa_t0, 1)})
             if pending:
                 _qa_elapsed = int(time.time() - _qa_t0)
                 if _qa_elapsed >= 180:
@@ -9429,9 +9530,10 @@ async def run_natural_pipeline_stream(
                       error=str(_qa_task_err)[:300],
                       user_id=user_id)
                 qa_results.append({
-                    "verdict": "skipped" if _skipped else "warning",
-                    "qa_score": None if _skipped else 7,
-                    "summary": "QA time budget reached" if _skipped else "QA could not run",
+                    "verdict": "skipped",
+                    "qa_score": None,
+                    "skipped_reason": "error",
+                    "summary": "QA time budget reached" if _skipped else "QA could not run.",
                     "import_issues": [],
                     "downstream_risks": [], "type_errors": [],
                     "plan_deviation": "", "risk_verdicts": [],
@@ -9442,16 +9544,16 @@ async def run_natural_pipeline_stream(
         # verdict per resolved change so qa_results stays aligned with
         # change_shells and every change clears the hard 8/10 gate (aaade983).
         if _skip_llm_qa:
-            _qa_skip_summary = (
-                "QA is off for this plan build."
-                if _plan_build
-                else "QA is turned off."
-                if not _qa_enabled
-                else "QA skipped — pipeline deadline reached; shipping resolved change as-is."
-            )
+            _qa_not_run = ("plan_build" if _plan_build
+                           else "off" if not _qa_enabled else "over_budget")
+            _qa_skip_summary = {
+                "plan_build": "QA runs after the build finishes.",
+                "off": "QA is turned off.",
+                "over_budget": "QA skipped: pipeline time limit reached.",
+            }[_qa_not_run]
             qa_results = [{
-                "verdict": "safe", "qa_score": 8,
-                "summary": _qa_skip_summary,
+                "verdict": "skipped", "qa_score": None,
+                "skipped_reason": _qa_not_run, "summary": _qa_skip_summary,
                 "import_issues": [], "downstream_risks": [], "type_errors": [],
                 "plan_deviation": "", "risk_verdicts": [],
             } for _ in change_shells]
@@ -9804,7 +9906,7 @@ async def run_natural_pipeline_stream(
         _mw_bonus_round_used = False
 
         for _qa_retry_round in range(MAX_QA_RETRIES + 1):
-            if _plan_build:
+            if _plan_build or _skip_llm_qa:
                 break
             if _qa_diff_first and _qa_retry_round >= _qa_auto_fix_rounds:
                 break
@@ -9902,6 +10004,11 @@ async def run_natural_pipeline_stream(
                     blocked_indices.append(_bi)
                 elif _bs <= 7:
                     blocked_indices.append(_bi)
+            for _bi in blocked_indices:
+                yield sse({"type": "qa_progress",
+                           "change_id": change_shells[_bi]["change_id"],
+                           "phase": "fixing", "round": _qa_retry_round + 1,
+                           "rounds": (_qa_auto_fix_rounds if _qa_diff_first else MAX_QA_RETRIES)})
             _dlog("qa_retry_blocked_indices", session_id=session_id, user_id=user_id,
                   retry_round=_qa_retry_round,
                   blocked_count=len(blocked_indices),
@@ -10015,7 +10122,7 @@ async def run_natural_pipeline_stream(
             # Defined BEFORE the loop: every blocked idx may be deferred to
             # the multi-window path (continue), leaving the loop body never
             # executed — the tasks_created _dlog below still references it.
-            _correction_model = "claude-sonnet-5"  # correction upgraded to Sonnet 5
+            _correction_model = model_for("qa_correction")  # correction upgraded to Sonnet 5
             _corr_msgs_by_idx = {}  # Save per-correction messages for ReAct follow-ups
             _correction_window_info = {}  # Per-idx window info for windowed corrections
             _multi_window_pending = []   # Indices that need multi-window sequential correction
@@ -10647,7 +10754,7 @@ async def run_natural_pipeline_stream(
                                           wrapper="safe_claude_call",
                                           session_id=session_id, user_id=user_id)
                                     if aclient is not None:
-                                        _fu_coro = _safe_claude_call(
+                                        _fu_coro = _safe_claude_call_refusal_fallback(
                                             aclient,
                                             model=_correction_model,
                                             desired_text_tokens=12000,
@@ -10921,7 +11028,7 @@ async def run_natural_pipeline_stream(
                                   wrapper="safe_claude_call",
                                   session_id=session_id, user_id=user_id)
                             if aclient is not None:
-                                _fu_coro = _safe_claude_call(
+                                _fu_coro = _safe_claude_call_refusal_fallback(
                                     aclient,
                                     model=_correction_model,
                                     desired_text_tokens=12000,
@@ -11484,7 +11591,8 @@ async def run_natural_pipeline_stream(
                                   sym_code_len=len(_sym_code))
 
                             _full, _ok_snip, _snip_reason = _apply_snippet_to_symbol(
-                                _sym_code, corrected_old, corrected_code
+                                _sym_code, corrected_old, corrected_code,
+                                change_shells[idx]["filename"],
                             )
 
                             _dlog("correction_old_code_splice_result",
@@ -11793,7 +11901,7 @@ async def run_natural_pipeline_stream(
                 _mw_all_ok = True
                 _mw_any_spliced = False   # Bug 3 fix: track partial success
                 _mw_hard_fail = False     # True on parse error / bounds — not on no_edit
-                _mw_correction_model = "claude-sonnet-5"  # correction upgraded to Sonnet 5
+                _mw_correction_model = model_for("qa_correction")  # correction upgraded to Sonnet 5
                 # ── Memory-parity fix (proven live: session 36118be1) ──────
                 # Multi-window history previously recorded ONLY qa_score +
                 # qa_summary — no code_preview, no specific guard-rejection
@@ -13176,8 +13284,9 @@ async def run_natural_pipeline_stream(
 
             _gv = qa_dict.get("verdict", "skipped")
             _gs = qa_dict.get("qa_score")
+            _by_design = qa_dict.get("skipped_reason") in ("plan_build", "off", "over_budget")
             # --- QA is advisory-only: warn but never block edits ---
-            if _gv in ("blocked", "skipped") or _gs is None or _gs < _GATE_MIN:
+            if (_gv in ("blocked", "skipped") or _gs is None or _gs < _GATE_MIN) and not _by_design:
                 _gscore_txt = str(_gs) if _gs is not None else "n/a"
                 _greason = (
                     qa_dict.get("summary")
@@ -13253,6 +13362,7 @@ async def run_natural_pipeline_stream(
                 type_errors=qa_dict.get("type_errors", []),
                 logic_errors=qa_dict.get("logic_errors", []),
                 plan_deviation=qa_dict.get("plan_deviation", ""),
+                skipped_reason=qa_dict.get("skipped_reason"),
                 risk_verdicts=qa_dict.get("risk_verdicts", []),
                 hard_blocked=qa_dict.get("hard_blocked", False),
                 regression_detected=qa_dict.get("regression_detected", False),
@@ -13287,10 +13397,10 @@ async def run_natural_pipeline_stream(
                 original_code=symbol.code,
                 new_code=cs["new_code"],
                 diff=cs["diff"],
-                confidence=qa_dict.get("qa_score") or 9,
+                confidence=qa_dict.get("qa_score") or 8,
                 description=cs["description"],
                 applied=False,
-                qa_result=None if _plan_build else qa_result_obj,
+                qa_result=qa_result_obj,
                 # Companion file-level ops (e.g. import-line fixes from the
                 # correction loop) ride along after the sentinel symbol op;
                 # apply_change applies them to the same file in the same apply.
@@ -13329,8 +13439,9 @@ async def run_natural_pipeline_stream(
                     "changes": [],
                 }
             _dumped = change.model_dump()
+            if qa_dict.get("qa_score") is None:
+                _dumped["confidence"] = None
             if _plan_build:
-                _dumped.pop("qa_result", None)
                 _lint_text = cs.get("file_content") or ""
                 for _op in change.operations or []:
                     _find = getattr(_op, "find", None)

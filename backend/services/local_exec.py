@@ -114,6 +114,19 @@ def local_helper_ready() -> bool:
         return False
 
 
+def local_gate_report() -> dict:
+    """Why the local tool is or isn't offered. Cheap; the helper check runs only when the rest pass."""
+    from database import USE_POSTGRES
+    report = {
+        "setting_on": local_agent_enabled(),
+        "hosted": bool(USE_POSTGRES),
+        "token_file": _token_path().is_file(),
+    }
+    if report["setting_on"] and not report["hosted"] and report["token_file"]:
+        report["helper_reachable"] = local_helper_ready()
+    return report
+
+
 def local_available(user_id: str = "") -> bool:
     """Tool is offered only on a local install with the helper up."""
     del user_id

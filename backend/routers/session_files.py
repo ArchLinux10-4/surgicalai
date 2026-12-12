@@ -973,9 +973,9 @@ def _history_version_text(row, number):
     ) if truncated else content
     if number == 1:
         banner = (
-            f"\u26a0\ufe0f HISTORICAL CONTENT \u2014 ORIGINAL version from "
-            f"{created_at}, label \"{label}\". This is NOT the current file "
-            f"\u2014 it is the state before ALL edits made in this session. "
+            f"\u26a0\ufe0f HISTORICAL CONTENT \u2014 earliest saved version from "
+            f"{created_at}, label \"{label}\". This is NOT the current file. "
+            f"Older edits may not have a saved snapshot. "
             f"Do not use as ground truth for what exists now."
         )
     else:
@@ -1085,8 +1085,8 @@ def search_file_version_history(session_id: str, filename: str, query: str = Non
             _d("agent_history_no_versions", session_id=session_id,
                filename=filename, file_id=file_id)
             return {"found": False, "message":
-                    f"'{filename}' has never been edited in this session — "
-                    f"the CURRENT file IS the original, unchanged version."}
+                    f"'{filename}' has no saved historical versions in this chat. "
+                    "Use request_file to read the current attachment."}
 
         view_name = str(view).strip().lower() if isinstance(view, str) and view.strip() else ""
         if view_name and view_name not in _HISTORY_VIEWS:

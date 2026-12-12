@@ -768,6 +768,8 @@ def is_retryable_reason(reason: str, verdict: str = "") -> bool:
         return True
     if "file changed since" in low:
         return True
+    if "not written: it would leave a syntax error" in low:
+        return True
     return False
 
 

@@ -20,7 +20,12 @@ import json
 import re
 from typing import Optional
 
-RESCUE_MODEL = "claude-sonnet-5"   # same tier the pipeline uses for corrections
+def _rescue_model() -> str:
+    from services.model_roles import model_for
+    return model_for("edit_rescue")
+
+
+RESCUE_MODEL = _rescue_model()
 RESCUE_MAX_TOKENS = 8000           # replaces can be long — never starve the output
 MAX_RESCUES_PER_BATCH = 5          # cost guard
 _MAX_FILE_CHARS = 60_000           # beyond this, send a window around the best guess

@@ -118,9 +118,10 @@ async def plan_tasks(message: str, session_files: list, user_id: str = "") -> di
         _dlog("task_planner_no_key", user_id=user_id, error=str(exc))
         return {"preamble": "", "tasks": []}
 
-    model = get_setting("architect_model", "claude-sonnet-5")
+    from services.model_roles import model_for
+    model = get_setting("architect_model", model_for("task_planner"))
     if not _is_claude_model(model):
-        model = "claude-sonnet-5"
+        model = model_for("task_planner")
 
     file_hint = ""
     if session_files:

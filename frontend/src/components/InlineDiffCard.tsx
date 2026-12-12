@@ -10,6 +10,7 @@ import { saveBlob } from '../lib/saveBlob'
 import type { SmartResult, QAResult } from '../types'
 import { LivePreview, isVisualFile } from './LivePreview'
 import { useAppStore } from '../stores/appStore'
+import { qaCardState } from '../lib/qaCardState'
 import { recordDiffStats, revertDiffStats } from '../lib/fileClassify'
 import { acquireApplyLock, releaseApplyLock } from '../lib/fileApplyLock'
 import { Cancel, CheckCircle, Close, Description, FileDownload, History, KeyboardArrowDown, KeyboardArrowRight, KeyboardArrowUp, Replay, SkipNext, Visibility, Warning } from '@mui/icons-material'
@@ -157,7 +158,7 @@ function QABadge({ qa }: { qa: QAResult }) {
         className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border cursor-pointer ${color}`}
         title={qa.summary}
       >
-        QA {icon}{score}
+        {qa.verdict === 'skipped' ? 'QA not run' : <>QA {icon}{score}</>}
       </button>
       {expanded && createPortal(
         <div
@@ -202,7 +203,14 @@ function QABadge({ qa }: { qa: QAResult }) {
             </ul>
           )}
           {qa.skipped_reason && (
-            <p className="text-muted mt-1 italic">Skipped: {qa.skipped_reason}</p>
+            <p className="text-muted mt-1 italic">
+              {({
+                plan_build: 'Plan builds are checked after the build.',
+                off: 'QA is turned off in settings.',
+                over_budget: 'The time limit was reached before QA could run.',
+                error: 'QA could not run.',
+              } as Record<string, string>)[qa.skipped_reason] || qa.skipped_reason}
+            </p>
           )}
         </div>,
         document.body
@@ -355,8 +363,7 @@ function ConfidenceBadge({ change }: { change: any }) {
           </div>
           <p className="text-muted mb-2">{meaning}</p>
           <p className="text-muted/80 mb-2 text-[11px] italic">
-            This is the AI editor's self-assessment of how certain it is that this specific edit is
-            correct and complete. It is separate from the QA score, which is an independent reviewer's verdict.
+            This is the editor's own score for this edit. After QA runs it is replaced by the QA score.
           </p>
           {description && (
             <div className="mb-2">
@@ -628,6 +635,13 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   // Filter ghost diffs first — do this before any state so IDs are stable
   const realChanges = fileData.changes.filter(isRealDiffChange)
   const liveNotes = useAppStore(s => s.qaNotes[sessionId] ?? EMPTY_QA_NOTES)
+  const liveProgress = useAppStore(s => s.qaProgress?.[sessionId] ?? EMPTY_QA_NOTES)
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (qaStatus !== 'pending') return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [qaStatus])
 
   const changeIds = realChanges.map((c: any) => c.id)
 
@@ -1532,7 +1546,17 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
                     {(() => {
                       const qa = shownQa
                       if (qa) return <QABadge qa={qa} />
-                      if (qaStatus === 'pending') return <span className="text-[10px] font-medium text-muted">Checking</span>
+                      if (qaStatus === 'pending') {
+                        const state = qaCardState({
+                          qaStatus, note: qa, progress: liveProgress[change.id], now,
+                        })
+                        const label = state.kind === 'fixing'
+                          ? `Fixing — round ${state.round} of ${state.rounds}`
+                          : state.kind === 'running'
+                            ? `Checking${state.model ? ` (${state.model})` : ''} ${state.done}/${state.total || '…'} — ${state.elapsedS}s`
+                            : 'Checking'
+                        return <span className="text-[10px] font-medium text-muted">{label}</span>
+                      }
                       if (qaStatus === 'unfinished') return <span className="text-[10px] font-medium text-warning">QA unfinished</span>
                       return null
                     })()}

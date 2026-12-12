@@ -39,6 +39,8 @@ _FUNCS_TO_EXTRACT = [
     "_html_jsx_closer_counts",
     "_iter_html_jsx_tag_events",
     "_bracket_balance_reason",
+    "_tail_missing_from_new",
+    "_new_code_supplies_symbol_return",
 ]
 
 
@@ -71,6 +73,12 @@ def _extract_helpers():
     except Exception:
         pass
     for node in ast.iter_child_nodes(tree):
+        if isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if "_NON_MARKUP_EXT" in names:
+                segment = ast.get_source_segment(src, node)
+                if segment:
+                    exec(segment, ns)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in _FUNCS_TO_EXTRACT:
             segment = ast.get_source_segment(src, node)
             if segment:

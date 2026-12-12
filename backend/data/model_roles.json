@@ -1,0 +1,19 @@
+{
+  "roles": {
+    "qa": "claude-sonnet-5-5",
+    "qa_second_opinion": "claude-sonnet-5-5",
+    "qa_integration": "claude-sonnet-5-5",
+    "qa_correction": "claude-sonnet-5-5",
+    "plan_step": "claude-sonnet-5-5",
+    "qa_refusal_fallback": "claude-sonnet-5",
+    "qa_openai_fallback": "gpt-4.1",
+    "surgeon": "claude-sonnet-5",
+    "edit_rescue": "claude-sonnet-5",
+    "compaction": "claude-sonnet-5",
+    "memory": "claude-sonnet-5",
+    "memory_openai": "gpt-4.1-mini",
+    "task_planner": "claude-sonnet-5",
+    "billing_probe": "claude-sonnet-5",
+    "web_search": "gpt-4.1-mini"
+  }
+}

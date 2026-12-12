@@ -280,7 +280,9 @@ interface AppState {
   applyToolActivity: (sessionId: string, ev: ToolActivityEvent) => void
   stopToolActivity: (sessionId: string) => void
   qaNotes: Record<string, Record<string, any>>
+  qaProgress: Record<string, Record<string, any>>
   setQaNote: (sessionId: string, changeId: string, qa: any) => void
+  setQaProgress: (sessionId: string, changeId: string, progress: any) => void
 
   // Multi-file
   multiFileMode: boolean
@@ -591,23 +593,39 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { [sessionId]: _order, ...orderRest } = state.liveEditOrder
     const { [sessionId]: _tools, ...toolRest } = state.toolActivity || {}
     const { [sessionId]: _notes, ...noteRest } = state.qaNotes || {}
+    const { [sessionId]: _prog, ...progRest } = state.qaProgress || {}
     const display = state.activeSessions === sessionId
       ? { isStreaming: false, streamingMessage: '', streamProgress: '' }
       : {}
-    return { streamingSessions: rest, liveEdits: liveRest, liveEditOrder: orderRest, toolActivity: toolRest, qaNotes: noteRest, ...display }
+    return { streamingSessions: rest, liveEdits: liveRest, liveEditOrder: orderRest, toolActivity: toolRest, qaNotes: noteRest, qaProgress: progRest, ...display }
   }),
 
   liveEdits: {},
   liveEditOrder: {},
   toolActivity: {},
   qaNotes: {},
+  qaProgress: {},
   beginToolActivity: (sessionId) => set((state) => {
     const { [sessionId]: _old, ...rest } = state.qaNotes || {}
+    const { [sessionId]: _prog, ...progRest } = state.qaProgress || {}
     return {
       qaNotes: rest,
+      qaProgress: progRest,
       toolActivity: {
         ...state.toolActivity,
         [sessionId]: { startedAt: Date.now(), rows: [] },
+      },
+    }
+  }),
+  setQaProgress: (sessionId, changeId, progress) => set((state) => {
+    const prev = (state.qaProgress[sessionId] || {})[changeId]
+    return {
+      qaProgress: {
+        ...state.qaProgress,
+        [sessionId]: {
+          ...(state.qaProgress[sessionId] || {}),
+          [changeId]: { ...progress, at: prev?.at || Date.now() },
+        },
       },
     }
   }),

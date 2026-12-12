@@ -111,6 +111,7 @@ export type SmartStreamHandlers = {
   ) => void
   onPhase?: (phase: string) => void
   onQaNote?: (note: any) => void
+  onQaProgress?: (event: any) => void
   onQaDone?: (event: any) => void
   onSessionFilesRefresh?: () => void
 }
@@ -795,6 +796,7 @@ export const api = {
       onLocalApproval?: SmartStreamHandlers['onLocalApproval'],
       onPhase?: (phase: string) => void,
       onQaNote?: (note: any) => void,
+      onQaProgress?: (event: any) => void,
       onQaDone?: (event: any) => void,
       onSessionFilesRefresh?: () => void,
     ): SteerStream => {
@@ -807,7 +809,7 @@ export const api = {
           onCreditPaused, onPlan, onAwsCli, onAwsApproval, onPreviewCheck,
           onEditLive, onMcpApproval, onMcpCall, onSteer,           onGitCli, onGitApproval,
           onGitStep, onGitResult, onToolActivity,
-          onLocalCli, onLocalApproval, onPhase, onQaNote, onQaDone,
+          onLocalCli, onLocalApproval, onPhase, onQaNote, onQaProgress, onQaDone,
           onSessionFilesRefresh,
         } = onThinking)
       }
@@ -873,6 +875,7 @@ export const api = {
           onPlan,
           onPhase,
           onQaNote,
+          onQaProgress,
           onQaDone,
           onSessionFilesRefresh,
           setSteerLive: (live) => setSteerLive(controller, live),

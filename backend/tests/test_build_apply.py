@@ -225,6 +225,52 @@ def test_new_file_over_existing_creates_version(apply_env):
         assert len(versions) >= 1
 
 
+def test_syntax_error_is_not_written(apply_env):
+    import uuid
+    from services.build_apply import apply_segment_result
+
+    sid = apply_env["sid"]
+    fid = str(uuid.uuid4())
+    original = "x = 1\n"
+    with apply_env["db"].get_db_ctx() as conn:
+        conn.execute(
+            "INSERT INTO session_files (id, session_id, filename, content, language) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (fid, sid, "bad.py", original, "py"),
+        )
+        conn.commit()
+    parsed = {
+        "changes_by_file": {
+            "bad.py": {
+                "filename": "bad.py",
+                "file_id": fid,
+                "changes": [
+                    _change("c-syn", "x", "x = 1", "def f(:"),
+                ],
+            },
+        },
+    }
+    out = apply_segment_result(sid, parsed)
+    assert out["applied_ids"] == []
+    assert out["failed"][0]["code"] == "syntax_check_failed"
+    with apply_env["db"].get_db_ctx() as conn:
+        row = conn.execute(
+            "SELECT content FROM session_files WHERE id = ?", (fid,),
+        ).fetchone()
+        assert row["content"] == original
+
+
+def test_new_python_file_with_syntax_error_is_not_created(apply_env):
+    from services.build_apply import apply_segment_result
+
+    sid = apply_env["sid"]
+    out = apply_segment_result(sid, {
+        "new_files": [{"filename": "broken.py", "content": "def f(:\n", "language": "py"}],
+    })
+    assert out["created"] == []
+    assert out["failed"][0]["code"] == "syntax_check_failed"
+
+
 def test_size_rejection_on_new_file(apply_env):
     from services.build_apply import apply_segment_result
 

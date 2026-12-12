@@ -65,12 +65,14 @@ def test_sonnet_55_forced_tool_choice_is_downgraded():
 
 
 def test_qa_call_sites_use_sonnet_55():
-    default = f'get_setting("qa_model", "{S55}")'
-    assert default in _func_src(_PIPELINE, "run_qa_agent")
-    assert default in _func_src(_PIPELINE, "_run_qa_for_new_file")
-    assert default in _func_src(_PIPELINE, "run_qa_for_changes")
-    assert f'model="{S55}"' in _func_src(_TASK_RUNNER, "_run_integration_qa")
-    assert f'_SECOND_QA_MODEL = "{S55}"' in _SECOND_QA
+    from services.model_roles import model_for
+    assert model_for("qa") == S55
+    assert model_for("qa_second_opinion") == S55
+    assert model_for("qa_integration") == S55
+    for name in ("run_qa_agent", "_run_qa_for_new_file", "run_qa_for_changes"):
+        assert 'model_for("qa")' in _func_src(_PIPELINE, name), name
+    assert 'model_for("qa_integration")' in _func_src(_TASK_RUNNER, "_run_integration_qa")
+    assert 'model_for("qa_second_opinion")' in _SECOND_QA
 
 
 def test_qa_call_sites_no_longer_reference_sonnet_5():
@@ -80,11 +82,12 @@ def test_qa_call_sites_no_longer_reference_sonnet_5():
     assert '"claude-sonnet-5"' not in _SECOND_QA
 
 
-def test_corrections_and_defaults_stay_on_sonnet_5():
-    assert "# R25: corrections always Claude" in _PIPELINE
-    assert '_corr_correction_model = "claude-sonnet-5"' in _PIPELINE
-    assert '_correction_model = "claude-sonnet-5"' in _PIPELINE
-    assert 'get_setting("surgeon_model", "claude-sonnet-5")' in _PIPELINE
+def test_corrections_and_plan_steps_use_configured_roles():
+    from services.model_roles import model_for
+    assert model_for("qa_correction") == S55
+    assert model_for("plan_step") == S55
+    assert 'model_for("qa_correction")' in _PIPELINE
+    assert 'model_for("plan_step")' in _PIPELINE
     settings = (_BACKEND / "routers" / "settings.py").read_text()
     assert 's.get("architect_model", "claude-sonnet-5")' in settings
     assert 's.get("surgeon_model", "claude-sonnet-5")' in settings
@@ -120,7 +123,8 @@ def test_refusal_falls_back_to_sonnet_5_without_starvation_retry(monkeypatch):
     fine = _FakeMsg("end_turn", text="{}")
     msg, calls = _run_with_fake_stream(p, monkeypatch, [refused, fine])
     assert msg is fine
-    assert [c["model"] for c in calls] == [S55, "claude-sonnet-5"]
+    from services.model_roles import model_for
+    assert [c["model"] for c in calls] == [S55, model_for("qa_refusal_fallback")]
 
 
 def test_non_refusal_makes_a_single_call(monkeypatch):
@@ -151,11 +155,13 @@ def test_no_fallback_when_fallback_model_matches(monkeypatch):
         return refused
 
     monkeypatch.setattr(p, "_stream_and_collect", fake_stream)
+    from services.model_roles import model_for
+    same = model_for("qa_refusal_fallback")
     msg = asyncio.run(p._safe_claude_call_refusal_fallback(
-        object(), model="claude-sonnet-5", desired_text_tokens=1000,
+        object(), model=same, desired_text_tokens=1000,
         system="s", messages=[{"role": "user", "content": "u"}]))
     assert p._is_refusal_response(msg)
-    assert calls == ["claude-sonnet-5"]
+    assert calls == [same]
 
 
 def test_qa_call_sites_use_refusal_fallback_and_check_refusals():

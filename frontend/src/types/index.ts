@@ -209,7 +209,7 @@ export interface SurgicalChange {
   original_code: string
   new_code: string
   diff: string
-  confidence: number
+  confidence: number | null
   description: string
   applied: boolean
   surgeon_notes?: string[]
@@ -224,7 +224,7 @@ export interface ArchitectPlan {
     description: string
     new_logic: string
     dependencies: string[]
-    confidence: number
+    confidence: number | null
   }>
   new_symbols_needed: string[]
   import_changes: string[]

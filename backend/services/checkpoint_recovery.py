@@ -130,7 +130,7 @@ def build_recovery_change(
     new_code: str,
     description: str,
     make_diff: Callable[[str, str, str], str],
-    confidence: int = 8,
+    confidence: Optional[int] = None,
     original_code: Optional[str] = None,
     precomputed_diff: Optional[str] = None,
     qa_result: Optional[dict] = None,
@@ -181,7 +181,7 @@ def build_recovery_changes_by_file(
     *,
     make_diff: Callable[[str, str, str], str],
     resolve_file_id: Optional[Callable[[str], str]] = None,
-    confidence: int = 8,
+    confidence: Optional[int] = None,
     session_id: str = "",
     user_id: str = "",
     dlog: Callable[..., None] = _noop_dlog,
@@ -266,6 +266,7 @@ def entries_from_thin_resolved(
     thin_list: List[dict],
     *,
     lookup_symbol: Callable[[str, str], Any],
+    file_text: Callable[[str], Optional[str]] = lambda _f: None,
     session_id: str = "",
     user_id: str = "",
     dlog: Callable[..., None] = _noop_dlog,
@@ -348,6 +349,24 @@ def entries_from_thin_resolved(
                 skipped += 1
                 continue
 
+            if not symbol and sym_name == filename:
+                text = None
+                try:
+                    text = file_text(filename)
+                except Exception:
+                    text = None
+                if text:
+                    bare = filename.rsplit("/", 1)[-1]
+                    n_lines = max(1, text.count("\n") + (0 if text.endswith("\n") else 1))
+                    symbol = {
+                        "name": bare,
+                        "symbol_type": "variable",
+                        "start_line": 1,
+                        "end_line": n_lines,
+                        "parent": None,
+                        "indentation": 0,
+                        "code": text,
+                    }
             if not symbol:
                 skipped += 1
                 dlog(
@@ -390,8 +409,9 @@ def enrich_thin_checkpoint_payload(
     *,
     lookup_symbol: Callable[[str, str], Any],
     make_diff: Callable[[str, str, str], str],
+    file_text: Callable[[str], Optional[str]] = lambda _f: None,
     resolve_file_id: Optional[Callable[[str], str]] = None,
-    confidence: int = 8,
+    confidence: Optional[int] = None,
     session_id: str = "",
     user_id: str = "",
     dlog: Callable[..., None] = _noop_dlog,
@@ -404,6 +424,7 @@ def enrich_thin_checkpoint_payload(
         entries = entries_from_thin_resolved(
             thin_resolved,
             lookup_symbol=lookup_symbol,
+            file_text=file_text,
             session_id=session_id,
             user_id=user_id,
             dlog=dlog,
@@ -435,7 +456,7 @@ def enrich_checkpoint_payload(
     *,
     make_diff: Callable[[str, str, str], str],
     resolve_file_id: Optional[Callable[[str], str]] = None,
-    confidence: int = 8,
+    confidence: Optional[int] = None,
     session_id: str = "",
     user_id: str = "",
     dlog: Callable[..., None] = _noop_dlog,

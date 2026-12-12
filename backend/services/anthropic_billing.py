@@ -146,11 +146,12 @@ async def probe_anthropic_credits(api_key: str, dlog=None,
         return {"ok": False, "error": "No Anthropic API key configured"}
     try:
         from anthropic import AsyncAnthropic
+        from services.model_roles import model_for
         client = AsyncAnthropic(api_key=api_key)
         from services.usage_context import usage_probe
         with usage_probe():  # credit probe, not chat spend
             await client.messages.create(
-                model="claude-sonnet-5",
+                model=model_for("billing_probe"),
                 max_tokens=1,
                 messages=[{"role": "user", "content": "ping"}],
             )

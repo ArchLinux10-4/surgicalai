@@ -204,7 +204,7 @@ def test_mid_symbol_short_old_large_insert_still_ok():
     assert ok and (
         reason == "exact"
         or reason.startswith("promoted_full_symbol")
-        or reason in ("whitespace-tolerant", "exact-after-strip")
+        or reason in ("whitespace-tolerant", "exact-after-strip", "prefix_splice_kept_tail")
     ), reason
     assert "briefing" in result
     assert 'class="topbar"' in result  # prefix preserved
@@ -311,3 +311,48 @@ def test_path3_still_skips_when_windowed_attempted():
     assert "Path 3: Full new_code replacement" in src or (
         "Full new_code replacement" in src
     )
+
+
+def _build_local_tools_symbol():
+    return (
+        "def build_local_tools(\n    mode: str,\n    *,\n    repo_enabled: bool,\n):\n"
+        '    m = (mode or "ask").strip().lower()\n'
+        "    raw = build_tools(\n        mode=m,\n        repo_enabled=repo_enabled,\n    )\n"
+        "    by_name = {}\n    for t in raw:\n        by_name[t['name']] = t\n"
+        "    tools = []\n    for name in ORDER:\n        tools.append(by_name[name])\n"
+        "    return tools"
+    )
+
+
+def test_prefix_edit_keeps_tail_instead_of_promoting():
+    sym = _build_local_tools_symbol()
+    old = sym[: sym.index("    by_name = {}")]
+    new = old.replace(
+        "    repo_enabled: bool,\n",
+        "    repo_enabled: bool,\n    history_enabled: bool = False,\n",
+    )
+    out, ok, reason = _apply_snippet_to_symbol(sym, old, new, "x.py")
+    assert ok and reason in ("prefix_splice_kept_tail", "exact"), reason
+    assert out.rstrip().endswith("return tools")
+    assert "history_enabled" in out
+
+
+def test_python_string_with_tag_is_not_a_tag_mismatch():
+    sym = "def t():\n    assert a(1)\n    assert b(2)\n    assert c(3)"
+    old = "    assert a(1)"
+    new = (
+        '    assert a(1)\n'
+        '    assert "<tool_call>x</tool_call>" in s\n'
+        '    assert "<tool_call>" in s'
+    )
+    out, ok, _reason = _apply_snippet_to_symbol(sym, old, new, "t.py")
+    assert ok, _reason
+    assert "assert b(2)" in out and "assert c(3)" in out
+
+
+def test_promotion_refused_when_tail_lost_mid_symbol():
+    sym = "def f():\n    x = 1\n    y = {\n        'a': 1\n    }\n    return x"
+    old = "    y = {\n        'a': 1"  # leaves a brace open
+    new = "    y = {\n        'a': 1,\n        'b': 2\n    }\n    z = 3"
+    out, ok, _reason = _apply_snippet_to_symbol(sym, old, new, "f.py")
+    assert (not ok) or out.rstrip().endswith("return x")

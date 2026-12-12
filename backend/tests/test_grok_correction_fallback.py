@@ -182,9 +182,9 @@ def test_claude_correction_branches_untouched():
     comment and its hardcoded model id are unchanged."""
     src = _pipeline_src()
     assert "# R25: corrections always Claude" in src
-    assert 'model="claude-sonnet-5"' in src
+    assert 'model_for("qa_correction")' in src
     scoped = _scoped_src()
-    assert scoped.count("_safe_claude_call(") == 6
+    assert scoped.count("_safe_claude_call_refusal_fallback(") == 6
     assert scoped.count("_retry_truncated_edit(") == 1
     assert scoped.count("_retry_truncated_newfile(") == 1
     assert scoped.count("_execute_single_edit(") == 1

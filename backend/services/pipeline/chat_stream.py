@@ -863,7 +863,13 @@ async def run_chat_stream(
         (_other_tools or _plans_tools)
         and not _ask_plan_is_ollama
     )
+    try:
+        from services.local_exec import local_gate_report as _ask_local_report
+        _ask_local = _ask_local_report()
+    except Exception:
+        _ask_local = {}
     _dlog("ask_plan_tools_gate_evaluated", session_id=session_id, user_id=user_id,
+          local_report=_ask_local,
           model=chat_model, has_files=_ask_plan_has_files,
           github_enabled=_gh_nat_enabled, is_ollama=_ask_plan_is_ollama,
           tools_enabled=_ask_plan_tools_enabled, repo_enabled=_repo_tools)
@@ -890,6 +896,10 @@ async def run_chat_stream(
     _ask_plan_t0 = time.time()
 
     system_parts = [CHAT_PERSONA]
+    if not _local_tools:
+        system_parts.append(
+            "You cannot run commands in this mode. If the user needs tests run, tell them to switch to Edit."
+        )
 
     # Inject project memory
     if project_memory:

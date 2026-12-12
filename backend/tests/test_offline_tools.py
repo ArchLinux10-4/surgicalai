@@ -144,6 +144,7 @@ class _FakeOllamaHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length).decode("utf-8"))
         self.server.last_payload = body
+        self.server.__dict__.setdefault("payloads", []).append(body)
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson")
         self.end_headers()
@@ -547,6 +548,140 @@ async def _drain_local(gen):
     async for item in gen:
         out.append(item)
     return out
+
+
+def test_history_tool_supported_is_one_tag():
+    from services.offline.ollama_models import history_tool_supported
+    assert history_tool_supported("qwen3.8:27b")
+    assert history_tool_supported("ollama:qwen3.8:27b")
+    assert not history_tool_supported("qwen2.5-coder:7b")
+    assert not history_tool_supported("")
+
+
+def test_build_local_tools_adds_history_only_when_asked():
+    from services.grok_agent_tools import TOOL_REQUEST_HISTORY
+    base = dict(repo_enabled=False, local_enabled=False, git_enabled=False)
+    off = build_local_tools("ask", **base)
+    assert TOOL_REQUEST_HISTORY not in {t["function"]["name"] for t in off}
+    for mode in ("ask", "edit"):
+        on = build_local_tools(mode, history_enabled=True, **base)
+        assert TOOL_REQUEST_HISTORY in {t["function"]["name"] for t in on}
+
+
+def test_history_instructions_only_when_enabled():
+    from services.offline.offline_tools import local_tool_instructions
+    kw = dict(repo_enabled=False, local_enabled=False, git_enabled=False, file_index="")
+    assert "request_history" not in local_tool_instructions("ask", **kw)
+    assert "request_history" in local_tool_instructions("ask", history_enabled=True, **kw)
+
+
+def test_history_helpers():
+    from services.offline.offline_tools import _cap_history, _history_denial
+    capped = _cap_history("x" * 30000)
+    assert len(capped) <= 20000
+    assert capped.endswith("[History truncated. Use query or a narrower comparison.]")
+
+    def _raise(*a, **k):
+        raise RuntimeError("no")
+    import services.session_auth as sa
+    # patched below via the caller; this unit checks the deny and allow paths
+    # through a local monkey by calling after swapping the function the helper imports.
+    import services.offline.offline_tools as tools
+    real = sa.require_session_access
+    try:
+        sa.require_session_access = _raise
+        assert _history_denial("s", "u") == "File history is not available for this session."
+        sa.require_session_access = lambda *a, **k: {"id": "s"}
+        assert _history_denial("s", "u") is None
+    finally:
+        sa.require_session_access = real
+    assert tools  # imported so the helper's module stays loaded
+
+
+def _history_round(monkeypatch, model, session_files, tool_name, arguments, dispatch):
+    srv, base = _start_fake_ollama([
+        [{
+            "message": {"tool_calls": [{"function": {"name": tool_name, "arguments": arguments}}]},
+            "done": True, "done_reason": "tool_calls",
+        }],
+        [{"message": {"content": "done"}, "done": True, "done_reason": "stop"}],
+    ])
+    _settings(
+        monkeypatch,
+        architect_model=f"ollama:{model}",
+        ollama_model=model,
+        ollama_base_url=base,
+        ollama_num_ctx="16384",
+    )
+    monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
+    monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
+    monkeypatch.setattr("services.grok_ask_plan_native._dispatch_context_request", dispatch)
+    lines = asyncio.run(_collect(run_local_tool_loop(
+        mode="ask",
+        messages=[{"role": "user", "content": "history?"}],
+        session_files=session_files,
+        session_id="s1",
+        user_id="u1",
+    )))
+    payloads = list(getattr(srv, "payloads", []))
+    srv.shutdown()
+    return lines, payloads
+
+
+def test_supported_model_offers_request_history(monkeypatch):
+    seen = {}
+
+    def _dispatch(*a, **k):
+        seen["session_id"] = k.get("session_id")
+        seen["user_id"] = k.get("user_id")
+        return "HISTORICAL before"
+    monkeypatch.setattr(
+        "services.session_auth.require_session_access", lambda *a, **k: {"id": "s1"},
+    )
+    lines, payloads = _history_round(
+        monkeypatch, "qwen3.8:27b",
+        [{"filename": "a.py", "content": "x = 1"}],
+        "request_history", {"filename": "a.py", "session_id": "other"},
+        _dispatch,
+    )
+    names = [t["function"]["name"] for t in payloads[0].get("tools") or []]
+    assert "request_history" in names
+    assert seen["session_id"] == "s1"
+    assert seen["user_id"] == "u1"
+    assert any("HISTORICAL before" in x or "done" in x for x in lines)
+
+
+def test_unsupported_model_hides_request_history(monkeypatch):
+    lines, payloads = _history_round(
+        monkeypatch, "qwen2.5-coder:7b",
+        [{"filename": "a.py", "content": "x = 1"}],
+        "request_file", {"filename": "a.py"},
+        lambda *a, **k: "file",
+    )
+    names = [t["function"]["name"] for t in (payloads[0].get("tools") or [])]
+    assert "request_history" not in names
+    assert lines
+
+
+def test_denied_history_does_not_read(monkeypatch):
+    called = {"n": 0}
+
+    def _dispatch(*a, **k):
+        called["n"] += 1
+        return "should not run"
+
+    def _deny(*a, **k):
+        raise PermissionError("no")
+
+    monkeypatch.setattr("services.session_auth.require_session_access", _deny)
+    lines, _payloads = _history_round(
+        monkeypatch, "qwen3.8:27b",
+        [{"filename": "a.py", "content": "x = 1"}],
+        "request_history", {"filename": "a.py"},
+        _dispatch,
+    )
+    assert called["n"] == 0
+    assert any("not available" in x for x in lines)
 
 
 def test_local_exec_default_unchanged(monkeypatch):

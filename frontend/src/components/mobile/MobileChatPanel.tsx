@@ -1614,6 +1614,11 @@ export function MobileChatPanel() {
           verdict: note.level, summary: note.message, machine_verified: !!note.machine_verified,
         })
       },
+      (event) => {
+        const id = String(event?.change_id || '')
+        if (!id) return
+        useAppStore.getState().setQaProgress(sessionId, id, event)
+      },
     )
     ctrlRef.current = ctrl
   }, [input, pastedBlocks, draftKey, isStreaming, settings, ensureSession, messages.length, sessionFiles,

@@ -333,7 +333,7 @@
  },
  "_apply_snippet_to_symbol": {
   "type": "function",
-  "signature": "(symbol_code: str, old_code: str, new_code: str)"
+  "signature": "(symbol_code: str, old_code: str, new_code: str, lang_hint: str = '')"
  },
  "_ask_plan_build_tool_instructions": {
   "type": "function",
@@ -445,7 +445,7 @@
  },
  "_delimiter_parity_reason": {
   "type": "function",
-  "signature": "(old_code: str, new_code: str)"
+  "signature": "(old_code: str, new_code: str, lang_hint: str = '')"
  },
  "_description_idents": {
   "type": "function",
@@ -472,11 +472,11 @@
  },
  "_execute_single_edit": {
   "type": "function",
-  "signature": "(aclient, model: str, filename: str, symbol_name: str, change_description: str, file_content: str, symbol_map, user_request: str, session_id: str = '', user_id: str = '', max_wait_s: float = 120.0, *, on_text=None) -> str | None"
+  "signature": "(aclient, model: str, filename: str, symbol_name: str, change_description: str, file_content: str, symbol_map, user_request: str, session_id: str = '', user_id: str = '', max_wait_s: float = 120.0, *, on_text=None, hard_ceiling_s: float | None = None) -> str | None"
  },
  "_execute_single_new_file": {
   "type": "function",
-  "signature": "(aclient, model: str, filename: str, description: str, user_request: str, session_id: str = '', user_id: str = '', max_wait_s: float = 120.0, *, on_text=None) -> str | None"
+  "signature": "(aclient, model: str, filename: str, description: str, user_request: str, session_id: str = '', user_id: str = '', max_wait_s: float = 120.0, *, on_text=None, hard_ceiling_s: float | None = None) -> str | None"
  },
  "_extract_claude_text": {
   "type": "function",
@@ -528,7 +528,7 @@
  },
  "_finalize_snippet_apply": {
   "type": "function",
-  "signature": "(symbol_code: str, old_code: str, new_code: str, result: str, match_reason: str)"
+  "signature": "(symbol_code: str, old_code: str, new_code: str, result: str, match_reason: str, lang_hint: str = '')"
  },
  "_find_changed_window": {
   "type": "function",
@@ -916,7 +916,7 @@
  },
  "_safe_claude_call_refusal_fallback": {
   "type": "function",
-  "signature": "(aclient_inst, *, model: str, fallback_model: str = 'claude-sonnet-5', **kwargs)"
+  "signature": "(aclient_inst, *, model: str, fallback_model: str | None = None, **kwargs)"
  },
  "_safe_claude_call_sync": {
   "type": "function",

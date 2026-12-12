@@ -34,7 +34,11 @@ def sup_env(monkeypatch, tmp_path):
         {"title": "s2", "detail": "d", "filename": "a.ts", "symbol": "B", "source": "plan", "kind": "code"},
         {"title": "s3", "detail": "d", "filename": "a.ts", "symbol": "C", "source": "plan", "kind": "code"},
     ])
-    monkeypatch.setattr("database.get_setting", lambda k, d=None: d if d is not None else "")
+    def _setting(k, d=None):
+        if k == "plan_build_qa":
+            return "0"
+        return d if d is not None else ""
+    monkeypatch.setattr("database.get_setting", _setting)
     monkeypatch.setattr("services.build_supervisor.segment_budget_s", lambda: 99999.0)
     monkeypatch.setattr(
         "services.build_apply.apply_segment_result",

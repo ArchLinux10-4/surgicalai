@@ -173,3 +173,19 @@ def test_safety_net_structured_path_uses_changes_by_file_envelope():
     body = json.loads(saved[len("__NATURAL_AND_RESULT__:"):])
     assert body["result"]["recovered"] is True
     assert body["result"]["changes_by_file"]["app.py"]["changes"][0]["diff"]
+
+
+def test_file_level_symbol_uses_file_text_when_lookup_misses():
+    thin = [{
+        "filename": "app.py",
+        "symbol": "app.py",
+        "new_code": "x = 2\n",
+        "description": "whole file",
+    }]
+    entries = entries_from_thin_resolved(
+        thin,
+        lookup_symbol=lambda f, s: None,
+        file_text=lambda f: "x = 1\n" if f == "app.py" else None,
+    )
+    assert len(entries) == 1
+    assert entries[0]["symbol"]["code"] == "x = 1\n"
