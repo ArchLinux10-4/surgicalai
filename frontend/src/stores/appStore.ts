@@ -6,6 +6,8 @@ import type { EditLiveEvent } from '../api/client'
 import { clientLog } from '../lib/clientLog'
 import { normalizeQuestions } from '../lib/planQuestions'
 import type { PlanQuestion } from '../lib/planQuestions'
+import { applyPlanEventToSlice, emptyPlanSlice, type PlanSlice } from '../lib/planSlices'
+import { closePlan, openPlan, type PlanTabState } from '../lib/planTabs'
 import { parsePastedBlocks, type PastedBlock } from '../lib/pastedBlocks'
 
 export type LiveEditMode = 'symbol' | 'lines' | 'snippet' | 'new_file' | 'unresolved'
@@ -314,30 +316,24 @@ interface AppState {
   agentPhase: 'idle' | 'planning' | 'executing' | 'complete'
   setAgentPhase: (phase: 'idle' | 'planning' | 'executing' | 'complete') => void
 
-  // Chat Plan tracker — separate from agentTasks so Agent auto-run/dismiss
-  // cannot clobber a Ready plan.
-  planTasks: import('../types').PlanTask[]
-  planRunId: string | null
-  planPhase: import('../types').PlanPhase
-  planMarkdown: string
-  planTitle: string
-  planVersion: number | null
-  // Clarifying questions the Plan agent asked on its last turn (live SSE
-  // event). Reloads derive the same card from the last message's
-  // `_plan_questions`, so this is only the live-stream half.
+  // One plan document per chat. Tabs are keyed by plan id and survive
+  // switching chats. Clarifying questions stay global: they belong to the
+  // live turn in the chat the user is looking at.
+  plansBySession: Record<string, PlanSlice>
+  planTabs: PlanTabState
+  planMeta: Record<string, { sessionId: string; title: string; orphaned: boolean }>
   pendingPlanQuestions: PlanQuestion[] | null
   clearPendingPlanQuestions: () => void
-  setPlanTasks: (tasks: import('../types').PlanTask[]) => void
-  setPlanRunId: (id: string | null) => void
-  setPlanPhase: (phase: import('../types').PlanPhase) => void
-  setPlanDocument: (doc: { markdown?: string; title?: string; version?: number | null }) => void
-  applyPlanEvent: (event: any) => void
-  clearPlanTracker: () => void
+  setPlanSlice: (sessionId: string, slice: PlanSlice) => void
+  applyPlanEvent: (sessionId: string, event: any) => void
+  markPlansOrphaned: (sessionIds: string[]) => void
+  rekeyPlanSlice: (oldSessionId: string, newSessionId: string) => void
+  openPlanTab: (planId: string, opts?: { activate?: boolean }) => 'opened' | 'activated' | 'full'
+  closePlanTab: (planId: string) => void
+  showChat: () => void
   planBuildErrorBySession: Record<string, string>
   setPlanBuildError: (sessionId: string, message: string) => void
   clearPlanBuildError: (sessionId: string) => void
-  planTabOpen: boolean
-  setPlanTabOpen: (open: boolean) => void
 
   // Pending chat input — set from sidebar components (e.g. deploy watcher)
   pendingChatInput: string | null
@@ -417,7 +413,7 @@ export interface PickedElementRef {
   token?: string
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   settings: null,
   settingsOpen: false,
   settingsInitialTab: null,
@@ -727,30 +723,103 @@ export const useAppStore = create<AppState>((set) => ({
   agentPhase: 'idle',
   setAgentPhase: (agentPhase) => set({ agentPhase }),
 
-  planTasks: [],
-  planRunId: null,
-  planPhase: 'idle',
-  planMarkdown: '',
-  planTitle: 'Plan',
-  planVersion: null,
+  plansBySession: {},
+  planTabs: { ids: [], activeId: null },
+  planMeta: {},
   pendingPlanQuestions: null,
   clearPendingPlanQuestions: () => set({ pendingPlanQuestions: null }),
-  setPlanTasks: (planTasks) => set({ planTasks }),
-  setPlanRunId: (planRunId) => set({ planRunId }),
-  setPlanPhase: (planPhase) => set({ planPhase }),
-  setPlanDocument: (doc) => set((s) => ({
-    planMarkdown: doc.markdown !== undefined ? (doc.markdown || '') : s.planMarkdown,
-    planTitle: doc.title !== undefined ? (doc.title || 'Plan') : s.planTitle,
-    planVersion: doc.version !== undefined ? (doc.version ?? null) : s.planVersion,
-  })),
-  clearPlanTracker: () => set({
-    planTasks: [],
-    planRunId: null,
-    planPhase: 'idle',
-    planMarkdown: '',
-    planTitle: 'Plan',
-    planVersion: null,
+  setPlanSlice: (sessionId, slice) => set((s) => {
+    const planMeta = { ...s.planMeta }
+    if (slice.planId) {
+      planMeta[slice.planId] = {
+        sessionId,
+        title: slice.title || 'Plan',
+        orphaned: slice.orphaned,
+      }
+    }
+    return {
+      plansBySession: { ...s.plansBySession, [sessionId]: slice },
+      planMeta,
+    }
   }),
+  applyPlanEvent: (sessionId, event) => {
+    if (!sessionId || !event || typeof event !== 'object') return
+    if (event.type === 'plan_questions') {
+      set({ pendingPlanQuestions: normalizeQuestions(event.questions) })
+      return
+    }
+    set((s) => {
+      const prev = s.plansBySession[sessionId] || emptyPlanSlice(sessionId)
+      const next = applyPlanEventToSlice(prev, event)
+      const planMeta = { ...s.planMeta }
+      if (next.planId) {
+        planMeta[next.planId] = {
+          sessionId,
+          title: next.title || 'Plan',
+          orphaned: next.orphaned,
+        }
+      }
+      let planTabs = s.planTabs
+      if (
+        (event.type === 'plan_ready' || event.type === 'plan_updated')
+        && next.planId
+        && s.activeSessions === sessionId
+      ) {
+        planTabs = openPlan(planTabs, next.planId, { activate: false }).state
+      }
+      return {
+        plansBySession: { ...s.plansBySession, [sessionId]: next },
+        planMeta,
+        planTabs,
+      }
+    })
+  },
+  markPlansOrphaned: (sessionIds) => set((s) => {
+    const ids = new Set(sessionIds)
+    const plansBySession = { ...s.plansBySession }
+    const planMeta = { ...s.planMeta }
+    for (const [sid, slice] of Object.entries(plansBySession)) {
+      if (!ids.has(sid)) continue
+      plansBySession[sid] = { ...slice, orphaned: true }
+      if (slice.planId && planMeta[slice.planId]) {
+        planMeta[slice.planId] = { ...planMeta[slice.planId], orphaned: true }
+      }
+    }
+    for (const [planId, meta] of Object.entries(planMeta)) {
+      if (ids.has(meta.sessionId)) planMeta[planId] = { ...meta, orphaned: true }
+    }
+    return { plansBySession, planMeta }
+  }),
+  rekeyPlanSlice: (oldSessionId, newSessionId) => set((s) => {
+    const slice = s.plansBySession[oldSessionId]
+    if (!slice || !newSessionId || oldSessionId === newSessionId) return {}
+    const plansBySession = { ...s.plansBySession }
+    delete plansBySession[oldSessionId]
+    const next = { ...slice, sessionId: newSessionId, orphaned: false }
+    plansBySession[newSessionId] = next
+    const planMeta = { ...s.planMeta }
+    if (slice.planId) {
+      planMeta[slice.planId] = {
+        sessionId: newSessionId,
+        title: next.title || 'Plan',
+        orphaned: false,
+      }
+    }
+    return { plansBySession, planMeta }
+  }),
+  openPlanTab: (planId, opts) => {
+    const opened = openPlan(get().planTabs, planId, opts)
+    set({
+      planTabs: opened.state,
+      browserOpen: opened.result === 'full' ? get().browserOpen : false,
+    })
+    return opened.result
+  },
+  closePlanTab: (planId) => set((s) => ({ planTabs: closePlan(s.planTabs, planId) })),
+  showChat: () => set((s) => ({
+    browserOpen: false,
+    planTabs: { ...s.planTabs, activeId: null },
+  })),
   planBuildErrorBySession: {},
   setPlanBuildError: (sessionId, message) => set((s) => ({
     planBuildErrorBySession: { ...s.planBuildErrorBySession, [sessionId]: message },
@@ -760,94 +829,6 @@ export const useAppStore = create<AppState>((set) => ({
     delete next[sessionId]
     return { planBuildErrorBySession: next }
   }),
-  planTabOpen: false,
-  setPlanTabOpen: (planTabOpen) => set(
-    planTabOpen ? { planTabOpen: true, browserOpen: false } : { planTabOpen: false },
-  ),
-  applyPlanEvent: (event) => {
-    if (!event || typeof event !== 'object') return
-    const t = event.type
-    if (t === 'plan_step' && event.task_id) {
-      set((s) => {
-        const planTasks = s.planTasks.map((task) =>
-          task.id === event.task_id
-            ? { ...task, status: event.status || task.status }
-            : task,
-        )
-        const implementing = planTasks.some((task) => task.status === 'running')
-        return {
-          planTasks,
-          planRunId: event.run_id || s.planRunId,
-          planPhase: implementing ? 'implementing' : s.planPhase,
-        }
-      })
-      return
-    }
-    if (t === 'plan_step_result') {
-      set((s) => ({
-        planTasks: s.planTasks.map((task) => {
-          const sameFile = (task.filename || '') === (event.filename || '')
-          const sameSymbol = (task.symbol || '') === (event.symbol || '')
-          if (!sameFile || !sameSymbol) return task
-          return {
-            ...task,
-            added: Number(event.added) || 0,
-            removed: Number(event.removed) || 0,
-            diff: typeof event.diff === 'string' ? event.diff : '',
-            delivered: true,
-          }
-        }),
-      }))
-      return
-    }
-    if (t === 'plan_questions') {
-      set({ pendingPlanQuestions: normalizeQuestions(event.questions) })
-      return
-    }
-    const docPatch: Record<string, any> = {}
-    if (typeof event.markdown === 'string') docPatch.planMarkdown = event.markdown
-    if (typeof event.title === 'string' && event.title) docPatch.planTitle = event.title
-    if (event.version != null && Number.isFinite(Number(event.version))) {
-      docPatch.planVersion = Number(event.version)
-    }
-    if (t === 'plan_ready' || t === 'plan_updated' || t === 'plan_coverage' || t === 'plan_failed') {
-      set((s) => {
-        const incoming = Array.isArray(event.tasks) ? event.tasks : []
-        const planTasks = (t === 'plan_coverage' || t === 'plan_failed')
-          ? incoming.map((task: any) => {
-              const prev = s.planTasks.find((old) =>
-                (old.filename || '') === (task.filename || '') &&
-                (old.symbol || '') === (task.symbol || ''),
-              )
-              if (!prev?.delivered) return task
-              return {
-                ...task,
-                added: prev.added,
-                removed: prev.removed,
-                diff: prev.diff,
-                delivered: true,
-              }
-            })
-          : incoming
-        return {
-          planRunId: event.run_id || null,
-          planTasks,
-          planPhase: event.phase || (t === 'plan_failed' ? 'ready' : 'ready'),
-          ...docPatch,
-        }
-      })
-      return
-    }
-    if (t === 'plan_unchanged' || t === 'plan_locked') {
-      set({
-        planRunId: event.run_id || null,
-        planTasks: Array.isArray(event.tasks) ? event.tasks : [],
-        planPhase: event.phase || (t === 'plan_locked' ? 'implementing' : 'ready'),
-        ...docPatch,
-      })
-    }
-    // plan_missing: leave the tracker empty / unchanged
-  },
 
   pendingChatInput: null,
   setPendingChatInput: (pendingChatInput) => set({ pendingChatInput }),
@@ -855,9 +836,11 @@ export const useAppStore = create<AppState>((set) => ({
   appendToComposer: (text) => set({ composerAppend: { id: `${Date.now()}-${Math.random()}`, text } }),
 
   browserOpen: false,
-  setBrowserOpen: (browserOpen) => set(
-    browserOpen ? { browserOpen: true, planTabOpen: false } : { browserOpen: false },
-  ),
+  setBrowserOpen: (browserOpen) => set((s) => (
+    browserOpen
+      ? { browserOpen: true, planTabs: { ...s.planTabs, activeId: null } }
+      : { browserOpen: false }
+  )),
 
   pickedElements: [],
   addPickedElement: (el) => set((s) => (

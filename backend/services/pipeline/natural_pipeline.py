@@ -1455,6 +1455,18 @@ async def run_natural_pipeline_stream(
                   session_id=session_id, user_id=user_id,
                   mode=("agent" if is_agent_task else "edit"))
 
+        _plans_enabled = False
+        if user_id and not str(arch_model or "").startswith("ollama:"):
+            try:
+                from services.plan_search import user_has_plans as _user_has_plans
+                _plans_enabled = bool(_user_has_plans(user_id))
+            except Exception as _plans_gate_err:
+                _plans_enabled = False
+                _dlog("natural_plans_setup_error", session_id=session_id,
+                      error=str(_plans_gate_err)[:200])
+        if _plans_enabled:
+            TAG_DEFS["plans"] = {"open": "<plans_request>", "close": "</plans_request>"}
+
         _sheet_enabled = False
         _sheet_guidance = ""
         if not str(arch_model or "").startswith("ollama:"):
@@ -1990,7 +2002,7 @@ async def run_natural_pipeline_stream(
         # freely use every stop tag. GPT's API only accepts the first four
         # (_agent_stop_seqs[:4] below). "preview" is last, so GPT captures it
         # in the stream parser instead of via a stop sequence, same as aws.
-        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent"]
+        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent"]
         _agent_stop_seqs = (
             [TAG_DEFS[t]["close"] for t in _stop_tag_order if t in TAG_DEFS]
             if _tag_stop_enabled else []
@@ -2013,6 +2025,15 @@ async def run_natural_pipeline_stream(
             if _kind == "history":
                 _hd = _parse_history_content(_block)
                 return ("history", _hd if _hd is not None else {"_invalid": _block[:500]})
+            if _kind == "plans":
+                import json as _plans_json
+                try:
+                    _pd = _plans_json.loads(_block or "{}")
+                except Exception:
+                    _pd = {"_invalid": (_block or "")[:500]}
+                if not isinstance(_pd, dict):
+                    _pd = {"_invalid": str(_pd)[:500]}
+                return ("plans", _pd)
             if _kind == "sheet":
                 return ("sheet", _parse_sheet_content(_block))
             if _kind == "aws":
@@ -2073,6 +2094,7 @@ async def run_natural_pipeline_stream(
             git_guidance=_git_guidance,
             local_guidance=_local_guidance,
             process_guidance=_process_guidance,
+            plans_enabled=_plans_enabled,
         )
         if _browser_note:
             _AGENT_INSTRUCTION += "\n" + _browser_note + "\n"
@@ -2089,6 +2111,7 @@ async def run_natural_pipeline_stream(
                 mode=("agent" if is_agent_task else "edit"),
                 github_enabled=_gh_nat_enabled, history_enabled=_history_enabled,
                 sheet_enabled=_sheet_enabled,
+                plans_enabled=_plans_enabled,
                 wants_edit=_wants_edit,
                 preview_enabled=_preview_enabled,
                 preflight_enabled=(_preflight_mode == "enforce"),
@@ -2826,6 +2849,7 @@ async def run_natural_pipeline_stream(
                         github_enabled=_gh_nat_enabled,
                         history_enabled=_history_enabled,
                         sheet_enabled=_sheet_enabled,
+                        plans_enabled=_plans_enabled,
                         aws_enabled=_aws_connected,
                         preview_enabled=_preview_enabled,
                         websearch_enabled=_oa_search_enabled,
@@ -4748,6 +4772,27 @@ async def run_natural_pipeline_stream(
                             result_chars=_dispatch_result_chars,
                             result_preview=_dispatch_result_preview,
                         )
+                    continue
+
+                if _kind == "plans":
+                    from services.plan_search import execute_plans_request as _exec_plans
+                    from services.tool_footer import tool_footer as _tool_footer
+                    if isinstance(_data, dict) and "_invalid" in _data:
+                        current_messages = current_messages + [
+                            {"role": "assistant", "content": _assistant_echo},
+                            {"role": "user", "content": _tool_footer(
+                                "plans",
+                                'Your <plans_request> was not valid JSON. '
+                                'Use {"action":"search","query":"words"} or '
+                                '{"action":"read","plan_id":"..."}.',
+                            )},
+                        ]
+                        continue
+                    _plans_body = _exec_plans(user_id or "", _data if isinstance(_data, dict) else {})
+                    current_messages = current_messages + [
+                        {"role": "assistant", "content": _assistant_echo},
+                        {"role": "user", "content": _tool_footer("plans", _plans_body)},
+                    ]
                     continue
 
                 if _kind == "history":

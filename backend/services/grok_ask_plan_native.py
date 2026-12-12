@@ -191,9 +191,11 @@ def _dispatch_context_request(
     hr_match = match if tag_kind == "history" else None
     rr_match = match if tag_kind == "repo" else None
     sheet_match = match if tag_kind == "sheet" else None
+    plans_match = match if tag_kind == "plans" else None
     tool_parts = execute_tool_round_fn(
         sr_match=sr_match, fr_match=fr_match, gr_match=gr_match,
         hr_match=hr_match, rr_match=rr_match, sheet_match=sheet_match,
+        plans_match=plans_match,
         symbol_maps_by_name=symbol_maps_by_name,
         file_content_lookup=file_content_lookup,
         user_id=user_id, session_id=session_id, tool_round=tool_round,
@@ -253,6 +255,7 @@ async def run_grok_ask_plan_native_stream(
     process_enabled: bool = False,
     browser_agent_enabled: bool = False,
     sheet_enabled: bool = False,
+    plans_enabled: bool = False,
     openai_client=None,
     web_search_sources: Optional[list] = None,
     client_inbox=None,
@@ -287,6 +290,7 @@ async def run_grok_ask_plan_native_stream(
         process_enabled=process_enabled,
         browser_agent_enabled=browser_agent_enabled,
         sheet_enabled=sheet_enabled,
+        plans_enabled=plans_enabled,
         diagram_enabled=(_eff_mode == "ask"),
         dlog=dlog, session_id=session_id, user_id=user_id,
     )
@@ -307,6 +311,7 @@ async def run_grok_ask_plan_native_stream(
                 process_enabled=process_enabled,
                 browser_agent_enabled=browser_agent_enabled,
                 sheet_enabled=sheet_enabled,
+                plans_enabled=plans_enabled,
                 dlog=dlog, session_id=session_id, user_id=user_id,
             )
             _sys = m.get("content") or ""

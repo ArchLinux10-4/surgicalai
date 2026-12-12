@@ -37,6 +37,19 @@ describe('canStartBuild', () => {
     assert.equal(r.ok, false)
   })
 
+  it('blocks an orphaned plan', () => {
+    const r = canStartBuild({
+      sessionId: 's1',
+      runId: 'r1',
+      tasks: [],
+      phase: 'ready',
+      inFlightSessions: new Set(),
+      orphaned: true,
+    })
+    assert.equal(r.ok, false)
+    if (!r.ok) assert.match(r.reason, /Continue in new chat/)
+  })
+
   it('allows another session while s2 is in flight', () => {
     const r = canStartBuild({
       sessionId: 's1',

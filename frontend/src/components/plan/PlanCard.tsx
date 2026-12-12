@@ -3,7 +3,6 @@ import Check from '@mui/icons-material/Check'
 import DescriptionOutlined from '@mui/icons-material/DescriptionOutlined'
 import ErrorOutline from '@mui/icons-material/ErrorOutline'
 import ExpandMore from '@mui/icons-material/ExpandMore'
-import { useAppStore } from '../../stores/appStore'
 import {
   planAction,
   planBody,
@@ -90,12 +89,11 @@ function TodoRow({ task, phase }: { task: PlanTask; phase: string }) {
   )
 }
 
-export function PlanCard({ defaultDocOpen = false }: { defaultDocOpen?: boolean }) {
-  const planTasks = useAppStore((s) => s.planTasks)
-  const planPhase = useAppStore((s) => s.planPhase)
-  const planMarkdown = useAppStore((s) => s.planMarkdown)
-  const planTitle = useAppStore((s) => s.planTitle)
-  const { busy, downloading, build, stop, download, planBuildError } = usePlanBuild()
+export function PlanCard({ sessionId, defaultDocOpen = false }: { sessionId: string | null; defaultDocOpen?: boolean }) {
+  const {
+    busy, downloading, continuing, build, stop, download, continueInNewChat,
+    planBuildError, orphaned, missingFiles, planTitle, planPhase, planTasks, planMarkdown, chatTitle,
+  } = usePlanBuild(sessionId)
   const [docOpen, setDocOpen] = useState(defaultDocOpen)
   const [todosOpen, setTodosOpen] = useState(planPhase !== 'complete')
 
@@ -118,13 +116,21 @@ export function PlanCard({ defaultDocOpen = false }: { defaultDocOpen?: boolean 
       <div className="flex items-center gap-2 px-3 py-2.5 border-b border-border/60">
         <DescriptionOutlined sx={{ fontSize: 16 }} className="text-muted shrink-0" aria-hidden />
         <span className="text-[11px] font-medium text-muted uppercase tracking-wide">Plan</span>
+        {orphaned ? (
+          <span className="text-[10px] text-muted">chat deleted</span>
+        ) : null}
         <span className="flex-1" />
-        {action.kind === 'stop' ? (
+        {orphaned ? (
+          <button type="button" className={PRIMARY_BTN} disabled={continuing} onClick={() => { void continueInNewChat() }}>
+            {continuing ? 'Moving…' : 'Continue in new chat'}
+          </button>
+        ) : null}
+        {!orphaned && action.kind === 'stop' ? (
           <button type="button" className="btn-danger min-h-[44px] sm:min-h-0" onClick={() => { void stop() }}>
             {action.label}
           </button>
         ) : null}
-        {action.kind === 'build' || action.kind === 'retry' ? (
+        {!orphaned && (action.kind === 'build' || action.kind === 'retry') ? (
           <button
             type="button"
             className={PRIMARY_BTN}
@@ -143,6 +149,18 @@ export function PlanCard({ defaultDocOpen = false }: { defaultDocOpen?: boolean 
 
       <div className="px-3 py-3">
         <h3 className="text-[14px] font-semibold text-ink leading-snug">{planTitle || 'Plan'}</h3>
+        {orphaned ? (
+          <p className="mt-1.5 text-[12px] text-muted leading-snug">
+            {chatTitle ? `"${chatTitle}" was deleted. ` : 'This plan\'s chat was deleted. '}
+            Continue in a new chat, attach the files, then Build.
+          </p>
+        ) : null}
+        {!orphaned && missingFiles.length > 0 ? (
+          <p className="mt-1.5 text-[12px] text-muted leading-snug">
+            Not attached in this chat: {missingFiles.slice(0, 4).join(', ')}
+            {missingFiles.length > 4 ? '…' : ''}
+          </p>
+        ) : null}
         {overview ? (
           <p className="mt-1.5 text-[13px] text-muted leading-snug line-clamp-3">{overview}</p>
         ) : null}

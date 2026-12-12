@@ -412,6 +412,7 @@ function SessionList() {
   const deleteSessionById = async (id: string) => {
     try {
       await api.chat.deleteSession(id)
+      useAppStore.getState().markPlansOrphaned([id])
       if (activeSessions === id) { setActiveSession(null); setMessages([]) }
       await loadSessions()
       toast.success('Chat deleted')
@@ -498,6 +499,7 @@ function SessionList() {
   const deleteSessionsByIds = async (ids: string[]) => {
     const result = await api.chat.deleteSessions(ids)
     const deleted = new Set(result.deleted || [])
+    if (deleted.size) useAppStore.getState().markPlansOrphaned(Array.from(deleted))
     if (activeSessions && deleted.has(activeSessions)) {
       setActiveSession(null)
       setMessages([])
@@ -607,6 +609,7 @@ function SessionList() {
               {pendingDeleteFileCount > 0 && (
                 <> and <span className="text-red-400 font-medium">{pendingDeleteFileCount} file{pendingDeleteFileCount !== 1 ? 's' : ''}</span> attached to this session</>
               )}.
+              {' '}Plans from this chat are kept and stay searchable. Plans can&apos;t be deleted yet.
               {' '}This cannot be undone.
             </p>
           </div>
@@ -642,7 +645,8 @@ function SessionList() {
               This will permanently delete all chat history
               {bulkDeleteFileCount > 0 && (
                 <> and <span className="text-red-400 font-medium">{bulkDeleteFileCount} file{bulkDeleteFileCount !== 1 ? 's' : ''}</span> across {selectedIds.size} session{selectedIds.size > 1 ? 's' : ''}</>
-              )}{bulkDeleteFileCount === 0 && <> for {selectedIds.size} session{selectedIds.size > 1 ? 's' : ''}</>}.
+              )}              {bulkDeleteFileCount === 0 && <> for {selectedIds.size} session{selectedIds.size > 1 ? 's' : ''}</>}.
+              {' '}Plans from these chats are kept and stay searchable. Plans can&apos;t be deleted yet.
               {' '}This cannot be undone.
             </p>
           </div>

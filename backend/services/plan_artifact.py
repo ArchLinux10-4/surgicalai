@@ -409,14 +409,90 @@ def current_plan_json_for_prompt(session_id: str) -> str:
     )
 
 
-def _title_from_markdown(markdown: str) -> str:
-    for line in (markdown or "").splitlines():
-        s = line.strip()
-        if s.startswith("# "):
-            title = s[2:].strip()
-            if title:
-                return title[:200]
+_GENERIC_HEADINGS = {
+    "overview",
+    "plan",
+    "implementation plan",
+    "steps",
+    "summary",
+    "flow",
+    "risks & considerations",
+    "risks and considerations",
+}
+
+
+def _plain_line(text: str, limit: int = 80) -> str:
+    cleaned = re.sub(r"[*_`>#]+", "", text or "")
+    cleaned = " ".join(cleaned.split()).strip()
+    return cleaned[:limit]
+
+
+def title_from_markdown(markdown: str) -> str:
+    """Best human title for a plan body.
+
+    Prefer a `#` title. Otherwise the first specific `##`/`###` heading,
+    then the first sentence under Overview, then the first plain line.
+    """
+    h1 = ""
+    heading = ""
+    overview_sentence = ""
+    first_plain = ""
+    in_fence = False
+    in_overview = False
+    for raw in (markdown or "").splitlines():
+        s = raw.strip()
+        if s.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence or not s:
+            continue
+        if s.startswith("#") and not s.startswith("##"):
+            title = s.lstrip("#").strip()
+            if title and not h1:
+                h1 = title[:200]
+            continue
+        if s.startswith("##"):
+            in_overview = False
+            marks = len(s) - len(s.lstrip("#"))
+            rest = s[marks:].strip()
+            key = rest.lower().rstrip(":").strip()
+            if marks in (2, 3) and rest:
+                if key == "overview":
+                    in_overview = True
+                elif key not in _GENERIC_HEADINGS and not heading:
+                    heading = rest[:200]
+            continue
+        if in_overview and not overview_sentence:
+            sentence = re.split(r"(?<=[.!?])\s", s, maxsplit=1)[0]
+            overview_sentence = _plain_line(sentence, 80)
+            continue
+        if not first_plain:
+            plain = _plain_line(s, 80)
+            if plain:
+                first_plain = plain
+    if h1:
+        return h1
+    if heading:
+        return heading
+    if overview_sentence:
+        return overview_sentence
+    if first_plain:
+        return first_plain
     return "Plan"
+
+
+def display_title(row: dict | None) -> str:
+    """Stored title, recomputed from markdown when the row still says Plan."""
+    if not row:
+        return "Plan"
+    stored = (row.get("title") or "").strip()
+    if stored and stored != "Plan":
+        return stored[:200]
+    return title_from_markdown(row.get("markdown") or "")
+
+
+def _title_from_markdown(markdown: str) -> str:
+    return title_from_markdown(markdown)
 
 
 def load_session_plan(session_id: str) -> dict | None:
@@ -559,6 +635,7 @@ def persist_plan_from_assistant_text(
         doc = load_session_plan(session_id)
         payload = {
             "type": "plan_locked",
+            "plan_id": (doc.get("id") if doc else None),
             "run_id": latest["run_id"],
             "phase": "implementing",
             "tasks": [serialize_plan_task(t) for t in latest["tasks"]],
@@ -575,6 +652,7 @@ def persist_plan_from_assistant_text(
             doc = load_session_plan(session_id)
             payload = {
                 "type": "plan_unchanged",
+                "plan_id": (doc.get("id") if doc else None),
                 "run_id": latest["run_id"],
                 "phase": "ready",
                 "reason": "invalid_json",
@@ -598,6 +676,7 @@ def persist_plan_from_assistant_text(
     doc = upsert_session_plan(session_id, text or "", user_id=user_id)
     return {
         "type": event,
+        "plan_id": doc.get("id"),
         "run_id": run_id,
         "phase": "ready",
         "tasks": [serialize_plan_task(t) for t in created],

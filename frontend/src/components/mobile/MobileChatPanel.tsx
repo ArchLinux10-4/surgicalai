@@ -43,6 +43,8 @@ import { BrowserAgentDock } from '../BrowserAgentDock'
 import { RepoChip } from '../Repositories'
 import { AgentMissionControl } from '../AgentMissionControl'
 import { PlanTab } from '../plan/PlanTab'
+import { usePlanTabPersistence } from '../plan/usePlanTabPersistence'
+import { emptyPlanSlice, sliceFromPayload } from '../../lib/planSlices'
 import { isPlanReply } from '../../lib/planCardModel'
 import { AwsTerminalDock } from '../AwsTerminalDock'
 import { LocalTerminalDock } from '../LocalTerminalDock'
@@ -262,8 +264,9 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
   msg: any; sessionId: string
   sessionFiles: SessionFile[]; setSessionFiles: (f: SessionFile[]) => void
 }) {
-  const planMarkdown = useAppStore((s) => s.planMarkdown)
-  const planTitle = useAppStore((s) => s.planTitle)
+  const planSlice = useAppStore((s) => s.plansBySession[sessionId])
+  const planMarkdown = planSlice?.markdown || ''
+  const planTitle = planSlice?.title || 'Plan'
   const isUser = msg.role === 'user'
   const isResult = msg.message_type === 'natural_result' || msg.message_type === 'surgical_result'
   const [narrativeOpen, setNarrativeOpen] = useState(false)
@@ -284,7 +287,21 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
         <div className="w-7 h-7 rounded-full bg-[rgba(74,222,128,0.12)] border border-[rgba(74,222,128,0.25)] flex items-center justify-center flex-shrink-0 mt-0.5">
           <span className="text-[#4ade80] text-[10px] font-bold">AI</span>
         </div>
-        <p className="text-[13px] text-muted pt-1">Created plan: {planTitle || 'Plan'}</p>
+        <div className="pt-1">
+          <p className="text-[13px] text-muted">Created plan: {planTitle || 'Plan'}</p>
+          <button
+            type="button"
+            className="mt-1 text-[12px] font-semibold text-accent"
+            onClick={() => {
+              const id = planSlice?.planId
+              if (!id) return
+              const result = useAppStore.getState().openPlanTab(id)
+              if (result === 'full') toast.info('Close a plan tab first (5 max)')
+            }}
+          >
+            Open plan
+          </button>
+        </div>
       </div>
     )
   }
@@ -625,15 +642,13 @@ export function MobileChatPanel() {
   const setTaskPreamble = useAppStore(s => s.setTaskPreamble)
   const setAgentPhase = useAppStore(s => s.setAgentPhase)
   const applyPlanEvent = useAppStore(s => s.applyPlanEvent)
-  const clearPlanTracker = useAppStore(s => s.clearPlanTracker)
   const pendingPlanQuestions = useAppStore(s => s.pendingPlanQuestions)
-  const setPlanTasks = useAppStore(s => s.setPlanTasks)
-  const setPlanRunId = useAppStore(s => s.setPlanRunId)
-  const setPlanPhase = useAppStore(s => s.setPlanPhase)
-  const planPhase = useAppStore(s => s.planPhase)
-  const planMarkdown = useAppStore(s => s.planMarkdown)
-  const planTabOpen = useAppStore(s => s.planTabOpen)
-  const setPlanTabOpen = useAppStore(s => s.setPlanTabOpen)
+  const planTabs = useAppStore(s => s.planTabs)
+  const activePlanId = planTabs.activeId
+  const activeSlice = useAppStore(s => {
+    const sid = s.activeSessions
+    return sid ? s.plansBySession[sid] : undefined
+  })
   const planRun = useBuildRun(activeSessions)
   const [costRefreshKey, setCostRefreshKey] = useState(0)
   const streamBusy = useAppStore(s =>
@@ -646,38 +661,28 @@ export function MobileChatPanel() {
   useTaskPolling(activeSessions)
 
   // A question card belongs to one session; never carry it across a switch.
+  usePlanTabPersistence()
+
   useEffect(() => {
     useAppStore.getState().clearPendingPlanQuestions()
+    useAppStore.setState((s) => ({ planTabs: { ...s.planTabs, activeId: null } }))
   }, [activeSessions])
 
   useEffect(() => {
-    if (!activeSessions) { clearPlanTracker(); return }
+    if (!activeSessions) return
     let cancelled = false
-    const setPlanDocument = useAppStore.getState().setPlanDocument
     api.chat.getActivePlan(activeSessions).then((p) => {
       if (cancelled) return
-      setPlanDocument({
-        markdown: p?.markdown || '',
-        title: p?.title || 'Plan',
-        version: p?.version ?? null,
-      })
-      if (p?.run_id && p.tasks?.length) {
-        setPlanRunId(p.run_id)
-        setPlanTasks(p.tasks)
-        setPlanPhase((p.phase as any) || 'ready')
-        if (p.phase === 'implementing') {
-          attachPlanBuild(activeSessions, p.run_id)
-        }
-      } else if (!(p?.markdown || '').trim()) {
-        clearPlanTracker()
-      } else {
-        setPlanRunId(null)
-        setPlanTasks([])
-        setPlanPhase('idle')
+      const slice = sliceFromPayload(activeSessions, p)
+      useAppStore.getState().setPlanSlice(activeSessions, slice)
+      if (slice.phase === 'implementing' && slice.runId) {
+        attachPlanBuild(activeSessions, slice.runId)
       }
-    }).catch(() => { if (!cancelled) clearPlanTracker() })
+    }).catch(() => {
+      if (!cancelled) useAppStore.getState().setPlanSlice(activeSessions, emptyPlanSlice(activeSessions))
+    })
     return () => { cancelled = true }
-  }, [activeSessions, clearPlanTracker, setPlanRunId, setPlanTasks, setPlanPhase])
+  }, [activeSessions])
 
   const [input, setInput]               = useState('')
   const [isStreaming, setIsStreaming]    = useState(false)
@@ -1444,8 +1449,7 @@ export function MobileChatPanel() {
         })
       },
       (event) => {
-        if (useAppStore.getState().activeSessions !== sessionId) return
-        applyPlanEvent(event)
+        applyPlanEvent(sessionId, event)
         handleBuildEvent(sessionId, event)
         if (event?.type === 'plan_unchanged' && event.reason === 'invalid_json') {
           toast.error('Plan not updated', 'The model did not emit a valid implementation_plan. Previous checklist kept.')
@@ -1967,11 +1971,16 @@ export function MobileChatPanel() {
                 }}
               />
             )}
-            {(planPhase !== 'idle' || (planMarkdown || '').trim()) && (
+            {(activeSlice && (activeSlice.phase !== 'idle' || (activeSlice.markdown || '').trim())) && (
               <button
                 type="button"
                 className="mx-3 mb-2 w-[calc(100%-1.5rem)] rounded-xl border border-border bg-surface px-3 py-2.5 text-left text-[13px] font-semibold text-accent"
-                onClick={() => setPlanTabOpen(true)}
+                onClick={() => {
+                  const id = activeSlice.planId
+                  if (!id) return
+                  const result = useAppStore.getState().openPlanTab(id)
+                  if (result === 'full') toast.info('Close a plan tab first (5 max)')
+                }}
               >
                 Open plan
               </button>
@@ -2378,16 +2387,20 @@ export function MobileChatPanel() {
       <AwsTerminalDock compact />
       <ProcessDock />
       <BrowserAgentDock />
-      {planTabOpen && (
+      {activePlanId && (
         <div className="fixed inset-0 z-[70] flex flex-col bg-base">
           <div className="flex items-center justify-between border-b border-border px-3 py-2">
             <span className="text-sm font-semibold text-ink">Plan</span>
-            <button type="button" className="text-[12px] text-accent font-semibold" onClick={() => setPlanTabOpen(false)}>
+            <button
+              type="button"
+              className="text-[12px] text-accent font-semibold"
+              onClick={() => useAppStore.getState().closePlanTab(activePlanId)}
+            >
               Close
             </button>
           </div>
           <div className="flex-1 min-h-0 overflow-hidden">
-            <PlanTab sessionId={activeSessions} />
+            <PlanTab planId={activePlanId} />
           </div>
         </div>
       )}

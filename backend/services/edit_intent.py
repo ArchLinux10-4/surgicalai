@@ -194,6 +194,7 @@ def build_xml_agent_instruction(*, wants_edit, github_enabled=False,
                                 websearch_enabled=False, mcp_guidance="",
                                 repo_guidance="", git_guidance="", local_guidance="",
                                 process_guidance="",
+                                plans_enabled=False,
                                 max_rounds=None):
     """Suffix appended to the latest user turn for Claude and GPT.
 
@@ -206,6 +207,7 @@ def build_xml_agent_instruction(*, wants_edit, github_enabled=False,
         file_blurb as _file_blurb,
         history_text as _history_text,
         limits_block as _limits_block,
+        plans_text as _plans_text,
         plan_text as _plan_text,
         scope_block as _scope_block,
         search_blurb as _search_blurb,
@@ -228,6 +230,7 @@ def build_xml_agent_instruction(*, wants_edit, github_enabled=False,
         + ("• <github_request> — read from the connected GitHub repository.\n" if github_enabled else "")
         + (aws_guidance or "")
         + (("• " + _history_text("tag") + "\n") if history_enabled else "")
+        + (("• " + _plans_text("tag") + "\n") if plans_enabled else "")
         + (
             "• <preview_request>{\"files\": [\"Widget.tsx\"]} — render the pending "
             "edit in the live preview and read compile or runtime errors. "

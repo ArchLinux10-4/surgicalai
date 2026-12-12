@@ -25,6 +25,9 @@ const NO_QUEUE: SteerQueueItem[] = []
 import { refreshRepoBranch } from './GitTerminalDock'
 import { AgentMissionControl } from './AgentMissionControl'
 import { PlanTab } from './plan/PlanTab'
+import { PlanSearchPopover } from './plan/PlanSearchPopover'
+import { usePlanTabPersistence } from './plan/usePlanTabPersistence'
+import { emptyPlanSlice, sliceFromPayload } from '../lib/planSlices'
 import { ChangesStatusBar } from './ChangesStatusBar'
 import { BrowserTab } from '../browser/BrowserTab'
 import { BrowserApplyReload } from '../browser/BrowserApplyReload'
@@ -191,8 +194,9 @@ function CompactMarkerChip({ msg }: { msg: any }) {
 }
 
 function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { msg: any; sessionId: string; onRetryWithQA?: (reportText: string) => void; supersededKey?: string }) {
-  const planMarkdown = useAppStore((s) => s.planMarkdown)
-  const planTitle = useAppStore((s) => s.planTitle)
+  const planSlice = useAppStore((s) => s.plansBySession[sessionId])
+  const planMarkdown = planSlice?.markdown || ''
+  const planTitle = planSlice?.title || 'Plan'
   const isUser = msg.role === 'user'
   const isSurgical = msg.message_type === 'surgical_result'
   const isNaturalResult = msg.message_type === 'natural_result'
@@ -255,7 +259,12 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { ms
           <button
             type="button"
             className="mt-2 text-[12px] font-semibold text-accent hover:underline"
-            onClick={() => useAppStore.getState().setPlanTabOpen(true)}
+            onClick={() => {
+              const id = useAppStore.getState().plansBySession[sessionId]?.planId
+              if (!id) return
+              const result = useAppStore.getState().openPlanTab(id)
+              if (result === 'full') toast.info('Close a plan tab first (5 max)')
+            }}
           >
             Open plan
           </button>
@@ -970,11 +979,11 @@ export function ChatPanel() {
     streamingSessions, setSessionStreaming, setSessionStreamingMessage, setSessionStreamProgress, clearSessionStream,
     sessionFiles, setSessionFiles, addSessionFile, removeSessionFile,
     agentTasks, setAgentTasks, updateAgentTask, clearAgentTasks, setTaskRunId, setTaskPreamble, setAgentPhase,
-    applyPlanEvent, clearPlanTracker, setPlanTasks, setPlanRunId, setPlanPhase,
+    applyPlanEvent,
     pendingPlanQuestions,
     pendingChatInput, setPendingChatInput,
-    browserOpen, setBrowserOpen, planTabOpen, setPlanTabOpen, composerAppend,
-    planPhase, planMarkdown, planTasks,
+    browserOpen, setBrowserOpen, composerAppend,
+    planTabs, planMeta, plansBySession, openPlanTab, closePlanTab, showChat,
     pickedElements, clearPickedElements, browserShots, clearBrowserShots,
     availableModels, refreshModels,
     setSettingsOpen, setSettingsInitialTab, setOpenFolderOpen,
@@ -998,45 +1007,31 @@ export function ChatPanel() {
   // run is active (resilient fallback if the live stream drops mid-run).
   useTaskPolling(activeSessions)
 
+  usePlanTabPersistence()
+
   // A question card belongs to one session; never carry it across a switch.
+  // Open tabs stay; the view returns to this chat.
   useEffect(() => {
     useAppStore.getState().clearPendingPlanQuestions()
-    setPlanTabOpen(false)
-  }, [activeSessions, setPlanTabOpen])
+    useAppStore.setState((s) => ({ planTabs: { ...s.planTabs, activeId: null } }))
+  }, [activeSessions])
 
-  // Restore Chat Plan tracker on session switch / reload. Own slice — does
-  // not read or write agentTasks.
+  // Hydrate this chat's plan without touching plans opened from other chats.
   useEffect(() => {
-    if (!activeSessions) {
-      clearPlanTracker()
-      return
-    }
+    if (!activeSessions) return
     let cancelled = false
-    const setPlanDocument = useAppStore.getState().setPlanDocument
     api.chat.getActivePlan(activeSessions).then((p) => {
       if (cancelled) return
-      setPlanDocument({
-        markdown: p?.markdown || '',
-        title: p?.title || 'Plan',
-        version: p?.version ?? null,
-      })
-      if (p?.run_id && p.tasks?.length) {
-        setPlanRunId(p.run_id)
-        setPlanTasks(p.tasks)
-        setPlanPhase((p.phase as any) || 'ready')
-        if (p.phase === 'implementing') {
-          attachPlanBuild(activeSessions, p.run_id)
-        }
-      } else if (!(p?.markdown || '').trim()) {
-        clearPlanTracker()
-      } else {
-        setPlanRunId(null)
-        setPlanTasks([])
-        setPlanPhase('idle')
+      const slice = sliceFromPayload(activeSessions, p)
+      useAppStore.getState().setPlanSlice(activeSessions, slice)
+      if (slice.phase === 'implementing' && slice.runId) {
+        attachPlanBuild(activeSessions, slice.runId)
       }
-    }).catch(() => { if (!cancelled) clearPlanTracker() })
+    }).catch(() => {
+      if (!cancelled) useAppStore.getState().setPlanSlice(activeSessions, emptyPlanSlice(activeSessions))
+    })
     return () => { cancelled = true }
-  }, [activeSessions, clearPlanTracker, setPlanRunId, setPlanTasks, setPlanPhase])
+  }, [activeSessions])
 
   const [input, setInput] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -1130,13 +1125,11 @@ export function ChatPanel() {
   const isPlanRun = planRun?.kind === 'plan'
   const hosted = !!settings?.is_hosted
   const localInstall = isLocalInstall(settings)
-  const view: 'chat' | 'plan' | 'browser' = planTabOpen
-    ? 'plan'
-    : browserOpen && !hosted
-      ? 'browser'
+  const view: 'chat' | 'plan' | 'browser' = browserOpen && !hosted
+    ? 'browser'
+    : planTabs.activeId
+      ? 'plan'
       : 'chat'
-  const showPlanTab = planPhase !== 'idle' || !!(planMarkdown || '').trim()
-  const planBadge = planTabBadge(planPhase, planTasks)
   const activeRepoId = sessions.find((s) => s.id === activeSessions)?.repository_id
   const activeRepoRow = repositories.find((r) => r.id === activeRepoId && !r.removed)
   const repoMode = localInstall && !!activeRepoRow
@@ -1899,8 +1892,9 @@ export function ChatPanel() {
           setAgentPhase('executing')
           setServerRun({ sid, runId, onFinish })
         } else if (!shouldQueueAfterStart(resp)) {
-          const phase = useAppStore.getState().planPhase
-          const planned = useAppStore.getState().planTasks
+          const slice = useAppStore.getState().plansBySession[sid]
+          const phase = slice?.phase
+          const planned = slice?.tasks || []
           const stuck = planned.find(t => t.status === 'blocked' || (t.status === 'pending' && t.result_summary))
           if (phase === 'blocked' || stuck) {
             setError(stuck?.result_summary || 'Those steps still need work. Use Retry remaining on the plan.')
@@ -2277,8 +2271,7 @@ export function ChatPanel() {
       },
       // onPlan — Chat Plan tracker. Must NOT go through onTask / pendingRunRef.
       (event) => {
-        if (useAppStore.getState().activeSessions !== sessionId) return
-        applyPlanEvent(event)
+        applyPlanEvent(sessionId, event)
         handleBuildEvent(sessionId, event)
         if (event?.type === 'plan_unchanged' && event.reason === 'invalid_json') {
           toast.error('Plan not updated', 'The model did not emit a valid implementation_plan. Previous checklist kept.')
@@ -3053,33 +3046,58 @@ export function ChatPanel() {
           <span className="text-sm font-semibold text-ink">
             SurgicalAI
           </span>
-          <div className="flex items-center gap-0.5 ml-1">
+          <div className="flex items-center gap-0.5 ml-1 min-w-0">
               <button
                 type="button"
-                onClick={() => { setPlanTabOpen(false); setBrowserOpen(false) }}
-                className={`text-[12px] font-semibold px-2 py-0.5 rounded-md ${view === 'chat' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
+                onClick={() => { showChat() }}
+                className={`text-[12px] font-semibold px-2 py-0.5 rounded-md shrink-0 ${view === 'chat' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
               >
                 Chat
               </button>
-              {showPlanTab && (
-                <button
-                  type="button"
-                  onClick={() => { setPlanTabOpen(true); setBrowserOpen(false) }}
-                  className={`text-[12px] font-semibold px-2 py-0.5 rounded-md relative ${view === 'plan' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
-                >
-                  Plan
-                  {planBadge.kind !== 'none' && planBadge.count > 0 && (
-                    <span className="ml-1 rounded-full bg-accent/20 px-1.5 text-[10px] text-accent tabular-nums">
-                      {planBadge.count}
-                    </span>
-                  )}
-                </button>
-              )}
+              <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto">
+                {planTabs.ids.map((id) => {
+                  const meta = planMeta[id]
+                  const slice = meta ? plansBySession[meta.sessionId] : undefined
+                  const badge = planTabBadge(slice?.phase || 'idle', slice?.tasks || [])
+                  const label = meta?.title || slice?.title || 'Plan'
+                  const selected = view === 'plan' && planTabs.activeId === id
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      title={`${label}${meta?.orphaned ? ' · chat deleted' : meta ? ` · ${slice?.chatTitle || ''}` : ''}`}
+                      onClick={() => {
+                        const result = openPlanTab(id)
+                        if (result === 'full') toast.info('Close a plan tab first (5 max)')
+                      }}
+                      onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closePlanTab(id) } }}
+                      className={`text-[12px] font-semibold px-2 py-0.5 rounded-md relative inline-flex items-center gap-1 max-w-[160px] shrink-0 ${selected ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
+                    >
+                      <span className="truncate max-w-[140px]">{label}</span>
+                      {badge.kind !== 'none' && badge.count > 0 && (
+                        <span className="rounded-full bg-accent/20 px-1.5 text-[10px] text-accent tabular-nums">
+                          {badge.count}
+                        </span>
+                      )}
+                      <span
+                        role="button"
+                        aria-label="Close plan"
+                        title="Close plan"
+                        className="text-[12px] text-muted hover:text-ink px-0.5"
+                        onClick={(e) => { e.stopPropagation(); closePlanTab(id) }}
+                      >
+                        ×
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+              <PlanSearchPopover />
               {!hosted && (
               <button
                 type="button"
-                onClick={() => { setBrowserOpen(true); setPlanTabOpen(false) }}
-                className={`text-[12px] font-semibold px-2 py-0.5 rounded-md ${view === 'browser' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
+                onClick={() => { setBrowserOpen(true) }}
+                className={`text-[12px] font-semibold px-2 py-0.5 rounded-md shrink-0 ${view === 'browser' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
               >
                 Browser
               </button>
@@ -3328,7 +3346,7 @@ export function ChatPanel() {
         <BrowserTab />
       ) : view === 'plan' ? (
         <div className="flex-1 min-h-0 overflow-y-auto">
-          <PlanTab sessionId={activeSessions} />
+          <PlanTab planId={planTabs.activeId} />
         </div>
       ) : (
       <div className="relative flex-1 min-h-0 flex flex-col">

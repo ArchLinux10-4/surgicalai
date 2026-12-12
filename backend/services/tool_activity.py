@@ -17,7 +17,7 @@ MAX_PREVIEW = 400
 _KINDS = {
     "file", "search", "repo", "github", "history", "preview", "web",
     "git", "aws", "mcp", "edit", "qa", "step", "local", "process", "sheet",
-    "browser_agent",
+    "browser_agent", "plans",
 }
 
 _REDACTIONS = (

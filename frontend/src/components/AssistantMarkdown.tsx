@@ -4,6 +4,8 @@ import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import { MarkdownCode } from './CodeBlock'
 import { prepareAssistantMarkdown } from '../lib/prepareAssistantMarkdown'
+import { parsePlanLink } from '../lib/planLink'
+import { openPlanById } from '../lib/openPlan'
 
 export type AssistantDensity = 'chat' | 'compact'
 
@@ -79,9 +81,23 @@ function markdownComponents(compact: boolean) {
     em: ({ children }: any) => (
       <em className="italic">{children}</em>
     ),
-    a: ({ children, href }: any) => (
-      <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline underline-offset-2 hover:text-accent/80">{children}</a>
-    ),
+    a: ({ children, href }: any) => {
+      const planId = parsePlanLink(href)
+      if (planId) {
+        return (
+          <button
+            type="button"
+            className="text-accent underline underline-offset-2 hover:text-accent/80"
+            onClick={() => { void openPlanById(planId) }}
+          >
+            {children}
+          </button>
+        )
+      }
+      return (
+        <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline underline-offset-2 hover:text-accent/80">{children}</a>
+      )
+    },
     hr: () => <hr className="my-4 border-border/50" />,
     table: ({ children }: any) => (
       <div className="my-3 overflow-x-auto rounded-lg border border-border/60">

@@ -495,6 +495,7 @@ export const api = {
     deleteSession: (id: string) => request(`/chat/sessions/${id}`, { method: 'DELETE' }),
     getActivePlan: (sessionId: string) =>
       request<{
+        plan_id?: string | null
         run_id: string | null
         phase: string
         tasks: import('../types').PlanTask[]
@@ -504,9 +505,47 @@ export const api = {
       }>(
         `/chat/plans/active?session_id=${encodeURIComponent(sessionId)}`,
       ),
-    exportPlan: async (sessionId: string, filename = 'plan.md') => {
+    searchPlans: (q = '', limit = 20) =>
+      request<Array<{
+        id: string
+        session_id: string
+        title: string
+        chat_title: string
+        orphaned: boolean
+        version: number
+        updated_at?: string
+        phase: string
+        task_total: number
+        task_done: number
+        snippet: string
+      }>>(
+        `/chat/plans?q=${encodeURIComponent(q)}&limit=${limit}`,
+      ),
+    getPlan: (planId: string) =>
+      request<{
+        plan_id: string
+        session_id: string
+        chat_title: string
+        orphaned: boolean
+        run_id: string | null
+        phase: string
+        tasks: import('../types').PlanTask[]
+        markdown: string
+        title: string
+        version: number | null
+        missing_files: string[]
+      }>(`/chat/plans/${encodeURIComponent(planId)}`),
+    continuePlan: (planId: string) =>
+      request<{ session_id: string; plan_id: string }>(
+        `/chat/plans/${encodeURIComponent(planId)}/continue`,
+        { method: 'POST' },
+      ),
+    exportPlan: async (sessionId: string, filename = 'plan.md', planId?: string) => {
+      const query = planId
+        ? `plan_id=${encodeURIComponent(planId)}`
+        : `session_id=${encodeURIComponent(sessionId)}`
       const res = await fetch(
-        `${BASE}/chat/plans/export?session_id=${encodeURIComponent(sessionId)}`,
+        `${BASE}/chat/plans/export?${query}`,
         { headers: { ...authHeaders() } },
       )
       if (!res.ok) {

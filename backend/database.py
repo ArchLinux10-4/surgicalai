@@ -679,6 +679,11 @@ def _init_sqlite():
         "CREATE INDEX IF NOT EXISTS idx_session_plans_user "
         "ON session_plans(user_id, updated_at)"
     )
+    # chat_title is snapshotted when the chat is deleted so the plan
+    # stays labeled after the chat_sessions row is gone.
+    sp_cols = [row[1] for row in cur.execute("PRAGMA table_info(session_plans)").fetchall()]
+    if sp_cols and "chat_title" not in sp_cols:
+        cur.execute("ALTER TABLE session_plans ADD COLUMN chat_title TEXT DEFAULT ''")
 
     # debug_events — persistent pipeline debug log (survives deploys/restarts)
     cur.execute("""
@@ -1160,6 +1165,9 @@ def _init_postgres():
             CREATE INDEX IF NOT EXISTS idx_session_plans_user
             ON session_plans(user_id, updated_at)
         """)
+        conn.execute(
+            "ALTER TABLE session_plans ADD COLUMN IF NOT EXISTS chat_title TEXT DEFAULT ''"
+        )
         # debug_events — persistent pipeline debug log (survives deploys/restarts)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS debug_events (
