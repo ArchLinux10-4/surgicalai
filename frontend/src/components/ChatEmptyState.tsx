@@ -44,9 +44,7 @@ export function ChatEmptyState({
   if (inFolder) {
     return (
       <div className="flex flex-col items-center justify-center h-full px-8 py-12 text-center">
-        <div className="w-16 h-16 rounded-2xl bg-accent/10 border border-accent/20 flex items-center justify-center mb-4">
-          <FolderOpen sx={{ fontSize: 28 }} className="text-accent" />
-        </div>
+        <FolderOpen sx={{ fontSize: 40 }} className="text-accent mb-4" />
         <h2 className="text-base font-bold text-ink mb-1">{folderName}</h2>
         <p className="text-[11px] font-mono text-faint max-w-sm truncate mb-2">{folderPath}</p>
         <div className="flex flex-wrap items-center justify-center gap-1.5 mb-4">
@@ -105,9 +103,7 @@ export function ChatEmptyState({
 
   return (
     <div className="flex flex-col items-center justify-center h-full px-8 py-12 text-center">
-      <div className="w-16 h-16 rounded-2xl bg-accent/10 border border-accent/20 flex items-center justify-center mb-5">
-        <img src="/surgical-ai-icon.svg" alt="" width={40} height={40} className="w-10 h-10" />
-      </div>
+      <img src="/surgical-ai-icon.svg" alt="" width={64} height={64} className="w-16 h-16 mb-5" />
       <h2 className="text-base font-bold text-ink mb-2">SurgicalAI</h2>
       <p className="text-sm text-muted leading-relaxed mb-6 max-w-xs">
         {local
