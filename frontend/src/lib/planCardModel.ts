@@ -2,7 +2,7 @@ import type { PlanTask, PlanPhase } from '../types/index.ts'
 import { stripInternalTags } from './prepareAssistantMarkdown.ts'
 
 export type RowState = 'pending' | 'running' | 'done' | 'blocked'
-export type ActionKind = 'build' | 'retry' | 'stop' | 'none'
+export type ActionKind = 'build' | 'retry' | 'stop' | 'built' | 'none'
 
 export function planBody(markdown: string): string {
   return stripInternalTags(markdown || '').trim()
@@ -101,6 +101,9 @@ export function planAction(
   tasks: PlanTask[],
   busy: boolean,
 ): { kind: ActionKind; label: string; disabled: boolean } {
+  if (phase === 'complete' && tasks.length > 0 && tasks.every((t) => t.status === 'done')) {
+    return { kind: 'built', label: 'Built', disabled: true }
+  }
   if (phase === 'implementing') {
     return { kind: 'stop', label: 'Stop', disabled: false }
   }

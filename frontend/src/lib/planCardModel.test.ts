@@ -113,8 +113,17 @@ describe('planAction', () => {
     })
   })
 
-  it('hides action when complete', () => {
-    assert.equal(planAction('complete', [task({ id: '1', status: 'done' })], false).kind, 'none')
+  it('shows built when every task is done', () => {
+    assert.deepEqual(planAction('complete', [task({ id: '1', status: 'done' })], false), {
+      kind: 'built',
+      label: 'Built',
+      disabled: true,
+    })
+  })
+
+  it('hides built when a complete phase still has an error or cancellation', () => {
+    assert.equal(planAction('complete', [task({ id: '1', status: 'error' })], false).kind, 'none')
+    assert.equal(planAction('complete', [task({ id: '1', status: 'cancelled' })], false).kind, 'none')
   })
 })
 

@@ -19,6 +19,9 @@ import type { PlanTask } from '../../types'
 const PRIMARY_BTN =
   'text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-accent hover:bg-accent/90 disabled:opacity-50 min-h-[44px] sm:min-h-0'
 
+const BUILT_BTN =
+  'text-[12px] font-semibold px-3 py-1.5 rounded-lg text-success bg-success/15 border border-success/30 inline-flex items-center gap-1 cursor-default min-h-[44px] sm:min-h-0'
+
 function basename(path: string): string {
   const p = (path || '').trim()
   if (!p) return ''
@@ -124,6 +127,12 @@ export function PlanCard({ sessionId, defaultDocOpen = false }: { sessionId: str
           <button type="button" className={PRIMARY_BTN} disabled={continuing} onClick={() => { void continueInNewChat() }}>
             {continuing ? 'Moving…' : 'Continue in new chat'}
           </button>
+        ) : null}
+        {!orphaned && action.kind === 'built' ? (
+          <span className={BUILT_BTN} aria-label="Built">
+            <Check sx={{ fontSize: 14 }} />
+            {action.label}
+          </span>
         ) : null}
         {!orphaned && action.kind === 'stop' ? (
           <button type="button" className="btn-danger min-h-[44px] sm:min-h-0" onClick={() => { void stop() }}>
