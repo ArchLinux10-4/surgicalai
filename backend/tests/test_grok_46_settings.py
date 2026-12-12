@@ -71,13 +71,13 @@ def test_settings_lists_all_grok_models_at_cost_tier_2():
     assert by_id["claude-sonnet-5-5"]["cost"] == 2
     assert by_id["claude-sonnet-5-5"]["provider"] == "anthropic"
     assert src.index('"id": "claude-sonnet-5-5"') < src.index('"id": "claude-sonnet-5"')
-    assert by_id["claude-haiku-4-5"]["cost"] == 1
+    assert by_id["claude-haiku-5-5"]["cost"] == 1
     assert "$2/$6" in src
     # Relative: Grok is cheaper than premium Opus (cost 4), same as Sonnet (2),
     # more than Haiku (1) on the in-app dollar-scale.
     assert by_id["grok-4.7"]["cost"] < by_id["claude-fable-5-1"]["cost"]
     assert by_id["grok-4.7"]["cost"] == by_id["claude-sonnet-5"]["cost"]
-    assert by_id["grok-4.7"]["cost"] > by_id["claude-haiku-4-5"]["cost"]
+    assert by_id["grok-4.7"]["cost"] > by_id["claude-haiku-5-5"]["cost"]
     # Newest Grok listed before older ones.
     assert src.index('"grok-4.7"') < src.index('"grok-4.6"')
     assert src.index('"grok-4.6"') < src.index('"grok-4.5"')
@@ -99,7 +99,7 @@ def test_settings_lists_newest_claude_and_gpt6():
     by_id = {m["id"]: m for m in _extract_model_dicts(src)}
     for mid in (
         "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5",
-        "claude-haiku-5-5", "claude-haiku-4-5",
+        "claude-haiku-5-5",
         "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra",
         "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
     ):
@@ -120,7 +120,9 @@ def test_settings_lists_newest_claude_and_gpt6():
     assert src.index('"claude-fable-5-1"') < src.index('"claude-opus-5-5"')
     assert src.index('"claude-opus-5-5"') < src.index('"claude-opus-5"')
     assert src.index('"claude-opus-5"') < src.index('"claude-fable-5"')
-    assert src.index('"claude-haiku-5-5"') < src.index('"claude-haiku-4-5"')
+    for retired in ("claude-sonnet-4-5", "claude-opus-4-1",
+                    "claude-opus-4-5", "claude-haiku-4-5"):
+        assert retired not in by_id
     # Newest GPT-6.x before older GPT-6 and GPT-5.x.
     assert src.index('"gpt-6.2-astra"') < src.index('"gpt-6.2-sol"')
     assert src.index('"gpt-6.2-sol"') < src.index('"gpt-6.1-terra"')

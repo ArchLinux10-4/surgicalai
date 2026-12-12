@@ -778,30 +778,16 @@ def _init_sqlite():
     """)
 
     _seed_defaults_sqlite(cur)
-    _migrate_sqlite(cur)
+    # Legacy picker ids are resolved on read in get_setting, not rewritten here.
     conn.commit()
     conn.close()
     print(f"✅ SQLite database initialized at {DB_PATH}")
 
 
-def _migrate_sqlite(cur):
-    """One-time data migrations that run on every startup (idempotent).
-    Safe for Railway/Vercel — those DBs won't have gpt-5 seeded so this is a no-op there."""
-    # Bug fix: gpt-5 was incorrectly seeded as the default architect model in early versions.
-    # gpt-5 is real but extremely slow (30-40s) with no visible progress — users see a frozen UI.
-    # Migrate any existing installs to gpt-4.1.
-    cur.execute(
-        "UPDATE settings SET value = 'gpt-4.1', updated_at = CURRENT_TIMESTAMP "
-        "WHERE key = 'architect_model' AND value = 'gpt-5'"
-    )
-    if cur.rowcount:
-        print("🔧 Migrated architect_model from gpt-5 → gpt-4.1")
-
-
 def _seed_defaults_sqlite(cur):
     defaults = {
-        "architect_model": "gpt-4.1",
-        "surgeon_model": "gpt-4.1",
+        "architect_model": "gpt-6-luna",
+        "surgeon_model": "gpt-6-luna",
         "openai_api_key": "",
         "temperature_architect": "0.3",
         "temperature_surgeon": "0.1",
@@ -1277,28 +1263,17 @@ def _init_postgres():
         conn.commit()
 
         _seed_defaults_postgres(conn)
-        _migrate_postgres(conn)
+        # Legacy picker ids are resolved on read in get_setting, not rewritten here.
         conn.commit()
     finally:
         conn.close()
     print("✅ PostgreSQL database initialized")
 
 
-def _migrate_postgres(conn):
-    """One-time idempotent data migrations for Postgres. Safe — no-op if value already correct."""
-    # Bug fix: gpt-5 was incorrectly seeded as default architect_model in early versions.
-    cur = conn.execute(
-        "UPDATE settings SET value = 'gpt-4.1', updated_at = CURRENT_TIMESTAMP "
-        "WHERE key = 'architect_model' AND value = 'gpt-5'"
-    )
-    if cur.rowcount:
-        print("🔧 Migrated architect_model from gpt-5 → gpt-4.1")
-
-
 def _seed_defaults_postgres(conn):
     defaults = {
-        "architect_model": "gpt-4.1",
-        "surgeon_model": "gpt-4.1",
+        "architect_model": "gpt-6-luna",
+        "surgeon_model": "gpt-6-luna",
         "openai_api_key": "",
         "temperature_architect": "0.3",
         "temperature_surgeon": "0.1",
@@ -1357,7 +1332,10 @@ def _default_templates():
 # Settings helpers (used by routers)
 # ---------------------------------------------------------------------------
 
-def get_setting(key: str, default: str = "") -> str:
+_PICKER_MODEL_KEYS = frozenset({"architect_model", "surgeon_model"})
+
+
+def _get_setting_raw(key: str, default: str = "") -> str:
     try:
         with get_db_ctx() as conn:
             row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
@@ -1371,6 +1349,17 @@ def get_setting(key: str, default: str = "") -> str:
     # Fallback: check OS environment variable (UPPER_CASE convention)
     env_val = os.environ.get(key.upper(), os.environ.get(key, ""))
     return env_val if env_val else default
+
+
+def get_setting(key: str, default: str = "") -> str:
+    value = _get_setting_raw(key, default)
+    if key in _PICKER_MODEL_KEYS and value:
+        try:  # lazy: model_capabilities only imports stdlib at module level
+            from services.model_capabilities import resolve_legacy_picker_id
+            return resolve_legacy_picker_id(value)
+        except Exception:
+            return value  # never let a lookup fail because of the resolver
+    return value
 
 
 def set_setting(key: str, value: str):

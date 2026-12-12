@@ -9,6 +9,7 @@ import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import { clientLog } from '../lib/clientLog'
 import { effortOptions } from '../lib/effortOptions'
+import { missingModelNote } from '../lib/modelAvailability'
 import { etaMinutes, etaText, pushSample, type EtaSample } from '../lib/indexEta'
 import { AwsConnectModal, shortAwsCli } from './AwsConnectModal'
 import { McpPanel } from './McpPanel'
@@ -758,7 +759,24 @@ export function SettingsModal() {
                 <SectionHeader title="Model Configuration" subtitle="Select which AI model powers SurgicalAI" />
 
                 <Field label="AI Model">
-                  <Select value={form.architect_model} onChange={upd('architect_model')} options={models.filter((m) => m.role === 'architect').map((m) => ({ value: m.id, label: `${'$'.repeat(m.cost || 1)} — ${m.name} — ${m.description || ''}` }))} />
+                  <Select value={form.architect_model} onChange={upd('architect_model')} options={(() => {
+                    const catalog: { value: string; label: string; disabled?: boolean }[] = models
+                      .filter((m) => m.role === 'architect')
+                      .map((m) => ({ value: m.id, label: `${'$'.repeat(m.cost || 1)} — ${m.name} — ${m.description || ''}` }))
+                    const note = missingModelNote(
+                      form.architect_model,
+                      models.map((m) => m.id),
+                      !!settings?.openai_api_key_set,
+                    )
+                    if (note) {
+                      catalog.unshift({
+                        value: form.architect_model,
+                        label: `${form.architect_model} (${note})`,
+                        disabled: true,
+                      })
+                    }
+                    return catalog
+                  })()} />
                 </Field>
                 {(() => {
                   const selected = models.find((m) => m.id === form.architect_model)
@@ -1859,14 +1877,14 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   )
 }
 
-function Select({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }) {
+function Select({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: { value: string; label: string; disabled?: boolean }[] }) {
   return (
     <select
       value={value}
       onChange={(e) => onChange(e.target.value)}
       className="input"
     >
-      {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      {options.map((o) => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}
     </select>
   )
 }

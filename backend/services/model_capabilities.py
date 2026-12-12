@@ -79,6 +79,41 @@ def normalize_id(model: str) -> str:
     return mid
 
 
+_PICKER_DATE_SUFFIX = re.compile(r"-(\d{4}-\d{2}-\d{2}|\d{8})$")  # same shape as _DATE_SUFFIX
+
+# Retired or shut-down ids -> the vendor's recommended replacement, each a current
+# catalog row. Used ONLY for the architect_model / surgeon_model settings.
+# Anthropic: model-deprecations page.  OpenAI: platform.openai.com/docs/deprecations.
+_PICKER_LEGACY_REPLACEMENTS = {
+    "claude-opus-4-1": "claude-opus-4-8",      # retired 2026-08-05
+    "claude-sonnet-4-5": "claude-sonnet-5-5",  # retired 2026-11-30
+    "claude-opus-4-5": "claude-opus-5-5",      # retires 2027-01-22, delisted early
+    "claude-haiku-4-5": "claude-haiku-5-5",    # delisted by product decision (still active)
+    "gpt-5": "gpt-6.2-sol",                    # shut down 2026-12-11
+    "gpt-5-mini": "gpt-6.1-terra",             # shut down 2026-12-11
+    "gpt-5-nano": "gpt-6-luna",                # shut down 2026-12-11
+    "o3": "gpt-6.2-sol",                       # shut down 2026-12-11
+    "o3-mini": "gpt-5.6-sol",                  # shut down 2026-10-23
+    "o4-mini": "gpt-5.6-terra",                # shut down 2026-10-23
+    "o1": "gpt-5.6-sol",                       # shut down 2026-10-23
+    "gpt-5.1-codex": "gpt-5.6-sol",            # shut down 2026-07-23
+    "gpt-4.1": "gpt-6-luna",                   # shuts down 2027-01-14
+    "gpt-4.1-mini": "gpt-6-luna",              # shuts down 2027-01-14
+}
+PICKER_MODEL_KEYS = frozenset({"architect_model", "surgeon_model"})
+
+
+def resolve_legacy_picker_id(model_id):
+    """Map a retired id (and its dated snapshots) to its replacement; anything else unchanged."""
+    if not isinstance(model_id, str) or not model_id:
+        return model_id
+    key = model_id.strip().lower()
+    base = _PICKER_DATE_SUFFIX.sub("", key)
+    return (_PICKER_LEGACY_REPLACEMENTS.get(key)
+            or _PICKER_LEGACY_REPLACEMENTS.get(base)
+            or model_id)
+
+
 def row_for(model: str) -> dict | None:
     return load()["models"].get(normalize_id(model))
 
