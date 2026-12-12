@@ -14,7 +14,7 @@ export function githubTargetEpochNow() {
   return githubTargetEpoch
 }
 
-/** Same rule as the "Modified · not pushed" badge in SessionFilesTray. */
+/** Same rule as the "Modified · not pushed" badge in Session Files. */
 export function githubFileModifiedSincePush(file: SessionFile): boolean {
   if (!file.github_meta || !file.github_pushed_at) return false
   const pushed = parseServerUtc(file.github_pushed_at)?.getTime() ?? 0

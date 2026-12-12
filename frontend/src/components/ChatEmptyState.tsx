@@ -1,4 +1,4 @@
-import { AttachFile, Bolt, Description, FolderOpen, GitHub } from '@mui/icons-material'
+import { AttachFile, Description, FolderOpen, GitHub } from '@mui/icons-material'
 import { AddFromRepo } from './Repositories'
 import { useAppStore } from '../stores/appStore'
 import { isLocalInstall, recentFolders } from '../lib/openFolder'
@@ -106,7 +106,7 @@ export function ChatEmptyState({
   return (
     <div className="flex flex-col items-center justify-center h-full px-8 py-12 text-center">
       <div className="w-16 h-16 rounded-2xl bg-accent/10 border border-accent/20 flex items-center justify-center mb-5">
-        <Bolt sx={{ fontSize: 28 }} className="text-accent" />
+        <img src="/surgical-ai-icon.svg" alt="" width={40} height={40} className="w-10 h-10" />
       </div>
       <h2 className="text-base font-bold text-ink mb-2">SurgicalAI</h2>
       <p className="text-sm text-muted leading-relaxed mb-6 max-w-xs">

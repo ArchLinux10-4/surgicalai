@@ -217,7 +217,7 @@ surgicalai/
 │           ├── DeployStatusPanel.tsx, DeployWatcher.tsx
 │           ├── ImageStudio.tsx, DataLabModal.tsx, LivePreview.tsx
 │           ├── TestRunnerPanel.tsx, AdminUsersPanel.tsx, SettingsModal.tsx
-│           └── SessionFilesTray.tsx, DownloadAllButton.tsx
+│           └── DownloadAllButton.tsx, DownloadSessionButton.tsx
 ├── install.sh
 ├── start.sh
 └── start-dev.sh

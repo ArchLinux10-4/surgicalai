@@ -14,9 +14,12 @@ import { RailwayPanel } from './RailwayPanel'
 import { AwsTerminalPanel } from './AwsTerminalPanel'
 import { useThemeStore } from '../stores/themeStore'
 import { Add, Chat, CloudOff, Close, Code, CreateNewFolder, DarkMode, Delete, Description, Download, Edit, FileUpload, FolderOpen, GitHub, KeyboardArrowDown, KeyboardArrowLeft, KeyboardArrowRight, LightMode, Logout, MoreHoriz, Palette, Psychology, Public, PushPin, Search, Settings } from '@mui/icons-material';
-import { FileFilterTabs, NewBadge, FileKindGlyph, matchesFileFilter, fileCounts, isCreatedFile, isEditedFile, DiffStatsBadge } from '../lib/fileClassify'
+import { FileFilterTabs, NewBadge, FileKindGlyph, matchesFileFilter, fileCounts, isCreatedFile, isEditedFile, DiffStatsBadge, isSpreadsheetFile } from '../lib/fileClassify'
 import { applyStagedToFiles, latestStagedEdits, stagedCountsFor } from '../lib/stagedFiles'
 import { DownloadSessionButton } from './DownloadSessionButton'
+import { DataLabModal } from './DataLabModal'
+import { GitHubCommitModal } from './GitHubCommitModal'
+import { githubFileModifiedSincePush } from '../lib/githubBranch'
 import { AddFromRepo, OpenFolderModal } from './Repositories'
 import { isLocalInstall } from '../lib/openFolder'
 
@@ -873,6 +876,8 @@ function SessionFilesPanel() {
   const [importing, setImporting] = useState(false)
   const [applying, setApplying] = useState(false)
   const [conflicts, setConflicts] = useState<{ id: string; filename: string; reason: string }[]>([])
+  const [datalabFile, setDatalabFile] = useState<SessionFile | null>(null)
+  const [showCommitModal, setShowCommitModal] = useState(false)
   const activeRepoId = sessions.find(s => s.id === activeSessions)?.repository_id || ''
   const activeRepo = repositories.find(r => r.id === activeRepoId) || null
   const repoMode = !!settings && !settings.is_hosted && !!activeRepo
@@ -921,6 +926,18 @@ function SessionFilesPanel() {
   const listedFiles = applyStagedToFiles(sessionFiles, stagedEdits, activeSessions || '')
   const counts = fileCounts(listedFiles)
   const visibleFiles = listedFiles.filter(f => matchesFileFilter(f, fileFilter))
+  const hasGithubFiles = sessionFiles.some(f => f.github_meta)
+  const hasOutOfSync = sessionFiles.some(f => githubFileModifiedSincePush(f))
+
+  const handleRemove = async (file: SessionFile) => {
+    if (!activeSessions || file.id.startsWith('staged:')) return
+    try {
+      await api.sessionFiles.delete(activeSessions, file.id)
+      removeSessionFile(file.id)
+    } catch (e: any) {
+      toast.error('Remove failed', e?.message)
+    }
+  }
 
   const handleImportFolder = async () => {
     if (!activeSessions || importing) return
@@ -992,6 +1009,21 @@ function SessionFilesPanel() {
             : 'No files yet'}
         </span>
         <div className="ml-auto flex items-center gap-0.5 shrink-0">
+          {hasGithubFiles && (
+            <button
+              type="button"
+              onClick={() => setShowCommitModal(true)}
+              className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+                hasOutOfSync
+                  ? 'bg-warning/20 hover:bg-warning/30 text-warning border-warning/40'
+                  : 'bg-overlay hover:bg-overlay text-ink border-border'
+              }`}
+              title={hasOutOfSync ? 'You have unpushed changes' : 'Push changes to GitHub'}
+            >
+              <GitHub sx={{ fontSize: 13 }} />
+              Push
+            </button>
+          )}
           {activeSessions && sessionFiles.length >= 2 && (
             <DownloadSessionButton
               compact
@@ -1107,6 +1139,14 @@ function SessionFilesPanel() {
                     <p className="text-[10px] text-faint">{file.lines} lines{file.symbol_count > 0 ? ` · ${file.symbol_count} symbols` : ''}</p>
                   )}
                 </div>
+                {!file.id.startsWith('staged:') && isSpreadsheetFile(file) && activeSessions && (
+                  <button
+                    type="button"
+                    onClick={() => setDatalabFile(file)}
+                    className="opacity-0 group-hover:opacity-100 text-[10px] font-medium px-1.5 py-0.5 rounded-md text-accent border border-accent/25 hover:bg-accent/10 transition-all flex-shrink-0"
+                    title="Edit with DataLab"
+                  >DataLab</button>
+                )}
                 {!file.id.startsWith('staged:') && (
                   <button
                     onClick={() => handleDownload(file)}
@@ -1116,7 +1156,7 @@ function SessionFilesPanel() {
                 )}
                 {!file.id.startsWith('staged:') && (
                   <button
-                    onClick={() => removeSessionFile(file.id)}
+                    onClick={() => { void handleRemove(file) }}
                     className="opacity-0 group-hover:opacity-100 text-faint hover:text-red-400 transition-all flex-shrink-0"
                     title="Remove from chat"
                   ><Close sx={{ fontSize: 13 }} /></button>
@@ -1164,6 +1204,27 @@ function SessionFilesPanel() {
             </div>
           </div>
         </div>
+      )}
+      {datalabFile && activeSessions && (
+        <DataLabModal
+          sessionId={activeSessions}
+          file={datalabFile}
+          onClose={() => setDatalabFile(null)}
+          onTransformed={() => {
+            refreshFiles().catch(() => {})
+            setDatalabFile(null)
+          }}
+        />
+      )}
+      {showCommitModal && (
+        <GitHubCommitModal
+          sessionFiles={sessionFiles}
+          onClose={() => setShowCommitModal(false)}
+          onSuccess={() => {
+            setShowCommitModal(false)
+            refreshFiles().catch(() => {})
+          }}
+        />
       )}
     </div>
   )

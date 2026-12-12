@@ -35,7 +35,6 @@ import {
   writeWebResearch,
   type ChatMode,
 } from './chatMode'
-import { SessionFilesTray } from '../SessionFilesTray'
 import { GitHubBranchChip } from '../GitHubBranchChip'
 import { ProcessesChip } from '../ProcessesChip'
 import { ProcessDock } from '../ProcessDock'
@@ -1941,14 +1940,6 @@ export function MobileChatPanel() {
     }
   }
 
-  const removeFile = async (fileId: string) => {
-    if (!activeSessions) return
-    try {
-      await api.sessionFiles.delete(activeSessions, fileId)
-      setSessionFiles(sessionFiles.filter(f => f.id !== fileId))
-    } catch {}
-  }
-
   const hasFiles    = sessionFiles.length > 0
   const canSend     = (input.trim().length > 0 || pastedBlocks.length > 0) && !isCompacting
 
@@ -2114,18 +2105,6 @@ export function MobileChatPanel() {
       <ScrollToLatestButton visible={showJump} streaming={isStreaming} onClick={repin} />
       </div>
 
-      {/* Session file drawer — single docked source of truth atop the composer */}
-      {activeSessions && hasFiles && (
-        <div className="flex-shrink-0 px-3 pt-2 border-t border-border/50">
-          <SessionFilesTray
-            sessionId={activeSessions}
-            sessionFiles={sessionFiles}
-            onAddFiles={() => fileInputRef.current?.click()}
-            onRemove={removeFile}
-          />
-        </div>
-      )}
-
       {/* ── Input bar ── */}
       <div className="flex-shrink-0 bg-base px-3 pt-2 pb-3 border-t border-border/60">
         <QueuedMessagesTray
@@ -2287,20 +2266,21 @@ export function MobileChatPanel() {
                 {MODE_META[effectiveMode].label}
               </button>
 
-              {/* Research — Claude-only; same key as desktop sai_web_research_enabled */}
+              {/* Web — same key as desktop sai_web_research_enabled */}
               {researchAvailable && (
                 <button
                   type="button"
                   onClick={toggleWebResearch}
                   disabled={isStreaming || isCompacting}
+                  aria-pressed={webResearchEnabled}
                   className={`h-9 px-2.5 flex items-center rounded-xl text-[11px] font-semibold border transition-colors disabled:opacity-40 ${
                     webResearchEnabled
                       ? 'text-accent bg-accent/15 border-accent/40'
                       : 'text-muted/60 border-transparent hover:bg-overlay/60'
                   }`}
-                  title="Research: enable Claude web search for the next message"
+                  title="Web: enable web search for the next message"
                 >
-                  Research
+                  Web
                 </button>
               )}
 

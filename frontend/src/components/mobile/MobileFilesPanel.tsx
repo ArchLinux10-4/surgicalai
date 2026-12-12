@@ -9,7 +9,9 @@ import { api } from '../../api/client'
 import { toast } from '../../lib/toast'
 import { saveBlob } from '../../lib/saveBlob'
 import type { SessionFile } from '../../types'
-import { FileFilterTabs, NewBadge, matchesFileFilter, fileCounts, isCreatedFile } from '../../lib/fileClassify'
+import { FileFilterTabs, NewBadge, matchesFileFilter, fileCounts, isCreatedFile, isSpreadsheetFile } from '../../lib/fileClassify'
+import { DataLabModal } from '../DataLabModal'
+import { GitHubCommitModal } from '../GitHubCommitModal'
 import { relativeTimeFromServer } from '../../lib/relativeTime'
 import { migrateLocalApplied } from '../../lib/diffChange'
 
@@ -29,7 +31,7 @@ function FileIcon({ ext }: { ext: string }) {
   )
 }
 
-// Same sync logic as desktop SessionFilesTray
+// Same sync rule as githubFileModifiedSincePush (2s grace after a push).
 function syncStatus(file: SessionFile): 'synced' | 'modified' | 'never' {
   if (!file.github_pushed_at) return 'never'
   const pushed  = new Date(file.github_pushed_at).getTime()
@@ -47,6 +49,8 @@ export function MobileFilesPanel() {
   const visibleFiles = sessionFiles.filter(f => matchesFileFilter(f, fileFilter))
   // Track which files have applied changes in DB (for AI-Edited badge accuracy)
   const [appliedFileIds, setAppliedFileIds] = useState<Set<string>>(new Set())
+  const [datalabFile, setDatalabFile] = useState<SessionFile | null>(null)
+  const [showCommitModal, setShowCommitModal] = useState(false)
 
 
   // Load applied change state from backend on mount / session change
@@ -110,6 +114,20 @@ export function MobileFilesPanel() {
               {modifiedCount} Modified
             </span>
           )}
+          {hasGithub && (
+            <button
+              type="button"
+              onClick={() => setShowCommitModal(true)}
+              className={`ml-auto text-[10px] px-2 py-0.5 rounded-full font-semibold border ${
+                modifiedCount > 0
+                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                  : 'bg-overlay text-ink border-border'
+              }`}
+              title={modifiedCount > 0 ? 'You have unpushed changes' : 'Push changes to GitHub'}
+            >
+              Push
+            </button>
+          )}
         </div>
       )}
 
@@ -165,6 +183,16 @@ export function MobileFilesPanel() {
                       </p>
                     </div>
                     <div className="flex items-center gap-1 flex-shrink-0">
+                      {activeSessions && isSpreadsheetFile(file) && (
+                        <button
+                          type="button"
+                          onClick={() => setDatalabFile(file)}
+                          className="h-8 px-2 flex items-center rounded-lg text-[10px] font-medium text-accent border border-accent/25 hover:bg-accent/10 transition-colors"
+                          title="Edit with DataLab"
+                        >
+                          DataLab
+                        </button>
+                      )}
                       <button onClick={() => downloadFile(file)}
                         className="w-8 h-8 flex items-center justify-center rounded-lg text-muted/50 hover:text-blue-400 hover:bg-blue-400/10 transition-colors">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -231,6 +259,28 @@ export function MobileFilesPanel() {
           Files are scoped to the current session · Download to save changes
         </p>
       </div>
+
+      {datalabFile && activeSessions && (
+        <DataLabModal
+          sessionId={activeSessions}
+          file={datalabFile}
+          onClose={() => setDatalabFile(null)}
+          onTransformed={() => {
+            api.sessionFiles.list(activeSessions).then(setSessionFiles).catch(() => {})
+            setDatalabFile(null)
+          }}
+        />
+      )}
+      {showCommitModal && (
+        <GitHubCommitModal
+          sessionFiles={sessionFiles}
+          onClose={() => setShowCommitModal(false)}
+          onSuccess={() => {
+            setShowCommitModal(false)
+            if (activeSessions) api.sessionFiles.list(activeSessions).then(setSessionFiles).catch(() => {})
+          }}
+        />
+      )}
 
     </div>
   )
