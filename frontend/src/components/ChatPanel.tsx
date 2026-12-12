@@ -40,7 +40,7 @@ import { BuildLiveStack, BuildRunHeader, useBuildRun } from '../buildux'
 import { normalizeQuestions } from '../lib/planQuestions'
 import { useTaskPolling } from '../hooks/useTaskPolling'
 import type { SessionFile, SmartResult } from '../types'
-import { AccountTree, Add, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Bolt, Close, Delete, Description, FolderOpen, LightbulbOutlined, Lock, Psychology, Search, Send, Visibility, VisibilityOff, Warning } from '@mui/icons-material';
+import { AccountTree, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Bolt, Close, Delete, Description, LightbulbOutlined, Lock, Psychology, Search, Send, Visibility, VisibilityOff, Warning } from '@mui/icons-material';
 import { ChatEmptyState } from './ChatEmptyState'
 import { isLocalInstall, openFolderChat } from '../lib/openFolder'
 import { missingModelNote } from '../lib/modelAvailability'
@@ -3329,20 +3329,8 @@ export function ChatPanel() {
               </>
             )}
           </div>
-          {localInstall && (
-            <button
-              onClick={() => setOpenFolderOpen(true)}
-              className="p-1.5 rounded-lg hover:bg-overlay text-muted hover:text-ink transition-colors"
-              title="Open folder (⌘O)"
-            >
-              <FolderOpen sx={{ fontSize: 13 }} />
-            </button>
-          )}
           <button onClick={() => fileInputRef.current?.click()} className="p-1.5 rounded-lg hover:bg-overlay text-muted hover:text-ink transition-colors" title="Upload files">
             <AttachFile sx={{ fontSize: 13 }} />
-          </button>
-          <button onClick={newChat} className="p-1.5 rounded-lg hover:bg-overlay text-muted hover:text-ink transition-colors" title="New chat (⌘N)">
-            <Add sx={{ fontSize: 14 }} />
           </button>
         </div>
       </div>
