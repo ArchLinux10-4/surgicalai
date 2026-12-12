@@ -97,14 +97,23 @@ export function VercelPanel({ onOpenSettings }: { onOpenSettings?: () => void })
       .finally(() => setLoadingStatus(false))
   }, [])
 
-  // Load projects when connected
+  // Load projects when connected, then keep the row in step with deploy-watch.
+  // The watcher polls v6 every 8s; this list used to freeze on the first fetch.
   useEffect(() => {
     if (!status?.connected) return
-    setLoadingProjects(true)
-    ;(api as any).vercel.projects()
-      .then((d: { projects: VercelProject[] }) => setProjects(d.projects || []))
-      .catch(() => toast.error('Failed to load Vercel projects'))
-      .finally(() => setLoadingProjects(false))
+    let cancelled = false
+    const load = (first: boolean) => {
+      if (first) setLoadingProjects(true)
+      ;(api as any).vercel.projects()
+        .then((d: { projects: VercelProject[] }) => {
+          if (!cancelled) setProjects(d.projects || [])
+        })
+        .catch(() => { if (first) toast.error('Failed to load Vercel projects') })
+        .finally(() => { if (first && !cancelled) setLoadingProjects(false) })
+    }
+    load(true)
+    const timer = window.setInterval(() => load(false), 8000)
+    return () => { cancelled = true; window.clearInterval(timer) }
   }, [status?.connected])
 
   // Auto-start watching when the latest deployment is still in progress
