@@ -7,8 +7,8 @@ import type { SessionFile } from '../types'
  *
  * Self-contained and theme-safe (semantic tokens adapt to light + dark).
  * Talks ONLY to the isolated /api/datalab endpoints — the code-surgery
- * pipeline is never touched. Reused by desktop (SessionFilesTray) and mobile
- * (MobileFilesPanel) so behaviour + look stay in parity.
+ * pipeline is never touched. Opened from desktop Session Files and
+ * MobileFilesPanel so behaviour + look stay in parity.
  */
 
 interface DataLabModalProps {

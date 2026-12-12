@@ -9,7 +9,6 @@ import { NewFileCard } from './NewFileCard'
 import { AssistantMarkdown } from './AssistantMarkdown'
 import { stripInternalTags } from '../lib/prepareAssistantMarkdown'
 import { phaseForProgress, phaseLabel, phaseRank } from '../api/streamEvents'
-import { SessionFilesTray } from './SessionFilesTray'
 import { GitHubBranchChip } from './GitHubBranchChip'
 import { ProcessesChip } from './ProcessesChip'
 import { RepoChip } from './Repositories'
@@ -41,7 +40,7 @@ import { BuildLiveStack, BuildRunHeader, useBuildRun } from '../buildux'
 import { normalizeQuestions } from '../lib/planQuestions'
 import { useTaskPolling } from '../hooks/useTaskPolling'
 import type { SessionFile, SmartResult } from '../types'
-import { AccountTree, Add, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Biotech, Bolt, BugReport, Close, Delete, Description, FolderOpen, LightbulbOutlined, Lock, Psychology, Search, Security, Send, Visibility, VisibilityOff, Warning } from '@mui/icons-material';
+import { AccountTree, Add, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Bolt, Close, Delete, Description, FolderOpen, LightbulbOutlined, Lock, Psychology, Search, Send, Visibility, VisibilityOff, Warning } from '@mui/icons-material';
 import { ChatEmptyState } from './ChatEmptyState'
 import { isLocalInstall, openFolderChat } from '../lib/openFolder'
 import { missingModelNote } from '../lib/modelAvailability'
@@ -990,7 +989,7 @@ export function ChatPanel() {
     isStreaming, setIsStreaming, streamingMessage, setStreamingMessage,
     streamProgress, setStreamProgress, sessions, setSessions, settings, setSettings,
     streamingSessions, setSessionStreaming, setSessionStreamingMessage, setSessionStreamProgress, clearSessionStream,
-    sessionFiles, setSessionFiles, addSessionFile, removeSessionFile,
+    sessionFiles, setSessionFiles, addSessionFile,
     agentTasks, setAgentTasks, updateAgentTask, clearAgentTasks, setTaskRunId, setTaskPreamble, setAgentPhase,
     applyPlanEvent,
     pendingPlanQuestions,
@@ -2835,14 +2834,6 @@ export function ChatPanel() {
     if (files.length) uploadFiles(files)
   }
 
-  const removeFile = async (fileId: string) => {
-    if (!activeSessions) return
-    try {
-      await api.sessionFiles.delete(activeSessions, fileId)
-      removeSessionFile(fileId)
-    } catch {}
-  }
-
   // ── Send message ──────────────────────────────────────
   // Retry-with-QA (trace 414dfaef): `overrideText`, when provided, is sent
   // through the EXACT same real pathway as a normal typed message (steer
@@ -3022,11 +3013,6 @@ export function ChatPanel() {
   }
 
   const hasFiles = sessionFiles.length > 0
-  const hiddenComposerFileIds = new Set<string>([
-    ...browserShots.map((shot) => shot.fileId),
-    ...pickedElements.flatMap((el) => el.screenshotFileId ? [el.screenshotFileId] : []),
-  ])
-  const trayFiles = sessionFiles.filter((file) => !hiddenComposerFileIds.has(file.id))
 
   // Clarifying-question card: live SSE event first, else derived from the last
   // saved message (reload). Plan mode only — answers go out as a Plan turn, so
@@ -3551,15 +3537,6 @@ export function ChatPanel() {
 
       {/* Input area */}
       <div className="border-t border-border p-3 flex-shrink-0 bg-base/50">
-        {/* Session file drawer — single docked source of truth atop the composer */}
-        {activeSessions && trayFiles.length > 0 && (
-          <SessionFilesTray
-            sessionId={activeSessions}
-            sessionFiles={trayFiles}
-            onAddFiles={() => fileInputRef.current?.click()}
-            onRemove={removeFile}
-          />
-        )}
         {uploadingFiles && (
           <div className="mb-2.5 flex items-center gap-1.5 px-2.5 py-1 bg-surface/60 border border-border rounded-lg w-fit">
             <span className="text-[11px] text-muted/70 animate-pulse">Uploading...</span>
@@ -3599,29 +3576,6 @@ export function ChatPanel() {
           onClear={() => { if (activeSessions) useAppStore.getState().clearSteerQueue(activeSessions) }}
         />
         {shouldPillPaste(input) && <CollapseHint onCollapse={collapseToPill} />}
-
-        {/* Prompt templates — quick-start chips. Hidden in the narrow plan pane. */}
-        {view !== 'plan' && !isStreaming && (
-          <div className="mb-2.5 flex flex-wrap gap-1.5">
-            {[
-              { Icon: LightbulbOutlined, label: 'Explain this', prompt: 'Explain what this code does in detail. Cover the logic, patterns used, and any potential issues.' },
-              { Icon: BugReport, label: 'Find bugs', prompt: 'Review this code for bugs, edge cases, and potential runtime errors. List each issue found.' },
-              { Icon: Security, label: 'Error handling', prompt: 'Add comprehensive error handling. Use specific exception types and handle edge cases.' },
-              { Icon: Biotech, label: 'Write tests', prompt: 'Write unit tests for this code. Cover happy path, edge cases, and error cases.' },
-              { Icon: AutoFixHigh, label: 'Refactor', prompt: 'Refactor this code for readability and maintainability. Improve naming and reduce complexity.' },
-              { Icon: AccountTree, label: 'Project Structure', prompt: 'Analyze the uploaded files and produce a clean markdown outline of the project architecture. Use 3–4 top-level sections (e.g. Frontend, Backend, Services, Data). Under each section list the key modules/files with a one-line description. Keep it under 20 lines total. Use plain markdown — no diagrams, no code blocks.' },
-            ].map(({ Icon, label, prompt }) => (
-              <button
-                key={label}
-                onClick={() => { setInput(prompt); textareaRef.current?.focus() }}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface/60 border border-border/60 text-[11px] text-muted hover:text-ink hover:border-border transition-colors"
-              >
-                <Icon sx={{ fontSize: 13 }} />
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
 
         {/* Persistent mode chip — hidden in the plan pane, where the composer toolbar still has the mode menu. */}
         {view !== 'plan' && <div className="mb-1.5 flex items-center gap-1.5">
@@ -3723,7 +3677,7 @@ export function ChatPanel() {
                 disabled={isStreaming || isCompacting}
                 hasOpenAiKey={!!settings?.openai_api_key_set}
               />
-              {/* "Research" checkbox. See webResearchAvailable comment above. */}
+              {/* Web toggle. See webResearchAvailable comment above. */}
               {webResearchAvailable && (
                 <button
                   type="button"
@@ -3737,23 +3691,13 @@ export function ChatPanel() {
                     : (effectiveMode === 'ask' || effectiveMode === 'plan'
                         ? 'Let the model research the web before answering, if it needs to.'
                         : 'Let the model research the web before making this edit, if it needs to.')}
-                  className={`h-8 pl-2 pr-1 rounded-full border text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-40 ${
+                  className={`h-7 px-2 rounded-full border text-xs font-medium flex items-center transition-colors disabled:opacity-40 ${
                     webResearchEnabled
                       ? 'bg-sky-500/20 text-sky-200 border-sky-400/60 hover:bg-sky-500/30'
                       : 'bg-overlay/70 text-ink border-border hover:border-ink/40 hover:bg-overlay'
                   }`}
                 >
-                  <Search sx={{ fontSize: 14 }} />
-                  <span>Research</span>
-                  <span
-                    className={`h-5 min-w-[32px] px-1.5 rounded-full text-[10px] font-semibold uppercase tracking-wide flex items-center justify-center ${
-                      webResearchEnabled
-                        ? 'bg-sky-400 text-[#0d1117]'
-                        : 'bg-black/35 text-muted border border-border'
-                    }`}
-                  >
-                    {webResearchEnabled ? 'On' : 'Off'}
-                  </span>
+                  Web
                 </button>
               )}
               <RepoChip sessionId={activeSessions} variant="desktop" />
