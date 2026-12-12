@@ -3691,10 +3691,10 @@ export function ChatPanel() {
                     : (effectiveMode === 'ask' || effectiveMode === 'plan'
                         ? 'Let the model research the web before answering, if it needs to.'
                         : 'Let the model research the web before making this edit, if it needs to.')}
-                  className={`h-7 px-2 rounded-full border text-xs font-medium flex items-center transition-colors disabled:opacity-40 ${
+                  className={`h-8 px-2 rounded-lg border text-xs font-medium flex items-center justify-center transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                     webResearchEnabled
-                      ? 'bg-sky-500/20 text-sky-200 border-sky-400/60 hover:bg-sky-500/30'
-                      : 'bg-overlay/70 text-ink border-border hover:border-ink/40 hover:bg-overlay'
+                      ? 'bg-accent/20 text-accent border-accent/50 hover:bg-accent/30'
+                      : 'border-border text-muted/60 hover:text-ink/80 hover:border-border/80 hover:bg-overlay/60'
                   }`}
                 >
                   Web

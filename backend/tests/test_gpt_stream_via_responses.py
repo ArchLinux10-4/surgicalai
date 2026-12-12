@@ -267,7 +267,7 @@ def test_strip_and_retry_when_responses_returns_none(monkeypatch):
     from services import gpt_reasoning as gr
 
     attempts = {"n": 0}
-    real = gr.responses_create
+    real = gr.responses_stream
 
     def _wrapped(client, model, messages, kwargs, retry_fn, dlog, raise_api_errors=False):
         attempts["n"] += 1
@@ -277,7 +277,7 @@ def test_strip_and_retry_when_responses_returns_none(monkeypatch):
         return real(client, model, messages, kwargs, retry_fn, dlog,
                     raise_api_errors=raise_api_errors)
 
-    monkeypatch.setattr(gr, "responses_create", _wrapped)
+    monkeypatch.setattr(gr, "responses_stream", _wrapped)
     client = _Client()
     tools = [{"type": "function", "function": {"name": "t", "description": "d",
             "parameters": {"type": "object", "properties": {}}}}]
@@ -300,7 +300,7 @@ def test_effort_none_stream_falls_back_to_chat_with_none(monkeypatch):
         pytest.skip(f"dependency unavailable: {exc}")
     from services import gpt_reasoning as gr
 
-    monkeypatch.setattr(gr, "responses_create", lambda *a, **k: None)
+    monkeypatch.setattr(gr, "responses_stream", lambda *a, **k: None)
     client = _Client()
     tools = [{"type": "function", "function": {"name": "t", "description": "d",
             "parameters": {"type": "object", "properties": {}}}}]
@@ -350,3 +350,93 @@ def test_ask_loop_two_rounds_gpt62_sol_via_responses():
     assert any(x.get("type") == "function_call_output" for x in round2_input if isinstance(x, dict))
     tokens = [e for e in events if e.get("type") == "token"]
     assert tokens and "42" in tokens[-1]["content"]
+
+
+def _ns(**kw):
+    from types import SimpleNamespace
+    return SimpleNamespace(**kw)
+
+
+def test_responses_text_deltas_stay_separate_chunks():
+    try:
+        import services.pipeline as p
+    except ModuleNotFoundError as exc:
+        pytest.skip(f"dependency unavailable: {exc}")
+
+    class _StreamResponses:
+        def __init__(self):
+            self.calls = []
+
+        def create(self, **kw):
+            self.calls.append(kw)
+            completed = _ns(
+                id="r1", status="completed", incomplete_details=None,
+                output=[_ns(type="message", content=[_ns(type="output_text", text="The answer")])],
+            )
+            return iter([
+                _ns(type="response.output_text.delta", delta="The "),
+                _ns(type="response.output_text.delta", delta="answer"),
+                _ns(type="response.completed", response=completed),
+            ])
+
+    class _Client:
+        def __init__(self):
+            self.chat = type("C", (), {"completions": _Completions()})()
+            self.responses = _StreamResponses()
+
+    client = _Client()
+    tools = [{"type": "function", "function": {"name": "t", "description": "d",
+            "parameters": {"type": "object", "properties": {}}}}]
+    chunks = list(p._chat_create(
+        client, "gpt-6.2-sol", [{"role": "user", "content": "hi"}],
+        tools=tools, stream=True,
+    ))
+    assert client.responses.calls[0]["stream"] is True
+    texts = [c.choices[0].delta.content for c in chunks if c.choices[0].delta.content]
+    assert texts == ["The ", "answer"]
+    assert chunks[-1].choices[0].finish_reason == "stop"
+    assert chunks[-1].choices[0].delta.content is None
+
+
+def test_responses_tool_argument_deltas_accumulate():
+    from services.gpt_reasoning import _iter_response_events
+
+    events = [
+        _ns(type="response.output_item.added", output_index=0, item=_ns(
+            type="function_call", call_id="c1", name="request_search", arguments="")),
+        _ns(type="response.function_call_arguments.delta", output_index=0, delta='{"terms":'),
+        _ns(type="response.function_call_arguments.delta", output_index=0, delta='["x"]}'),
+        _ns(type="response.completed", response=_ns(
+            id="r1", status="completed", incomplete_details=None, output=[])),
+    ]
+    chunks = list(_iter_response_events(events, lambda *a, **k: None, model="gpt-6.2-sol"))
+    acc = StreamedToolCallAccumulator()
+    for chunk in chunks:
+        calls = chunk.choices[0].delta.tool_calls
+        if calls:
+            acc.add_delta(calls)
+    finalized = acc.finalize()
+    translated = translate_tool_calls(finalized)
+    assert finalized[0]["id"] == "c1"
+    assert finalized[0]["name"] == "request_search"
+    assert json.loads(finalized[0]["arguments"])["terms"] == ["x"]
+    assert translated.context_request and translated.context_request[0] == "search"
+    assert chunks[-1].choices[0].finish_reason == "tool_calls"
+    assert chunks[-1].choices[0].delta.tool_calls is None
+
+
+def test_responses_incomplete_max_tokens_finish_length():
+    from services.gpt_reasoning import _iter_response_events
+
+    events = [
+        _ns(type="response.output_text.delta", delta="partial"),
+        _ns(type="response.incomplete", response=_ns(
+            id="r1", status="incomplete",
+            incomplete_details=_ns(reason="max_output_tokens"),
+            output=[_ns(type="message", content=[_ns(type="output_text", text="partial")])],
+        )),
+    ]
+    chunks = list(_iter_response_events(events, lambda *a, **k: None, model="gpt-6.2-sol"))
+    assert chunks[0].choices[0].delta.content == "partial"
+    assert chunks[-1].choices[0].finish_reason == "length"
+    assert chunks[-1].choices[0].delta.content is None
