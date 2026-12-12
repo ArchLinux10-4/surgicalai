@@ -271,6 +271,103 @@ def test_new_python_file_with_syntax_error_is_not_created(apply_env):
     assert out["failed"][0]["code"] == "syntax_check_failed"
 
 
+def test_ok_apply_records_via_executemany_on_postgres_flag(apply_env, monkeypatch):
+    """Hosted mode records applied ids through CompatConn.executemany.
+
+    File writes stay on the sqlite fixture. The record step is the same
+    CompatConn.get_db returns when USE_POSTGRES is true, with psycopg2 faked
+    so this does not need a real Postgres server.
+    """
+    import types
+    from contextlib import contextmanager
+
+    import database as db
+    from services.build_apply import apply_segment_result
+
+    store = {}
+
+    class Cursor:
+        def execute(self, sql, params=None):
+            store.setdefault("execute", []).append((sql, params))
+
+        def executemany(self, sql, params):
+            store.setdefault("executemany", []).append((sql, list(params)))
+
+        def fetchone(self):
+            return None
+
+        def fetchall(self):
+            return []
+
+    class Conn:
+        def cursor(self):
+            return Cursor()
+
+        def commit(self):
+            store["committed"] = True
+
+        def rollback(self):
+            store["rolled_back"] = True
+
+        def close(self):
+            pass
+
+    fake = types.SimpleNamespace(
+        connect=lambda *a, **k: Conn(),
+        extras=types.SimpleNamespace(RealDictCursor=object()),
+    )
+    monkeypatch.setattr(db, "psycopg2", fake, raising=False)
+    monkeypatch.setattr(db, "USE_POSTGRES", True)
+
+    real_get_db = db.get_db
+
+    def sqlite_get_db():
+        db.USE_POSTGRES = False
+        try:
+            return real_get_db()
+        finally:
+            db.USE_POSTGRES = True
+
+    @contextmanager
+    def recording_ctx():
+        conn = db.CompatConn("postgresql://dummy")
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    monkeypatch.setattr(db, "get_db", sqlite_get_db)
+    monkeypatch.setattr("routers.surgical.get_db_ctx", recording_ctx)
+
+    sid, fid = apply_env["sid"], apply_env["fid"]
+    parsed = {
+        "changes_by_file": {
+            "a.ts": {
+                "filename": "a.ts",
+                "file_id": fid,
+                "changes": [
+                    _change("c1", "A", "export const A = 1", "export const A = 9"),
+                ],
+            },
+        },
+        "new_files": [],
+    }
+    out = apply_segment_result(sid, parsed)
+    assert out["applied_ids"] == ["c1"]
+    assert not out["failed"]
+    sql, rows = store["executemany"][0]
+    assert "?" not in sql
+    assert "%s" in sql
+    assert "ON CONFLICT DO NOTHING" in sql
+    assert rows == [(sid, "c1")]
+    assert store["committed"] is True
+    with apply_env["db"].get_db_ctx() as conn:
+        row = conn.execute(
+            "SELECT content FROM session_files WHERE id = ?", (fid,),
+        ).fetchone()
+    assert "export const A = 9" in row["content"]
+
+
 def test_size_rejection_on_new_file(apply_env):
     from services.build_apply import apply_segment_result
 

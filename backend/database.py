@@ -140,6 +140,8 @@ class CompatConn:
       - ? placeholders → %s
       - INSERT OR IGNORE → INSERT ... ON CONFLICT DO NOTHING
       - INSERT OR REPLACE INTO settings → INSERT ... ON CONFLICT (key) DO UPDATE
+    execute and executemany both run that translation. Plan builds record
+    applied change ids with executemany; sqlite has it and this wrapper must too.
     """
     def __init__(self, url: str):
         self._conn = psycopg2.connect(url, cursor_factory=psycopg2.extras.RealDictCursor)
@@ -149,6 +151,16 @@ class CompatConn:
         cur = self._conn.cursor()
         try:
             cur.execute(sql, params)
+        except Exception:
+            self._conn.rollback()
+            raise
+        return CompatCursor(cur)
+
+    def executemany(self, sql: str, params_seq=()):
+        sql = self._adapt(sql)
+        cur = self._conn.cursor()
+        try:
+            cur.executemany(sql, params_seq)
         except Exception:
             self._conn.rollback()
             raise
