@@ -24,6 +24,7 @@ from database import get_db, get_setting
 from services.pipeline import _get_anthropic_key, _is_claude_model, _dlog
 
 TERMINAL_STATUSES = ("done", "blocked", "cancelled", "error")
+MAX_AGENT_TASKS = 12  # matches planner prompt "Never exceed 12"
 
 # Explicit, unambiguous cues that the user wants an agentic task breakdown.
 #
@@ -125,7 +126,7 @@ async def plan_tasks(message: str, session_files: list, user_id: str = "") -> di
     if session_files:
         names = [sf.get("filename", "") for sf in session_files if sf.get("filename")]
         if names:
-            file_hint = "\n\nFiles available in this session: " + ", ".join(names[:25])
+            file_hint = "\n\nFiles available in this session: " + ", ".join(names)
 
     user_block = f"User request:\n{message}{file_hint}"
 
@@ -181,10 +182,17 @@ async def plan_tasks(message: str, session_files: list, user_id: str = "") -> di
         kind = "answer" if kind in ("answer", "non_code", "non-code", "noncode") else "code"
         tasks.append({"title": title or detail[:60], "detail": detail or title, "kind": kind})
 
-    if len(tasks) > 12:
-        tasks = tasks[:12]
+    preamble = (parsed.get("preamble") or "").strip()
+    if len(tasks) > MAX_AGENT_TASKS:
+        _dlog("task_planner_truncated", returned=len(tasks), kept=MAX_AGENT_TASKS)
+        notice = (
+            f"The plan had {len(tasks)} tasks; the first {MAX_AGENT_TASKS} were created. "
+            "Send the remaining work as a new request."
+        )
+        preamble = f"{preamble}\n{notice}".strip() if preamble else notice
+        tasks = tasks[:MAX_AGENT_TASKS]
 
-    return {"preamble": (parsed.get("preamble") or "").strip(), "tasks": tasks}
+    return {"preamble": preamble, "tasks": tasks}
 
 
 def _extract_json(text: str) -> dict:

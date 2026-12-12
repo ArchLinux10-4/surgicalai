@@ -2608,6 +2608,8 @@ async def smart_stream(req: dict, request: Request):
                     request.state, "client_inbox", None)
                 _pipe_kwargs["steer_inbox"] = getattr(
                     request.state, "steer_inbox", None)
+                # Large Edit plans hand off to the segmented build supervisor.
+                _pipe_kwargs["allow_build_handoff"] = (mode == "edit")
                 # v1.7 research checkbox — see smart_stream's top-of-function
                 # comment. Read fresh per-turn (not cached) so toggling it off
                 # mid-session takes effect on the very next message.
@@ -2654,8 +2656,10 @@ async def smart_stream(req: dict, request: Request):
                             "phase": "implementing",
                             "tasks": [serialize_plan_task(t) for t in _activated],
                         }) + "\n\n"
+            _handoff = None
             async for chunk in _with_heartbeat(_pipeline(**_pipe_kwargs)):
                 _emit_phase_done = False
+                chunk_type = ""
                 if chunk.startswith("data: "):
                     try:
                         data = _json.loads(chunk[6:])
@@ -2664,6 +2668,8 @@ async def smart_stream(req: dict, request: Request):
                             collected_tokens.append(data.get("content", ""))
                         elif chunk_type == "smart_result":
                             result_content = data.get("content", "")
+                        elif chunk_type == "plan_handoff":
+                            _handoff = data
                         elif chunk_type == "qa_note":
                             _qa_notes.append(data)
                         elif chunk_type == "qa_done":
@@ -2773,9 +2779,33 @@ async def smart_stream(req: dict, request: Request):
                                     schedule_memory_update(current_user_id, session_id, message, natural_text)
                     except Exception as _save_err:
                         print(f"[STREAM] DB save failed: {_save_err}")
+                # Hand-off: swallow pipeline done + plan_handoff; supervisor emits the real done.
+                if _handoff and chunk_type in ("done", "plan_handoff"):
+                    continue
                 if _emit_phase_done:
                     yield _phase_done_line()
                 yield chunk
+            if _handoff:
+                from services.plan_artifact import (
+                    forced_edit_plan_from_run, handoff_user_request, supersede_plan_run,
+                )
+                from services.build_supervisor import start_build, tail
+                _rid = _handoff["run_id"]
+                _steps = forced_edit_plan_from_run(session_id, _rid)
+                _started = await start_build(
+                    session_id, _rid, current_user_id,
+                    user_request=handoff_user_request(_pipe_kwargs["user_request"], _steps),
+                )
+                if _started.get("ok"):
+                    async for _c in tail(_rid, 0):
+                        yield _c
+                else:
+                    supersede_plan_run(_rid, session_id)
+                    yield "data: " + _json.dumps({
+                        "type": "error",
+                        "content": "Could not start the build.",
+                    }) + "\n\n"
+                    yield "data: " + _json.dumps({"type": "done", "content": ""}) + "\n\n"
         finally:
             if not _saved:
                 _dlog("sse_stream_disconnect", session_id=session_id, user_id=current_user_id,
@@ -3208,6 +3238,10 @@ def _run_summary_note(session_id, run_id, status, blocked_title=None, reason="qa
             return (f"🚫 Task run paused. Completed {completed} of {total}. "
                     f"Task “{blocked_title}” hit an error, "
                     f"so the remaining tasks were halted for your review.")
+        if reason == "build":
+            return (f"🚫 Task run paused. Completed {completed} of {total}. "
+                    f"The plan build for task “{blocked_title}” did not finish. "
+                    f"Press Build on the plan tracker to continue the remaining steps.")
         return (f"🚫 Task run paused. Completed {completed} of {total}. "
                 f"QA flagged blocking issues in task “{blocked_title}”, "
                 f"so the remaining tasks were halted for your review.")
@@ -3352,6 +3386,7 @@ async def execute_task(req: dict, request: Request):
               request_len=len(_task_request))
 
         collected, result_content, poll, aborted = [], None, 0, False
+        _handoff = None
         _qa_notes: list = []
         _qa_risks = None
         _think_parts: list = []  # accumulated extended-thinking text for this task
@@ -3397,6 +3432,7 @@ async def execute_task(req: dict, request: Request):
                 is_agent_task=True,
                 answer_only=(_task_kind == "answer"),
                 web_search_enabled=_task_web_search_enabled,
+                allow_build_handoff=(_task_kind != "answer"),
             )):
                 poll += 1
                 if poll % 20 == 0 and cancel_requested_for_run(session_id, run_id):
@@ -3449,6 +3485,8 @@ async def execute_task(req: dict, request: Request):
                                 yield _sse({"type": "task_thinking", "id": task_id, "content": _tc})
                         elif _ct == "error":
                             yield _sse({"type": "task_progress", "id": task_id, "content": "⚠️ " + _d.get("content", "")})
+                        elif _ct == "plan_handoff":
+                            _handoff = _d
                         elif _ct == "done":
                             if _d.get("model"):
                                 _task_model = _d.get("model")
@@ -3492,6 +3530,68 @@ async def execute_task(req: dict, request: Request):
             return
 
         natural_text = "".join(collected).strip()
+
+        # ── Large-plan hand-off to the segmented build supervisor ──────────
+        if _handoff:
+            from services.agent_handoff import start_agent_handoff, handoff_progress
+            if natural_text:
+                _save_task_message(session_id, natural_text, None, model=_task_model,
+                                   tool_trail=_task_trail.rows() or None,
+                                   thinking_text="".join(_think_parts))
+                _remember_task(natural_text)
+            _fin = await start_agent_handoff(
+                session_id=session_id, agent_run_id=run_id, task_id=task_id,
+                build_run_id=_handoff["run_id"], user_id=current_user_id,
+                task_request=_task_request)
+            if _fin is None:
+                update_task(task_id, status="blocked", verdict="error",
+                            result_summary="Could not start the build.")
+                _guard_state["owns_running"] = False
+                mark_pending_cancelled(session_id, run_id)
+                yield _sse({"type": "task_blocked", "id": task_id, "qa_score": None, "verdict": "error"})
+                note = _run_summary_note(session_id, run_id, status="blocked",
+                                         blocked_title=task["title"], reason="error")
+                _save_run_note(session_id, note)
+                yield _sse({"type": "tasks_complete", "status": "blocked",
+                            **_run_counts(session_id, run_id), "summary": note})
+                yield _sse({"type": "done"})
+                return
+            _guard_state["handoff"] = True
+            while not _fin.done():
+                await asyncio.wait({_fin}, timeout=5)
+                _bdone, _btotal = handoff_progress(session_id, _handoff["run_id"])
+                yield _sse({"type": "task_progress", "id": task_id,
+                            "content": f"Building planned steps: {_bdone} of {_btotal} done"})
+            _final = _fin.result()
+            yield _sse({"type": "build_message", "session_id": session_id})
+            if _final == "done":
+                yield _sse({"type": "task_done", "id": task_id, "qa_score": None,
+                            "verdict": "build_complete"})
+                _guard_state["owns_running"] = False
+                if not [t for t in list_tasks(session_id, run_id) if t.get("status") == "pending"]:
+                    note = _run_summary_note(session_id, run_id, status="done")
+                    _save_run_note(session_id, note)
+                    yield _sse({"type": "tasks_complete", "status": "done",
+                                **_run_counts(session_id, run_id), "summary": note})
+            elif _final == "cancelled":
+                _guard_state["owns_running"] = False
+                yield _sse({"type": "task_cancelled", "id": task_id})
+                note = _run_summary_note(session_id, run_id, status="cancelled")
+                _save_run_note(session_id, note)
+                yield _sse({"type": "tasks_complete", "status": "cancelled",
+                            **_run_counts(session_id, run_id), "summary": note})
+            else:
+                _guard_state["owns_running"] = False
+                yield _sse({"type": "task_blocked", "id": task_id, "qa_score": None,
+                            "verdict": "build_incomplete"})
+                note = _run_summary_note(session_id, run_id, status="blocked",
+                                         blocked_title=task["title"], reason="build")
+                _save_run_note(session_id, note)
+                yield _sse({"type": "tasks_complete", "status": "blocked",
+                            **_run_counts(session_id, run_id), "summary": note})
+            yield _sse({"type": "done"})
+            return
+
         parsed = None
         if result_content:
             try:
@@ -3649,11 +3749,13 @@ async def execute_task(req: dict, request: Request):
 
     # Shared stream state for disconnect guard + credit/checkpoint capture.
     # owns_running: this stream flipped pending→running (safe to reset/recover).
+    # handoff: background finalizer owns the task status; do not reset to pending.
     _guard_state = {
         "owns_running": False,
         "checkpoint_content": None,
         "collected_tokens": [],
         "credit_paused": False,
+        "handoff": False,
     }
 
     async def stream_with_disconnect_guard():
@@ -3667,7 +3769,7 @@ async def execute_task(req: dict, request: Request):
                 yield _chunk
         finally:
             try:
-                if _guard_state["owns_running"]:
+                if _guard_state["owns_running"] and not _guard_state.get("handoff"):
                     _rows = list_tasks(session_id, run_id)
                     _row = next((t for t in _rows if t["id"] == task_id), None)
                     if _row and _row.get("status") == "running":
