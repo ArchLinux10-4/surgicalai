@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Check from '@mui/icons-material/Check'
 import DescriptionOutlined from '@mui/icons-material/DescriptionOutlined'
 import ExpandMore from '@mui/icons-material/ExpandMore'
 import { AssistantMarkdown } from '../AssistantMarkdown'
@@ -12,6 +13,9 @@ const PRIMARY_BTN =
 
 const READY_BUILD_BTN =
   'shrink-0 whitespace-nowrap text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-success hover:bg-success/90 disabled:opacity-50'
+
+const BUILT_BTN =
+  'shrink-0 whitespace-nowrap text-[12px] font-semibold px-3 py-1.5 rounded-lg text-success bg-success/15 border border-success/30 inline-flex items-center gap-1 cursor-default'
 
 export function PlanDocument({ planId }: { planId: string }) {
   const meta = useAppStore((s) => s.planMeta[planId])
@@ -40,6 +44,12 @@ export function PlanDocument({ planId }: { planId: string }) {
           <button type="button" className={PRIMARY_BTN} disabled={continuing} onClick={() => { void continueInNewChat() }}>
             {continuing ? 'Moving…' : 'Continue in new chat'}
           </button>
+        ) : null}
+        {!orphaned && action.kind === 'built' ? (
+          <span className={BUILT_BTN} aria-label="Built">
+            <Check sx={{ fontSize: 14 }} />
+            {action.label}
+          </span>
         ) : null}
         {!orphaned && action.kind === 'stop' ? (
           <button type="button" className="btn-danger shrink-0 whitespace-nowrap" onClick={() => { void stop() }}>
