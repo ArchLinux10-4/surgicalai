@@ -20,6 +20,14 @@ _FENCE_RE = re.compile(
     r"```(?:implementation_plan|plan-json)\s*([\s\S]*?)```",
     re.IGNORECASE,
 )
+_ANY_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
+_BODY_HEADING_RE = re.compile(r"^#{1,6}\s+\S", re.MULTILINE)
+
+
+def plan_body_present(text: str) -> bool:
+    """True when the reply has plan prose outside every code fence: at least one
+    markdown heading. Headings inside fences (code comments) do not count."""
+    return _BODY_HEADING_RE.search(_ANY_FENCE_RE.sub("", text or "")) is not None
 
 # Cap so one huge plan cannot blow the prompt (outside the 4000-char history trim).
 PLAN_MARKDOWN_PROMPT_CAP = 48_000
@@ -615,10 +623,28 @@ def supersede_plan_run(run_id: str, session_id: str) -> None:
             update_task(t["id"], status="cancelled", result_summary="superseded")
 
 
+def _plan_unchanged_payload(latest: dict, session_id: str, reason: str) -> dict:
+    doc = load_session_plan(session_id)
+    payload = {
+        "type": "plan_unchanged",
+        "plan_id": (doc.get("id") if doc else None),
+        "run_id": latest["run_id"],
+        "phase": "ready",
+        "reason": reason,
+        "tasks": [serialize_plan_task(t) for t in latest["tasks"]],
+    }
+    if doc:
+        payload["markdown"] = doc.get("markdown") or ""
+        payload["title"] = doc.get("title") or "Plan"
+        payload["version"] = doc.get("version") or 1
+    return payload
+
+
 def persist_plan_from_assistant_text(
     session_id: str,
     text: str,
     user_id: str | None = None,
+    keep_existing_body: bool = False,
 ) -> dict | None:
     """Parse + persist. Returns an SSE payload or None (no tracker).
 
@@ -627,9 +653,14 @@ def persist_plan_from_assistant_text(
     - Invalid JSON + no Ready plan: None (first-plan fail-loud).
     - Valid JSON + Ready plan: supersede + ``plan_updated``.
     - Valid JSON otherwise (none / complete / blocked): new run ``plan_ready``.
+    - ``keep_existing_body`` and a fence with no plan prose: keep a Ready plan
+      that already has a body; emit ``plan_unchanged`` with reason ``no_plan_body``.
 
     On a valid fence, also upserts the full assistant text into session_plans.
+    Dangling tool markup is removed before any of that.
     """
+    from services.tool_markup import strip_dangling_markup
+    text = strip_dangling_markup(text or "")
     latest = latest_plan_run(session_id)
     if latest and latest["phase"] == "implementing":
         doc = load_session_plan(session_id)
@@ -649,21 +680,14 @@ def persist_plan_from_assistant_text(
     steps = parse_implementation_plan(text)
     if not steps:
         if latest and latest["phase"] == "ready":
-            doc = load_session_plan(session_id)
-            payload = {
-                "type": "plan_unchanged",
-                "plan_id": (doc.get("id") if doc else None),
-                "run_id": latest["run_id"],
-                "phase": "ready",
-                "reason": "invalid_json",
-                "tasks": [serialize_plan_task(t) for t in latest["tasks"]],
-            }
-            if doc:
-                payload["markdown"] = doc.get("markdown") or ""
-                payload["title"] = doc.get("title") or "Plan"
-                payload["version"] = doc.get("version") or 1
-            return payload
+            return _plan_unchanged_payload(latest, session_id, "invalid_json")
         return None
+
+    if (keep_existing_body and latest and latest["phase"] == "ready"
+            and not plan_body_present(text)):
+        doc = load_session_plan(session_id)
+        if doc and plan_body_present(doc.get("markdown") or ""):
+            return _plan_unchanged_payload(latest, session_id, "no_plan_body")
 
     event = "plan_ready"
     if latest and latest["phase"] == "ready":
