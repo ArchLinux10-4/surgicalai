@@ -10,6 +10,8 @@ import { GitTerminalDock } from './GitTerminalDock'
 import { McpApprovalCard } from './McpApprovalCard'
 import { PreviewProbe } from './PreviewProbe'
 import { useAppStore } from '../stores/appStore'
+import { isPlanViewActive } from '../lib/planView'
+import { usePlanModeSidebar } from './plan/usePlanModeSidebar'
 import { useAuthStore } from '../stores/authStore'
 import { LoginPage } from '../pages/LoginPage'
 import { ImageStudio } from './ImageStudio'
@@ -41,8 +43,11 @@ export function Layout() {
   const sidebarPinned = useAppStore(s => s.sidebarPinned)
   const browserOpen = useAppStore(s => s.browserOpen)
   const hosted = useAppStore(s => !!s.settings?.is_hosted)
+  const planTabs = useAppStore(s => s.planTabs)
   const showBrowser = browserOpen && !hosted
-  const dockFile = !!activeFile && !showBrowser
+  const planView = isPlanViewActive({ browserOpen, hosted, planTabs })
+  const dockFile = !!activeFile && !showBrowser && !planView
+  usePlanModeSidebar()
   const { isAuthenticated } = useAuthStore()
   // Default to max width — the panel was too cramped at the minimum.
   // Users can still drag it narrower via the resize handle.

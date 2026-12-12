@@ -5,6 +5,24 @@ import { sliceFromPayload } from './planSlices'
 import { toast } from './toast'
 import { useAppStore } from '../stores/appStore'
 
+/** Switch the open chat to the plan's session so the agent pane matches the document. */
+export async function focusPlanSession(planId: string): Promise<void> {
+  const meta = useAppStore.getState().planMeta[planId]
+  if (!meta?.sessionId || meta.orphaned) return
+  if (useAppStore.getState().activeSessions === meta.sessionId) return
+  useAppStore.getState().setActiveSession(meta.sessionId)
+  try {
+    const msgs = await api.chat.getMessages(meta.sessionId)
+    if (useAppStore.getState().activeSessions === meta.sessionId) {
+      useAppStore.getState().setMessages(msgs)
+    }
+  } catch {
+    if (useAppStore.getState().activeSessions === meta.sessionId) {
+      useAppStore.getState().setMessages([])
+    }
+  }
+}
+
 export async function openPlanById(planId: string): Promise<boolean> {
   let doc
   try {
@@ -30,6 +48,7 @@ export async function openPlanById(planId: string): Promise<boolean> {
     toast.info('Close a plan tab first (5 max)')
     return false
   }
+  await focusPlanSession(doc.plan_id)
   if (doc.phase === 'implementing' && doc.run_id) {
     const { attachPlanBuild } = await import('./planBuildAttach')
     attachPlanBuild(doc.session_id, doc.run_id)

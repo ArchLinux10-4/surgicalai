@@ -45,6 +45,7 @@ import { AgentMissionControl } from '../AgentMissionControl'
 import { PlanTab } from '../plan/PlanTab'
 import { usePlanTabPersistence } from '../plan/usePlanTabPersistence'
 import { emptyPlanSlice, sliceFromPayload } from '../../lib/planSlices'
+import { planTabAfterSessionSwitch } from '../../lib/planView'
 import { isPlanReply } from '../../lib/planCardModel'
 import { AwsTerminalDock } from '../AwsTerminalDock'
 import { LocalTerminalDock } from '../LocalTerminalDock'
@@ -665,7 +666,9 @@ export function MobileChatPanel() {
 
   useEffect(() => {
     useAppStore.getState().clearPendingPlanQuestions()
-    useAppStore.setState((s) => ({ planTabs: { ...s.planTabs, activeId: null } }))
+    useAppStore.setState((s) => ({
+      planTabs: planTabAfterSessionSwitch(s.planTabs, s.planMeta, activeSessions),
+    }))
   }, [activeSessions])
 
   useEffect(() => {

@@ -4,6 +4,7 @@ import {
   isPlanReply,
   planAction,
   planBody,
+  planDocumentBody,
   planOverview,
   planTabBadge,
   rowState,
@@ -130,6 +131,17 @@ describe('todoSummary', () => {
       todoSummary('ready', [task({ id: '1', status: 'pending', result_summary: 'fail' })]),
       '1 need work',
     )
+  })
+})
+
+describe('planDocumentBody', () => {
+  it('drops a leading heading that repeats the title', () => {
+    const md = '# Add dark mode\n\nAdds a theme store.\n```implementation_plan\n[]\n```'
+    assert.equal(planDocumentBody(md, 'Add dark mode'), 'Adds a theme store.')
+  })
+
+  it('keeps a heading that is not the title', () => {
+    assert.equal(planDocumentBody('# Other\n\nBody', 'Add dark mode'), '# Other\n\nBody')
   })
 })
 

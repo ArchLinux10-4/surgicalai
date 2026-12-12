@@ -64,8 +64,7 @@ export function usePlanBuild(sessionId?: string | null) {
         const state = useAppStore.getState()
         const viewing = !!planId && state.planTabs.activeId === planId
         const here = state.activeSessions === sid
-        toast.success('Build complete', here ? 'Review your changes in chat' : (planTitle || 'Plan'))
-        if (viewing && here) state.showChat()
+        toast.success('Build complete', viewing && here ? 'Review the changes beside the plan' : (planTitle || 'Plan'))
       }
     }
     const controller = api.stream.implementPlan(
