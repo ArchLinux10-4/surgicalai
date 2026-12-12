@@ -129,7 +129,7 @@ export function BrowserNative({ onNavigate, onReload }: {
   }, [occluded])
 
   return (
-    <div ref={hostRef} data-browser-native className="relative flex min-h-0 flex-1 bg-[#0c0e12]">
+    <div ref={hostRef} data-browser-native className="relative flex min-h-0 flex-1 bg-base">
       {standIn && (
         <img
           src={standIn}

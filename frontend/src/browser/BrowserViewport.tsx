@@ -243,7 +243,7 @@ export function BrowserViewport({ box, onBox, send, onNavigate, onReload }: Prop
     : null
 
   return (
-    <div ref={wrapRef} className="relative flex flex-1 min-h-0 min-w-0 items-center justify-center bg-[#0c0e12]">
+    <div ref={wrapRef} className="relative flex flex-1 min-h-0 min-w-0 items-center justify-center bg-base">
       <div
         className="relative flex h-full w-full items-center justify-center"
         style={fixed
