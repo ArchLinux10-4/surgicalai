@@ -38,6 +38,7 @@ import type { SessionFile, SmartResult } from '../types'
 import { AccountTree, Add, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Biotech, Bolt, BugReport, Close, Delete, Description, FolderOpen, LightbulbOutlined, Lock, Psychology, Search, Security, Send, Visibility, VisibilityOff, Warning } from '@mui/icons-material';
 import { ChatEmptyState } from './ChatEmptyState'
 import { isLocalInstall, openFolderChat } from '../lib/openFolder'
+import { missingModelNote } from '../lib/modelAvailability'
 import { VoiceButton } from './VoiceButton'
 import { validateFileSize } from '../utils/fileValidation'
 import { acquireApplyLock, releaseApplyLock } from '../lib/fileApplyLock'
@@ -1213,6 +1214,13 @@ export function ChatPanel() {
     }
     return settings?.architect_model || ''
   }, [settings?.ollama_enabled, settings?.architect_model, settings?.ollama_model])
+  const pickerNote = settings?.ollama_enabled
+    ? ''
+    : missingModelNote(
+        settings?.architect_model || '',
+        architectModels.map((m) => m.id),
+        !!settings?.openai_api_key_set,
+      )
   const modelSearchRows = useMemo(
     () => filterModels(architectModels, modelQuery),
     [architectModels, modelQuery],
@@ -3123,8 +3131,15 @@ export function ChatPanel() {
               }}
               className="text-[11px] font-mono text-muted/70 hover:text-accent bg-overlay/40 hover:bg-overlay px-1.5 py-0.5 rounded transition-colors leading-none flex items-center gap-1 max-w-[180px]"
               title={
-                agentRequiresClaudeForCurrentModel
-                  ? `${settings?.architect_model || 'claude-sonnet-4-6'} — Agent Mode requires a Claude model. This will silently run as a normal single-pass edit instead of multi-agent tasks.`
+                pickerNote
+                  ? `${settings?.architect_model || ''} (${pickerNote})`
+                  : agentRequiresClaudeForCurrentModel
+                    ? `${settings?.architect_model || 'claude-sonnet-4-6'} — Agent Mode requires a Claude model. This will silently run as a normal single-pass edit instead of multi-agent tasks.`
+                    : 'Change model'
+              }
+              aria-label={
+                pickerNote
+                  ? `${settings?.architect_model || ''} (${pickerNote})`
                   : 'Change model'
               }
             >

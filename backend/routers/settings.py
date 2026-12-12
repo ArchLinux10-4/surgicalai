@@ -27,6 +27,12 @@ _ADMIN_ONLY_SETTINGS = {"workspace_path"}
 router = APIRouter()
 
 # Catalog entries for GET /models (also imported by pricing coverage tests).
+# Removed from the picker (do not re-add). Saved selections resolve on read
+# via model_capabilities.resolve_legacy_picker_id.
+#   claude-opus-4-1   retired 2026-08-05
+#   claude-sonnet-4-5 retired 2026-11-30
+#   claude-opus-4-5   delisted early; API retires 2027-01-22
+#   claude-haiku-4-5  delisted by product decision (still active at Anthropic)
 CLAUDE_MODELS = [
     {"id": "claude-fable-5-2", "name": "Claude Fable 5.2", "role": "architect",
      "description": "Demanding long-horizon agents — ⚠️ Premium ($8/$40 per M tokens)", "provider": "anthropic", "cost": 4},
@@ -50,16 +56,8 @@ CLAUDE_MODELS = [
      "description": "Fast, intelligent — proven and reliable", "provider": "anthropic", "cost": 2},
     {"id": "claude-opus-4-6", "name": "Claude Opus 4.6", "role": "architect",
      "description": "Capable Opus — great for complex, multi-file changes", "provider": "anthropic", "cost": 3},
-    {"id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "role": "architect",
-     "description": "Fast and capable — balanced speed and quality", "provider": "anthropic", "cost": 2},
-    {"id": "claude-opus-4-5", "name": "Claude Opus 4.5", "role": "architect",
-     "description": "Opus 4.5 — deep reasoning for involved edits", "provider": "anthropic", "cost": 3},
-    {"id": "claude-opus-4-1", "name": "Claude Opus 4.1", "role": "architect",
-     "description": "Earlier Opus — solid for complex changes", "provider": "anthropic", "cost": 3},
     {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "role": "architect",
      "description": "Fastest — high-volume latency-sensitive work (from $0.10/$0.50 per M tokens)", "provider": "anthropic", "cost": 1},
-    {"id": "claude-haiku-4-5", "name": "Claude Haiku 4.5", "role": "architect",
-     "description": "Fastest Claude — great for quick edits and simple changes", "provider": "anthropic", "cost": 1},
 ]
 
 OPENAI_MODELS = [
@@ -156,12 +154,13 @@ def get_settings(request: Request):
     # Per-user keys only — no global/shared keys
     has_openai = bool(_resolve_api_key(user_id, "openai"))
     has_anthropic = bool(_resolve_api_key(user_id, "anthropic"))
+    from services.model_capabilities import resolve_legacy_picker_id
 
     return SettingsResponse(
         openai_api_key_set=has_openai,
         anthropic_api_key_set=has_anthropic,
-        architect_model=s.get("architect_model", "claude-sonnet-5"),
-        surgeon_model=s.get("surgeon_model", "claude-sonnet-5"),
+        architect_model=resolve_legacy_picker_id(s.get("architect_model", "claude-sonnet-5")),
+        surgeon_model=resolve_legacy_picker_id(s.get("surgeon_model", "claude-sonnet-5")),
         temperature_architect=float(s.get("temperature_architect", "0.3")),
         temperature_surgeon=float(s.get("temperature_surgeon", "0.1")),
         confidence_threshold=int(s.get("confidence_threshold", "7")),
@@ -207,6 +206,11 @@ def update_settings(req: SettingsUpdate, request: Request):
                 )
             # Value unchanged — silently drop it so we don't re-write
             del updates[admin_key]
+
+    from services.model_capabilities import resolve_legacy_picker_id
+    for _k in ("architect_model", "surgeon_model"):
+        if _k in updates:
+            updates[_k] = resolve_legacy_picker_id(updates[_k])
 
     for key, val in updates.items():
         if key == "ollama_enabled":
