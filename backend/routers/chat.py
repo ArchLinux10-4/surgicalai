@@ -182,6 +182,18 @@ _PLAN_FENCE_RETRY = (
     + " No diffs. No <surgical_edit> tags."
 )
 
+_PLAN_FULL_RETRY = (
+    "Your previous reply did not contain the plan document. Reply with the "
+    "complete plan: start with `# <short plan title, max 8 words>`, then the "
+    "sections from the plan instructions above (Overview, Flow when needed, "
+    "Best practices, Steps with a fenced code example under each step, Risks & "
+    "Considerations), and end with the ```implementation_plan JSON fence listing "
+    "every step as {\"filename\",\"symbol\",\"description\"}. "
+    + PLAN_FENCE_SYMBOL_RULES_SHORT
+    + " If a saved plan is shown above, revise it in full and keep its sections. "
+    "No diffs. No <surgical_edit> tags."
+)
+
 
 def _normalize_mode(raw) -> str:
     """Coerce any client-supplied mode value to a known mode; default 'edit'."""
@@ -2178,6 +2190,9 @@ async def smart_stream(req: dict, request: Request):
             _mode_trail = _ToolTrail()
             _plan_event = None  # plan_ready / plan_updated — set once after persist
             _plan_needs_retry = False
+            _plan_retry_full = False
+            from services.tool_markup import strip_dangling_markup
+            from services.plan_artifact import plan_body_present
             _plan_questions = None  # validated clarifying questions, if this turn asked
             # Research-checkbox parity fix: the SAME per-session flag the
             # Edit/Agent "Research" checkbox writes above (top of this
@@ -2197,9 +2212,14 @@ async def smart_stream(req: dict, request: Request):
             def _persist_plan_event(text: str):
                 try:
                     from services.plan_artifact import persist_plan_from_assistant_text
-                    return persist_plan_from_assistant_text(
+                    event = persist_plan_from_assistant_text(
                         session_id, text, user_id=current_user_id,
+                        keep_existing_body=True,
                     )
+                    if event and event.get("reason") == "no_plan_body":
+                        _dlog("plan_kept_no_body", session_id=session_id,
+                              user_id=current_user_id)
+                    return event
                 except Exception as _pe:
                     _dlog("sse_plan_persist_error", session_id=session_id,
                           user_id=current_user_id, error=str(_pe))
@@ -2298,6 +2318,8 @@ async def smart_stream(req: dict, request: Request):
                                                           user_id=current_user_id)
                                                     yield "data: " + _json.dumps({"type": "plan_missing"}) + "\n\n"
                                                 else:
+                                                    _plan_retry_full = not plan_body_present(
+                                                        strip_dangling_markup(_early))
                                                     _plan_needs_retry = True
                                                     _forward_done = False
                                                     continue
@@ -2316,10 +2338,12 @@ async def smart_stream(req: dict, request: Request):
                         "type": "progress",
                         "content": "Asking the model for the implementation_plan fence…",
                     }) + "\n\n"
+                    _first = strip_dangling_markup("".join(_mode_collected))
                     _repair_messages = list(_mode_messages) + [
-                        {"role": "assistant", "content": "".join(_mode_collected)},
-                        {"role": "user", "content": _PLAN_FENCE_RETRY},
+                        {"role": "assistant", "content": _first or "(no plan document yet)"},
+                        {"role": "user", "content": _PLAN_FULL_RETRY if _plan_retry_full else _PLAN_FENCE_RETRY},
                     ]
+                    _retry_collected = []
                     try:
                         async for _rchunk in run_chat_stream(
                             _repair_messages,
@@ -2340,7 +2364,9 @@ async def smart_stream(req: dict, request: Request):
                                     _rd = _json.loads(_rchunk[6:])
                                     _rt = _rd.get("type")
                                     if _rt == "token":
-                                        _mode_collected.append(_rd.get("content", ""))
+                                        _piece = _rd.get("content", "")
+                                        _mode_collected.append(_piece)
+                                        _retry_collected.append(_piece)
                                     elif _rt == "tool_activity":
                                         _mode_trail.observe(_rd)
                                     elif _rt == "error":
@@ -2351,7 +2377,11 @@ async def smart_stream(req: dict, request: Request):
                                             _mode_model = _rd.get("model")
                                         if _rd.get("web_search_sources"):
                                             _mode_web_search_sources = _rd.get("web_search_sources")
-                                        _plan_event = _persist_plan_event("".join(_mode_collected))
+                                        _plan_text = (
+                                            "".join(_retry_collected) if _plan_retry_full
+                                            else "".join(_mode_collected)
+                                        )
+                                        _plan_event = _persist_plan_event(_plan_text)
                                         if _plan_event:
                                             yield "data: " + _json.dumps(_plan_event) + "\n\n"
                                         else:
@@ -2380,7 +2410,7 @@ async def smart_stream(req: dict, request: Request):
 
             # Persist the assistant answer (tagged with the mode for later replay).
             # Plan rows were already written (once) when the `done` event arrived.
-            _mode_text = "".join(_mode_collected)
+            _mode_text = strip_dangling_markup("".join(_mode_collected))
             if _mode_text and not _mode_error:
                 try:
                     from services.diagram_spec import log_diagram_lint as _log_diagram_lint
