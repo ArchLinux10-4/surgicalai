@@ -1473,7 +1473,7 @@ async def run_natural_pipeline_stream(
               local_offered=_local_tools, process_offered=_process_tools,
               has_repo=bool(_repo_ctx), arch_model=arch_model,
               local_report=_local_report)
-        if mode in ("edit", "agent") and (_local_tools or _process_tools):
+        if _local_tools or _process_tools:
             _verify = (
                 "\nBefore you tell the user a change is ready or that a pull request can be opened, "
                 "run a syntax check and the named tests with run_local or process_cli and report the result. "
