@@ -2,9 +2,10 @@
 
 import { api } from '../api/client'
 import { toast } from './toast'
+import { sliceFromPayload } from './planSlices'
 import { useAppStore } from '../stores/appStore'
 
-let attachInFlight: string | null = null
+const attachInFlight = new Set<string>()
 
 export function handleBuildEvent(sessionId: string, event: any) {
   if (!event || typeof event !== 'object') return
@@ -33,27 +34,22 @@ export function handleBuildEvent(sessionId: string, event: any) {
 export function attachPlanBuild(sessionId: string, runId: string) {
   if (!sessionId || !runId) return
   const key = `${sessionId}:${runId}`
-  if (attachInFlight === key) return
-  attachInFlight = key
+  if (attachInFlight.has(key)) return
+  attachInFlight.add(key)
 
-  const applyPlanEvent = useAppStore.getState().applyPlanEvent
   const controller = api.stream.attachBuild(
     sessionId,
     runId,
     (event) => {
-      applyPlanEvent(event)
+      useAppStore.getState().applyPlanEvent(sessionId, event)
       handleBuildEvent(sessionId, event)
     },
-    () => { if (attachInFlight === key) attachInFlight = null },
+    () => { attachInFlight.delete(key) },
     () => {
-      if (attachInFlight === key) attachInFlight = null
+      attachInFlight.delete(key)
       api.chat.getActivePlan(sessionId).then((p) => {
-        if (useAppStore.getState().activeSessions !== sessionId) return
-        if (p?.run_id && p.tasks?.length) {
-          useAppStore.getState().setPlanRunId(p.run_id)
-          useAppStore.getState().setPlanTasks(p.tasks)
-          useAppStore.getState().setPlanPhase((p.phase as any) || 'ready')
-        }
+        if (!p) return
+        useAppStore.getState().setPlanSlice(sessionId, sliceFromPayload(sessionId, p))
       }).catch(() => {})
     },
   )

@@ -116,6 +116,7 @@ TOOL_LOCAL = "run_local"
 TOOL_PROCESS = "run_process"
 TOOL_REQUEST_HISTORY = "request_history"
 TOOL_REQUEST_SHEET = "request_sheet"
+TOOL_REQUEST_PLANS = "request_plans"
 TOOL_REQUEST_PREVIEW = "request_preview"
 TOOL_REQUEST_WEB_SEARCH = "request_web_search"
 TOOL_REQUEST_MCP = "request_mcp"
@@ -130,7 +131,7 @@ WRITE_TOOLS = frozenset({
 })
 CONTEXT_TOOLS = frozenset({
     TOOL_REQUEST_FILE, TOOL_REQUEST_SEARCH, TOOL_REQUEST_GITHUB,
-    TOOL_REQUEST_HISTORY, TOOL_REQUEST_SHEET, TOOL_REQUEST_PREVIEW, TOOL_REQUEST_WEB_SEARCH,
+    TOOL_REQUEST_HISTORY, TOOL_REQUEST_SHEET, TOOL_REQUEST_PLANS, TOOL_REQUEST_PREVIEW, TOOL_REQUEST_WEB_SEARCH,
     TOOL_REQUEST_MCP, TOOL_REQUEST_REPO, TOOL_READ_BROWSER, TOOL_USE_BROWSER,
 })
 
@@ -385,6 +386,31 @@ def _schema_request_sheet():
                     "sheet_name": {"type": "string"},
                     "allow_lossy": {"type": "boolean"},
                     "offset": {"type": "integer"},
+                },
+                "required": ["action"],
+            },
+        },
+    }
+
+
+def _schema_request_plans():
+    from services.agent_tool_spec import plans_text as _plans_text
+    return {
+        "type": "function",
+        "function": {
+            "name": TOOL_REQUEST_PLANS,
+            "description": _plans_text("function"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["search", "list", "read"],
+                        "description": "search matches words. list is the recent plans. read needs plan_id.",
+                    },
+                    "query": {"type": "string"},
+                    "plan_id": {"type": "string"},
+                    "limit": {"type": "integer"},
                 },
                 "required": ["action"],
             },
@@ -784,6 +810,7 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
                            repo_enabled=False, git_enabled=False, local_enabled=False,
                            process_enabled=False,
                            sheet_enabled=False,
+                           plans_enabled=False,
                            browser_enabled=False, diagram_enabled=False,
                            dlog=None, session_id="", user_id="",
                            browser_agent_enabled=False):
@@ -817,6 +844,8 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
         tools.append(_schema_request_history())
     if sheet_enabled:
         tools.append(_schema_request_sheet())
+    if plans_enabled:
+        tools.append(_schema_request_plans())
     if aws_enabled:
         tools.append(_schema_aws_cli())
     if git_enabled:
@@ -865,6 +894,7 @@ TOOL_PROGRESS_LABELS = {
     TOOL_REQUEST_GITHUB: "Calling request_github…",
     TOOL_REQUEST_HISTORY: "Calling request_history…",
     TOOL_REQUEST_SHEET: "Calling request_sheet…",
+    TOOL_REQUEST_PLANS: "Searching plans…",
     TOOL_REQUEST_PREVIEW: "Checking the preview…",
     TOOL_REQUEST_WEB_SEARCH: "Searching the web…",
     TOOL_REQUEST_MCP: "Calling MCP…",
@@ -1510,6 +1540,15 @@ def _context_body(name, args):
         if isinstance(compare, int) and not isinstance(compare, bool) and compare > 0:
             payload["compare_to"] = compare
         return "history", _json.dumps(payload)
+    if name == TOOL_REQUEST_PLANS:
+        payload = {
+            "action": args.get("action") or "search",
+            "query": args.get("query") or "",
+            "plan_id": args.get("plan_id") or "",
+        }
+        if args.get("limit"):
+            payload["limit"] = args.get("limit")
+        return "plans", _json.dumps(payload)
     if name == TOOL_REQUEST_SHEET:
         payload = {k: args.get(k) for k in args if args.get(k) is not None}
         if "action" not in payload:
@@ -1713,6 +1752,7 @@ def normalize_dispatch_pair(current_messages, native_turn, dlog=None,
 
 def build_grok_system_suffix(mode="edit", github_enabled=False,
                              history_enabled=False, sheet_enabled=False,
+                             plans_enabled=False,
                              aws_enabled=False,
                              dlog=None, session_id="", user_id="",
                              wants_edit=True, preview_enabled=False,
@@ -1770,6 +1810,9 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
         lines.append(_repo_text("function"))
     if history_enabled:
         lines.append(_history_text("function"))
+    if plans_enabled:
+        from services.agent_tool_spec import plans_text as _plans_text
+        lines.append(_plans_text("function"))
     if sheet_enabled:
         from services.agent_tool_spec import sheet_text as _sheet_text
         lines.append("• request_sheet — " + _sheet_text("function"))
@@ -1867,6 +1910,7 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
 
 def build_grok_agent_instruction(mode="edit", github_enabled=False,
                                  history_enabled=False, sheet_enabled=False,
+                                 plans_enabled=False,
                                  dlog=None,
                                  session_id="", user_id="",
                                  wants_edit=True, preview_enabled=False,
@@ -1891,6 +1935,7 @@ def build_grok_agent_instruction(mode="edit", github_enabled=False,
             "Use request_file when you know the target file; use request_search"
             + (" / request_github" if github_enabled else "")
             + (" / request_history" if history_enabled else "")
+            + (" / request_plans" if plans_enabled else "")
             + (" / request_sheet" if sheet_enabled else "")
             + (" / request_repo" if repo_enabled else "")
             + " only if the answer depends on code you have not seen.",
@@ -1908,6 +1953,7 @@ def build_grok_agent_instruction(mode="edit", github_enabled=False,
             "use request_search"
             + (" / request_github" if github_enabled else "")
             + (" / request_history" if history_enabled else "")
+            + (" / request_plans" if plans_enabled else "")
             + (" / request_sheet" if sheet_enabled else "")
             + (" / request_repo" if repo_enabled else "")
             + " only to find unknowns.",

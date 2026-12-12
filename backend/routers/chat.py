@@ -131,6 +131,7 @@ _PLAN_DIRECTIVE = (
     "Produce a detailed, step-by-step implementation plan "
     "for the user's request. Reference specific files, functions, and line "
     "numbers from the provided code. Use this structure:\n"
+    "Start your reply with one line `# <short plan title, max 8 words>`.\n"
     "## Overview\nBrief summary of the approach.\n\n"
     "## Flow\n"
     "Only when the change spans 3 or more components or has real branching or "
@@ -165,6 +166,7 @@ _PLAN_DIRECTIVE = (
 
 _PLAN_JSON_TRAILER = (
     "\n\n[PLAN MODE — required] Follow the Best practices section rules above. "
+    "Start with one line `# <short plan title, max 8 words>`. "
     "Include a fenced code example under each step. Unless you are asking clarifying questions as "
     "allowed in the PLAN QUESTIONS section, end with a ```implementation_plan "
     "JSON fence listing every step as {\"filename\",\"symbol\",\"description\"}. "
@@ -1071,11 +1073,39 @@ async def stream_message(req: ChatRequest, request: Request):
 _SESSION_AUX_TABLES = (
     "change_history",
     "applied_changes",
-    "agent_tasks",
     "qa_log",
     "compliance_log",
     "credit_pauses",
 )
+
+
+def _preserve_plans_and_stop_build(conn, session_id: str) -> None:
+    """Run BEFORE the chat row is deleted.
+
+    Plans, their revisions, and source=plan tasks outlive the chat. The
+    owner and chat title are copied onto the plan row first, because a
+    legacy NULL user_id is only recoverable from chat_sessions.
+    """
+    try:
+        from services.plan_artifact import latest_plan_run
+        from services.build_supervisor import is_active, request_stop
+        latest = latest_plan_run(session_id)
+        if latest and is_active(latest["run_id"]):
+            request_stop(latest["run_id"])
+    except Exception:
+        pass
+    row = conn.execute(
+        "SELECT user_id, title FROM chat_sessions WHERE id = ?", (session_id,),
+    ).fetchone()
+    if not row:
+        return
+    owner = (row["user_id"] or "") or None
+    conn.execute(
+        "UPDATE session_plans SET "
+        "user_id = CASE WHEN COALESCE(user_id, '') = '' THEN ? ELSE user_id END, "
+        "chat_title = ? WHERE session_id = ?",
+        (owner, row["title"] or "", session_id),
+    )
 
 
 def _purge_session(conn, session_id: str) -> None:
@@ -1083,16 +1113,16 @@ def _purge_session(conn, session_id: str) -> None:
 
     Core tables commit first. Auxiliary tables are best-effort (a missing
     table rolls back that step only) so schema drift never breaks delete.
+    Plans, plan revisions, and source=plan agent_tasks are kept.
     """
     try:
         from services.process_manager import stop_session
         stop_session(session_id)
     except Exception:
         pass
+    _preserve_plans_and_stop_build(conn, session_id)
     conn.execute("DELETE FROM session_files WHERE session_id = ?", (session_id,))
     conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
-    conn.execute("DELETE FROM session_plan_revisions WHERE session_id = ?", (session_id,))
-    conn.execute("DELETE FROM session_plans WHERE session_id = ?", (session_id,))
     conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
     conn.commit()
     for _tbl in _SESSION_AUX_TABLES:
@@ -1101,6 +1131,14 @@ def _purge_session(conn, session_id: str) -> None:
             conn.commit()
         except Exception:
             conn.rollback()
+    try:
+        conn.execute(
+            "DELETE FROM agent_tasks WHERE session_id = ? AND COALESCE(source, 'agent') <> 'plan'",
+            (session_id,),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
 
 
 @router.delete("/sessions/{session_id}")
@@ -1248,38 +1286,34 @@ def get_active_plan(session_id: str, request: Request):
         serialize_plan_task,
         plan_run_phase,
         load_session_plan,
+        display_title,
     )
     latest = latest_plan_run(session_id)
     doc = load_session_plan(session_id)
     base = {
+        "plan_id": (doc.get("id") if doc else None),
         "run_id": None,
         "phase": "idle",
         "tasks": [],
         "markdown": (doc.get("markdown") if doc else "") or "",
-        "title": (doc.get("title") if doc else "") or "Plan",
+        "title": display_title(doc) if doc else "Plan",
         "version": (doc.get("version") if doc else None),
     }
     if not latest:
         return base
     return {
+        "plan_id": (doc.get("id") if doc else None),
         "run_id": latest["run_id"],
         "phase": latest["phase"] or plan_run_phase(latest["tasks"]),
         "tasks": [serialize_plan_task(t) for t in latest["tasks"]],
         "markdown": (doc.get("markdown") if doc else "") or "",
-        "title": (doc.get("title") if doc else "") or "Plan",
+        "title": display_title(doc) if doc else "Plan",
         "version": (doc.get("version") if doc else None),
     }
 
 
-@router.get("/plans/export")
-def export_plan(session_id: str, request: Request):
-    """Download the saved Plan markdown for this session."""
+def _plan_download(doc: dict):
     from fastapi.responses import Response
-    require_session_access_from_request(session_id, request)
-    from services.plan_artifact import load_session_plan
-    doc = load_session_plan(session_id)
-    if not doc or not (doc.get("markdown") or "").strip():
-        raise HTTPException(status_code=404, detail="No plan document")
     title = (doc.get("title") or "plan").strip() or "plan"
     safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in title)[:80]
     filename = f"{safe or 'plan'}.md"
@@ -1288,6 +1322,94 @@ def export_plan(session_id: str, request: Request):
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/plans/export")
+def export_plan(request: Request, session_id: str = "", plan_id: str = ""):
+    """Download a plan. plan_id is owner-checked; session_id is the chat path."""
+    from services.plan_artifact import load_session_plan
+    from services.plan_search import get_owned_plan
+    if plan_id:
+        user_id = get_request_user_id(request)
+        if not user_id:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        doc = get_owned_plan(user_id, plan_id)
+        if not doc or not (doc.get("markdown") or "").strip():
+            raise HTTPException(status_code=404, detail="No plan document")
+        return _plan_download(doc)
+    if not session_id:
+        raise HTTPException(status_code=400, detail="session_id or plan_id required")
+    require_session_access_from_request(session_id, request)
+    doc = load_session_plan(session_id)
+    if not doc or not (doc.get("markdown") or "").strip():
+        raise HTTPException(status_code=404, detail="No plan document")
+    return _plan_download(doc)
+
+
+@router.get("/plans")
+def list_plans(request: Request, q: str = "", limit: int = 20, offset: int = 0):
+    """This user's plans, including plans whose chat was deleted."""
+    user_id = get_request_user_id(request)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    from services.plan_search import list_user_plans
+    return list_user_plans(user_id, q, limit, offset)
+
+
+@router.get("/plans/{plan_id}")
+def get_plan(plan_id: str, request: Request):
+    """One owned plan. 404 for missing and for another user's plan."""
+    user_id = get_request_user_id(request)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    from services.plan_search import plan_detail
+    doc = plan_detail(user_id, plan_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Plan not found")
+    return doc
+
+
+@router.post("/plans/{plan_id}/continue")
+def continue_plan_in_new_chat(plan_id: str, request: Request):
+    """Move an orphaned plan into a fresh chat so it can be built again."""
+    user_id = get_request_user_id(request)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    from services.plan_search import get_owned_plan
+    from services.plan_artifact import latest_plan_run
+    plan = get_owned_plan(user_id, plan_id)
+    if not plan:
+        raise HTTPException(status_code=404, detail="Plan not found")
+    if not plan["orphaned"]:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "chat_exists", "session_id": plan["session_id"]},
+        )
+    old = plan["session_id"]
+    latest = latest_plan_run(old)
+    if latest and latest["phase"] == "implementing":
+        raise HTTPException(status_code=409, detail="Plan is still building")
+    new_id = str(uuid.uuid4())
+    title = ("Plan: " + (plan.get("title") or "Plan"))[:80]
+    with get_db_ctx() as conn:
+        conn.execute(
+            "INSERT INTO chat_sessions (id, title, model, user_id) VALUES (?, ?, ?, ?)",
+            (new_id, title, get_setting("architect_model", "gpt-4.1"), user_id),
+        )
+        conn.execute(
+            "UPDATE session_plans SET session_id = ?, chat_title = '' WHERE id = ?",
+            (new_id, plan_id),
+        )
+        conn.execute(
+            "UPDATE session_plan_revisions SET session_id = ? WHERE plan_id = ?",
+            (new_id, plan_id),
+        )
+        conn.execute(
+            "UPDATE agent_tasks SET session_id = ? WHERE session_id = ? AND source = 'plan'",
+            (new_id, old),
+        )
+        conn.commit()
+    return {"session_id": new_id, "plan_id": plan_id}
 
 
 @router.post("/plans/implement")
@@ -1316,8 +1438,26 @@ async def implement_plan(body: dict, request: Request):
     run_id = (body or {}).get("run_id") or ""
     if not session_id:
         raise HTTPException(status_code=400, detail="session_id required")
-    require_session_access_from_request(session_id, request)
     current_user_id = get_request_user_id(request)
+    with get_db_ctx() as conn:
+        live = conn.execute(
+            "SELECT id FROM chat_sessions WHERE id = ?", (session_id,),
+        ).fetchone()
+        owned_orphan = None
+        if not live and current_user_id:
+            owned_orphan = conn.execute(
+                "SELECT id FROM session_plans WHERE session_id = ? AND user_id = ?",
+                (session_id, current_user_id),
+            ).fetchone()
+    if not live and owned_orphan:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "chat_deleted",
+                "message": "This plan's chat was deleted. Use Continue in new chat.",
+            },
+        )
+    require_session_access_from_request(session_id, request)
 
     latest = latest_plan_run(session_id)
     if not latest:
@@ -2076,36 +2216,41 @@ async def smart_stream(req: dict, request: Request):
                                         if _plan_event:
                                             yield "data: " + _json.dumps(_plan_event) + "\n\n"
                                     elif parse_implementation_plan(_early) is None:
-                                        from services.plan_questions import parse_plan_questions
-                                        _pq = parse_plan_questions(_early)
-                                        if _pq and _q_allowed:
-                                            _plan_questions = _pq
-                                            _dlog("plan_questions_emitted",
-                                                  session_id=session_id,
-                                                  user_id=current_user_id,
-                                                  count=len(_pq))
-                                            yield "data: " + _json.dumps({
-                                                "type": "plan_questions",
-                                                "questions": _pq,
-                                            }) + "\n\n"
+                                        from services.plan_search import is_plan_lookup_reply
+                                        if is_plan_lookup_reply(_early):
+                                            _dlog("plan_lookup_reply_skip_fence",
+                                                  session_id=session_id, user_id=current_user_id)
                                         else:
-                                            if _pq or "```plan_questions" in _early:
-                                                _dlog("plan_questions_ignored",
+                                            from services.plan_questions import parse_plan_questions
+                                            _pq = parse_plan_questions(_early)
+                                            if _pq and _q_allowed:
+                                                _plan_questions = _pq
+                                                _dlog("plan_questions_emitted",
                                                       session_id=session_id,
                                                       user_id=current_user_id,
-                                                      reason=("not_allowed" if _pq else "invalid"))
-                                            from services.ask_plan_empty import is_empty_answer
-                                            if is_empty_answer(_early):
-                                                # Nothing to reformat: a second full stream
-                                                # would only repeat the empty answer.
-                                                _dlog("plan_fence_retry_skipped_empty",
-                                                      session_id=session_id,
-                                                      user_id=current_user_id)
-                                                yield "data: " + _json.dumps({"type": "plan_missing"}) + "\n\n"
+                                                      count=len(_pq))
+                                                yield "data: " + _json.dumps({
+                                                    "type": "plan_questions",
+                                                    "questions": _pq,
+                                                }) + "\n\n"
                                             else:
-                                                _plan_needs_retry = True
-                                                _forward_done = False
-                                                continue
+                                                if _pq or "```plan_questions" in _early:
+                                                    _dlog("plan_questions_ignored",
+                                                          session_id=session_id,
+                                                          user_id=current_user_id,
+                                                          reason=("not_allowed" if _pq else "invalid"))
+                                                from services.ask_plan_empty import is_empty_answer
+                                                if is_empty_answer(_early):
+                                                    # Nothing to reformat: a second full stream
+                                                    # would only repeat the empty answer.
+                                                    _dlog("plan_fence_retry_skipped_empty",
+                                                          session_id=session_id,
+                                                          user_id=current_user_id)
+                                                    yield "data: " + _json.dumps({"type": "plan_missing"}) + "\n\n"
+                                                else:
+                                                    _plan_needs_retry = True
+                                                    _forward_done = False
+                                                    continue
                                     else:
                                         _plan_event = _persist_plan_event(_early)
                                         if _plan_event:

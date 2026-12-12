@@ -8,7 +8,11 @@ export function canStartBuild(i: {
   tasks: PlanTask[]
   phase: PlanPhase
   inFlightSessions: ReadonlySet<string>
+  orphaned?: boolean
 }): BuildGate {
+  if (i.orphaned) {
+    return { ok: false, reason: 'This plan\'s chat was deleted. Use "Continue in new chat".' }
+  }
   if (!i.sessionId) return { ok: false, reason: 'Open a chat first.' }
   const runId = i.runId || i.tasks.find((t) => t.run_id)?.run_id || ''
   if (!runId) {

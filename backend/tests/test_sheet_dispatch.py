@@ -11,7 +11,7 @@ from tests.pipeline_source import pipeline_source
 
 def test_stop_tag_order_includes_sheet():
     pipeline = pipeline_source()
-    assert '_stop_tag_order = ["search", "filereq", "github", "plan", "history", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent"]' in pipeline
+    assert '_stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent"]' in pipeline
 
 
 def test_context_tag_kinds_sheet():

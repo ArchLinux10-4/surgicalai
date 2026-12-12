@@ -26,6 +26,7 @@ _NAMES = {
         "plan": "<edit_plan>",
         "blocked": "<blocked>",
         "history": "<history_request>",
+        "plans": "<plans_request>",
         "sheet": "<sheet_request>",
         "git": "<git_cli>",
         "local": "<local_cli>",
@@ -42,6 +43,7 @@ _NAMES = {
         "plan": "write_edit_plan",
         "blocked": "report_blocked",
         "history": "request_history",
+        "plans": "request_plans",
         "sheet": "request_sheet",
         "git": "git_cli",
         "local": "run_local",
@@ -296,6 +298,27 @@ def history_text(form="tag") -> str:
             "for how the file looked before the most recent edit. "
             'Example: request_history with filename "app.py", version "last", and view "diff", '
             "for what that edit changed."
+        )
+    return body + "\n" + examples
+
+
+def plans_text(form="tag") -> str:
+    n = _names(form)
+    body = (
+        f"{n['plans']} finds plans this user saved, including plans whose chat was deleted. "
+        "Use it when the user asks to find, show, or open a plan. "
+        "action is search, list, or read. query is the words to match. plan_id is required for read. "
+        "When you answer, copy the returned markdown link exactly. Never invent a plan id."
+    )
+    if form == "tag":
+        examples = (
+            '<plans_request>{"action":"search","query":"billing"}</plans_request>\n'
+            '<plans_request>{"action":"read","plan_id":"the id from search"}</plans_request>'
+        )
+    else:
+        examples = (
+            'Example: request_plans with action "search" and query "billing". '
+            'Example: request_plans with action "read" and plan_id set to an id returned by search.'
         )
     return body + "\n" + examples
 

@@ -238,6 +238,7 @@ def _ask_plan_build_tool_instructions(
     process_enabled: bool = False,
     sheet_enabled: bool = False,
     browser_agent_enabled: bool = False,
+    plans_enabled: bool = False,
 ) -> str:
     """
     Composes the Ask/Plan tool-instructions system-prompt block from
@@ -336,6 +337,10 @@ def _ask_plan_build_tool_instructions(
         from services.agent_tool_spec import repo_text as _repo_text
         tag_blocks.append(_repo_text("tag"))
 
+    if plans_enabled:
+        from services.agent_tool_spec import plans_text as _plans_text
+        tag_blocks.append(_plans_text("tag"))
+
     from services.agent_tool_spec import scope_block as _scope_block
     _scope = _scope_block(
         session_files=has_files, repo=repo_enabled, github=gh_enabled,
@@ -375,12 +380,14 @@ def _ask_plan_strip_tool_tags(text: str) -> str:
     text = re.sub(r'<mcp_request>.*?</mcp_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<repo_request>.*?</repo_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<sheet_request>.*?</sheet_request>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<plans_request>.*?</plans_request>', '', text, flags=re.DOTALL)
     return text.strip()
 
 
 def _ask_plan_execute_tool_round(
     *, sr_match, fr_match, gr_match, hr_match=None, aws_match=None, rr_match=None,
     sheet_match=None,
+    plans_match=None,
     symbol_maps_by_name, file_content_lookup, user_id, session_id, tool_round,
     known_repos=None, gh_seen=None, activity=None,
 ):
@@ -556,6 +563,22 @@ def _ask_plan_execute_tool_round(
             _dlog("ask_plan_repo_executed", session_id=session_id, user_id=user_id,
                   tool_round=tool_round, tool=(parsed.get("tool") if isinstance(parsed, dict) else ""))
         _finish("repo", _before)
+    if plans_match:
+        _before = len(tool_parts)
+        import json as _json
+        try:
+            _pd = _json.loads(plans_match.group(1) or "{}")
+        except Exception:
+            _pd = None
+        if not isinstance(_pd, dict):
+            tool_parts.append(
+                'Your <plans_request> was not valid JSON. Use {"action":"search","query":"words"} '
+                'or {"action":"read","plan_id":"..."}.'
+            )
+        else:
+            from services.plan_search import execute_plans_request
+            tool_parts.append(execute_plans_request(user_id or "", _pd))
+        _finish("plans", _before)
     if sheet_match:
         _before = len(tool_parts)
         _sd = _parse_sheet_content(sheet_match.group(1))
@@ -810,10 +833,20 @@ async def run_chat_stream(
         _ask_plan_sheet_enabled = _session_offers_sheet_tools(
             session_files, _ask_plan_last_user_text(messages),
         )
+    _other_tools = (
+        _ask_plan_has_files or _gh_nat_enabled or _aws_connected
+        or _oa_search_enabled or _ask_plan_mcp or _repo_tools or _local_tools
+        or _process_tools or _ask_plan_sheet_enabled or _browser_agent_tools
+    )
+    _plans_tools = False
+    if user_id and not _ask_plan_is_ollama:
+        try:
+            from services.plan_search import user_has_plans as _user_has_plans
+            _plans_tools = _user_has_plans(user_id)
+        except Exception:
+            _plans_tools = False
     _ask_plan_tools_enabled = (
-        (_ask_plan_has_files or _gh_nat_enabled or _aws_connected
-         or _oa_search_enabled or _ask_plan_mcp or _repo_tools or _local_tools
-         or _process_tools or _ask_plan_sheet_enabled or _browser_agent_tools)
+        (_other_tools or _plans_tools)
         and not _ask_plan_is_ollama
     )
     _dlog("ask_plan_tools_gate_evaluated", session_id=session_id, user_id=user_id,
@@ -881,7 +914,7 @@ async def run_chat_stream(
         system_parts.append(
             "\n## Session Files (index only)\n" + "\n".join(_idx_lines)
         )
-    elif not _ask_plan_tools_enabled and file_content and not _local_tool_turn:
+    elif not _other_tools and file_content and not _local_tool_turn:
         # Legacy single-file preview — only used when the tool loop is off
         # entirely (no session_files AND no GitHub access), so plain
         # /api/chat/stream callers with a lone active file keep seeing the
@@ -909,7 +942,8 @@ async def run_chat_stream(
             local_enabled=_local_tools,
             process_enabled=_process_tools,
             sheet_enabled=_ask_plan_sheet_enabled,
-            browser_agent_enabled=_browser_agent_tools))
+            browser_agent_enabled=_browser_agent_tools,
+            plans_enabled=_plans_tools))
         _dlog("ask_plan_tools_enabled", session_id=session_id, user_id=user_id,
               model=chat_model, num_files=len(file_content_lookup),
               github_enabled=_gh_nat_enabled, known_repos=_gh_known_repos)
@@ -1049,6 +1083,7 @@ async def run_chat_stream(
                 local_enabled=_local_tools,
                 process_enabled=_process_tools,
                 sheet_enabled=_ask_plan_sheet_enabled,
+                plans_enabled=_plans_tools,
                 browser_agent_enabled=_browser_agent_tools,
                 openai_client=_oa_search_client,
                 web_search_sources=_web_search_sources_final,
@@ -1164,18 +1199,22 @@ async def run_chat_stream(
                     re.search(r'<sheet_request>\s*(.*?)\s*</sheet_request>', _round_text, re.DOTALL)
                     if _ask_plan_sheet_enabled else None
                 )
+                _plans_match = (
+                    re.search(r'<plans_request>\s*(.*?)\s*</plans_request>', _round_text, re.DOTALL)
+                    if _plans_tools else None
+                )
 
                 _ask_plan_elapsed = time.time() - _ask_plan_t0
                 _ask_plan_no_more_tools = (
                     not _sr_match and not _fr_match and not _gr_match and not _rr_match
                     and not _hr_match and not _aws_match and not _git_match and not _local_match
                     and not _process_match and not _wr_match
-                    and not _mcp_match and not _sheet_match and not _browser_match
+                    and not _mcp_match and not _sheet_match and not _plans_match and not _browser_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _browser_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = _ask_plan_empty_answer()
                     yield sse({"type": "token", "content": _clean_text})
@@ -1438,6 +1477,7 @@ async def run_chat_stream(
                         sr_match=_sr_match, fr_match=_fr_match, gr_match=_gr_match,
                         hr_match=_hr_match, aws_match=None, rr_match=_rr_match,
                         sheet_match=_sheet_match,
+                        plans_match=_plans_match,
                         symbol_maps_by_name=symbol_maps_by_name,
                         file_content_lookup=file_content_lookup,
                         user_id=user_id, session_id=session_id, tool_round=_tool_round,
@@ -1759,6 +1799,10 @@ async def run_chat_stream(
                     re.search(r'<sheet_request>\s*(.*?)\s*</sheet_request>', _round_text, re.DOTALL)
                     if _ask_plan_sheet_enabled else None
                 )
+                _plans_match = (
+                    re.search(r'<plans_request>\s*(.*?)\s*</plans_request>', _round_text, re.DOTALL)
+                    if _plans_tools else None
+                )
 
                 if not _round_text.strip() and _stop_reason != "refusal":
                     if _stop_reason == "pause_turn" and _final_msg is not None:
@@ -1781,12 +1825,12 @@ async def run_chat_stream(
                     not _sr_match and not _fr_match and not _gr_match and not _rr_match
                     and not _hr_match and not _aws_match and not _git_match and not _local_match
                     and not _process_match and not _wr_match
-                    and not _mcp_match and not _sheet_match and not _browser_match
+                    and not _mcp_match and not _sheet_match and not _plans_match and not _browser_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _browser_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = _ask_plan_empty_answer(_stop_reason)
                     yield sse({"type": "token", "content": _clean_text})
@@ -1988,6 +2032,7 @@ async def run_chat_stream(
                         sr_match=_sr_match, fr_match=_fr_match, gr_match=_gr_match,
                         hr_match=_hr_match, aws_match=None, rr_match=_rr_match,
                         sheet_match=_sheet_match,
+                        plans_match=_plans_match,
                         symbol_maps_by_name=symbol_maps_by_name,
                         file_content_lookup=file_content_lookup,
                         user_id=user_id, session_id=session_id, tool_round=_tool_round,

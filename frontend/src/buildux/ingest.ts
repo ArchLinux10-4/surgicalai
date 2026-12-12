@@ -5,7 +5,7 @@ import { subscribe, type TapEvent } from './streamTap.ts'
 
 function applyTap(event: TapEvent) {
   const planTitle = event.type === 'start' && event.meta.kind === 'plan'
-    ? useAppStore.getState().planTitle
+    ? useAppStore.getState().plansBySession[event.sessionId]?.title
     : undefined
   const chunk = event.type === 'chunk' && event.chunk && typeof event.chunk === 'object'
     ? event.chunk as Record<string, unknown>

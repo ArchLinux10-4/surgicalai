@@ -5,6 +5,31 @@ import { PlanTab } from '../../components/plan/PlanTab'
 import { PlanQuestionsCard } from '../../components/PlanQuestionsCard'
 import { useAppStore } from '../../stores/appStore'
 import type { PlanPhase, PlanTask } from '../../types'
+import type { PlanSlice } from '../planSlices'
+
+const PREVIEW_SESSION = 'preview-session'
+const PREVIEW_PLAN = 'preview-plan'
+
+function show(phase: PlanPhase, tasks: PlanTask[], markdown = DOC) {
+  const slice: PlanSlice = {
+    planId: PREVIEW_PLAN,
+    sessionId: PREVIEW_SESSION,
+    runId: 'preview-run',
+    phase,
+    tasks,
+    markdown,
+    title: 'Add dark mode',
+    version: 1,
+    orphaned: false,
+    chatTitle: '',
+    missingFiles: [],
+  }
+  useAppStore.setState({
+    plansBySession: { [PREVIEW_SESSION]: slice },
+    planMeta: { [PREVIEW_PLAN]: { sessionId: PREVIEW_SESSION, title: slice.title, orphaned: false } },
+    planTabs: { ids: [PREVIEW_PLAN], activeId: PREVIEW_PLAN },
+  })
+}
 
 if (!document.documentElement.dataset.theme) document.documentElement.dataset.theme = 'dark'
 
@@ -29,63 +54,28 @@ function task(partial: Partial<PlanTask> & Pick<PlanTask, 'id' | 'status'>): Pla
 }
 
 const FIXTURES: Record<string, () => void> = {
-  ready: () => useAppStore.setState({
-    planTitle: 'Add dark mode',
-    planMarkdown: DOC,
-    planPhase: 'ready' as PlanPhase,
-    planRunId: 'preview-run',
-    planVersion: 1,
-    planTasks: [
-      task({ id: '1', status: 'pending', detail: 'Create theme store', filename: 'theme.ts' }),
-      task({ id: '2', status: 'pending', detail: 'Add toggle to header', filename: 'Header.tsx' }),
-      task({ id: '3', status: 'pending', detail: 'Persist preference', filename: 'theme.ts' }),
-    ],
-  }),
-  building: () => useAppStore.setState({
-    planTitle: 'Add dark mode',
-    planMarkdown: DOC,
-    planPhase: 'implementing' as PlanPhase,
-    planRunId: 'preview-run',
-    planVersion: 1,
-    planTasks: [
-      task({ id: '1', status: 'done', detail: 'Create theme store', filename: 'theme.ts', delivered: true, added: 12, removed: 0 }),
-      task({ id: '2', status: 'running', detail: 'Add toggle to header', filename: 'Header.tsx' }),
-      task({ id: '3', status: 'pending', detail: 'Persist preference', filename: 'theme.ts' }),
-    ],
-  }),
-  partial: () => useAppStore.setState({
-    planTitle: 'Add dark mode',
-    planMarkdown: DOC,
-    planPhase: 'blocked' as PlanPhase,
-    planRunId: 'preview-run',
-    planVersion: 1,
-    planTasks: [
-      task({ id: '1', status: 'done', detail: 'Create theme store', filename: 'theme.ts', delivered: true, added: 8, removed: 1 }),
-      task({ id: '2', status: 'blocked', detail: 'Wire CSS variables', filename: 'app.css', result_summary: 'Could not find `--bg` in app.css' }),
-      task({ id: '3', status: 'pending', detail: 'Persist preference', filename: 'theme.ts' }),
-    ],
-  }),
-  failed: () => useAppStore.setState({
-    planTitle: 'Add dark mode',
-    planMarkdown: DOC,
-    planPhase: 'ready' as PlanPhase,
-    planRunId: 'preview-run',
-    planVersion: 1,
-    planTasks: [
-      task({ id: '1', status: 'pending', detail: 'Create theme store', filename: 'theme.ts', result_summary: 'Build crashed: connection reset' }),
-    ],
-  }),
-  complete: () => useAppStore.setState({
-    planTitle: 'Add dark mode',
-    planMarkdown: DOC,
-    planPhase: 'complete' as PlanPhase,
-    planRunId: 'preview-run',
-    planVersion: 1,
-    planTasks: [
-      task({ id: '1', status: 'done', detail: 'Create theme store', filename: 'theme.ts', delivered: true, added: 12, removed: 0 }),
-      task({ id: '2', status: 'done', detail: 'Add toggle to header', filename: 'Header.tsx', delivered: true, added: 4, removed: 1 }),
-    ],
-  }),
+  ready: () => show('ready', [
+    task({ id: '1', status: 'pending', detail: 'Create theme store', filename: 'theme.ts' }),
+    task({ id: '2', status: 'pending', detail: 'Add toggle to header', filename: 'Header.tsx' }),
+    task({ id: '3', status: 'pending', detail: 'Persist preference', filename: 'theme.ts' }),
+  ]),
+  building: () => show('implementing', [
+    task({ id: '1', status: 'done', detail: 'Create theme store', filename: 'theme.ts', delivered: true, added: 12, removed: 0 }),
+    task({ id: '2', status: 'running', detail: 'Add toggle to header', filename: 'Header.tsx' }),
+    task({ id: '3', status: 'pending', detail: 'Persist preference', filename: 'theme.ts' }),
+  ]),
+  partial: () => show('blocked', [
+    task({ id: '1', status: 'done', detail: 'Create theme store', filename: 'theme.ts', delivered: true, added: 8, removed: 1 }),
+    task({ id: '2', status: 'blocked', detail: 'Wire CSS variables', filename: 'app.css', result_summary: 'Could not find `--bg` in app.css' }),
+    task({ id: '3', status: 'pending', detail: 'Persist preference', filename: 'theme.ts' }),
+  ]),
+  failed: () => show('ready', [
+    task({ id: '1', status: 'pending', detail: 'Create theme store', filename: 'theme.ts', result_summary: 'Build crashed: connection reset' }),
+  ]),
+  complete: () => show('complete', [
+    task({ id: '1', status: 'done', detail: 'Create theme store', filename: 'theme.ts', delivered: true, added: 12, removed: 0 }),
+    task({ id: '2', status: 'done', detail: 'Add toggle to header', filename: 'Header.tsx', delivered: true, added: 4, removed: 1 }),
+  ]),
 }
 
 const QUESTION_FIXTURE = [
@@ -108,13 +98,7 @@ export default function PlanPreview() {
 
   useEffect(() => {
     if (scenario === 'questions') {
-      useAppStore.setState({
-        planPhase: 'idle',
-        planTasks: [],
-        planMarkdown: '',
-        planTitle: 'Plan',
-        planRunId: null,
-      })
+      show('idle', [], '')
       return
     }
     FIXTURES[scenario]?.()
@@ -151,9 +135,9 @@ export default function PlanPreview() {
         {scenario === 'questions' ? (
           <PlanQuestionsCard questions={QUESTION_FIXTURE} onSubmit={() => {}} />
         ) : surface === 'tab' ? (
-          <PlanTab sessionId="preview-session" />
+          <PlanTab planId="preview-plan" />
         ) : (
-          <PlanCard />
+          <PlanCard sessionId="preview-session" />
         )}
       </div>
     </div>

@@ -11,21 +11,24 @@ export function buildInFlightSessions(): ReadonlySet<string> {
   return new Set(buildControllers.keys())
 }
 
-export function usePlanBuild() {
-  const planRunId = useAppStore((s) => s.planRunId)
-  const planTasks = useAppStore((s) => s.planTasks)
-  const planPhase = useAppStore((s) => s.planPhase)
-  const planTitle = useAppStore((s) => s.planTitle)
-  const activeSessions = useAppStore((s) => s.activeSessions)
+export function usePlanBuild(sessionId?: string | null) {
+  const sid = sessionId || ''
+  const slice = useAppStore((s) => (sid ? s.plansBySession[sid] : undefined))
+  const planRunId = slice?.runId || null
+  const planTasks = slice?.tasks || []
+  const planPhase = slice?.phase || 'idle'
+  const planTitle = slice?.title || 'Plan'
+  const planId = slice?.planId || null
+  const orphaned = !!slice?.orphaned
   const applyPlanEvent = useAppStore((s) => s.applyPlanEvent)
   const addMessage = useAppStore((s) => s.addMessage)
   const setPlanBuildError = useAppStore((s) => s.setPlanBuildError)
   const clearPlanBuildError = useAppStore((s) => s.clearPlanBuildError)
   const [downloading, setDownloading] = useState(false)
+  const [continuing, setContinuing] = useState(false)
 
-  const sid = activeSessions || ''
   const busy = !!sid && (buildControllers.has(sid) || planPhase === 'implementing')
-  const planBuildError = sid ? (useAppStore.getState().planBuildErrorBySession[sid] || '') : ''
+  const planBuildError = useAppStore((s) => (sid ? (s.planBuildErrorBySession[sid] || '') : ''))
 
   const stop = async () => {
     if (!planRunId || !sid) return
@@ -43,6 +46,7 @@ export function usePlanBuild() {
       tasks: planTasks,
       phase: planPhase,
       inFlightSessions: buildInFlightSessions(),
+      orphaned,
     })
     if (!gate.ok) {
       toast.info(gate.reason)
@@ -54,11 +58,14 @@ export function usePlanBuild() {
     const runId = gate.runId
     const turnStarted = Date.now()
     const onPlan = (event: any) => {
-      applyPlanEvent(event)
+      applyPlanEvent(sid, event)
       handleBuildEvent(sid, event)
       if (event?.type === 'plan_coverage') {
-        toast.success('Build complete', 'Review your changes in chat')
-        useAppStore.getState().setPlanTabOpen(false)
+        const state = useAppStore.getState()
+        const viewing = !!planId && state.planTabs.activeId === planId
+        const here = state.activeSessions === sid
+        toast.success('Build complete', here ? 'Review your changes in chat' : (planTitle || 'Plan'))
+        if (viewing && here) state.showChat()
       }
     }
     const controller = api.stream.implementPlan(
@@ -94,11 +101,11 @@ export function usePlanBuild() {
   }
 
   const download = async () => {
-    if (!activeSessions || downloading) return
+    if ((!sid && !planId) || downloading) return
     setDownloading(true)
     try {
       const safe = (planTitle || 'plan').replace(/[^\w\- ]+/g, '_').slice(0, 80)
-      await api.chat.exportPlan(activeSessions, `${safe || 'plan'}.md`)
+      await api.chat.exportPlan(sid, `${safe || 'plan'}.md`, planId || undefined)
     } catch (e: any) {
       toast.error('Download failed', String(e?.message || e))
     } finally {
@@ -106,5 +113,28 @@ export function usePlanBuild() {
     }
   }
 
-  return { busy, downloading, build, stop, download, planBuildError }
+  const continueInNewChat = async () => {
+    if (!planId || continuing) return
+    setContinuing(true)
+    try {
+      const moved = await api.chat.continuePlan(planId)
+      const state = useAppStore.getState()
+      state.rekeyPlanSlice(sid, moved.session_id)
+      const sessions = await api.chat.getSessions()
+      useAppStore.getState().setSessions(sessions)
+      useAppStore.getState().setActiveSession(moved.session_id)
+      toast.success('Plan moved', 'Attach the files this plan edits, then Build.')
+    } catch (e: any) {
+      toast.error('Could not continue', String(e?.message || e))
+    } finally {
+      setContinuing(false)
+    }
+  }
+
+  return {
+    busy, downloading, continuing, build, stop, download, continueInNewChat,
+    planBuildError, orphaned, missingFiles: slice?.missingFiles || [],
+    planTitle, planPhase, planTasks, planMarkdown: slice?.markdown || '',
+    chatTitle: slice?.chatTitle || '',
+  }
 }
