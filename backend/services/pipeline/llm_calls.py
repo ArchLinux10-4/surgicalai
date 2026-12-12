@@ -560,7 +560,7 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
                 create_with_truncation_retry as _gh_create,
                 responses_api_enabled as _gh_responses_on,
                 responses_create as _gh_responses_create,
-                shim_as_stream as _gh_shim_as_stream,
+                responses_stream as _gh_responses_stream,
             )
             _gpt_hardened = _gh_apply(base_model, kwargs, REASONING_EFFORT_MODELS,
                                       get_setting, _dlog)
@@ -570,7 +570,7 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
             _gh_create = None
             _gh_responses_on = None
             _gh_responses_create = None
-            _gh_shim_as_stream = None
+            _gh_responses_stream = None
         if not _gpt_hardened:
             # Legacy defaults — byte-for-byte the pre-hardening behavior.
             # NOTE (Grok): this injection is an exact-string membership test
@@ -649,17 +649,17 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
             return _shim
         if _via_responses_stream:
             _policy = _caps_tools_chat_policy(base_model)
-            _shim = _gh_responses_create(
+            _resp_stream = _gh_responses_stream(
                 client, model, messages, kwargs, api_call_with_retry, _dlog,
                 raise_api_errors=(_policy == "no"),
             )
-            if _shim is None and _has_internal_keys(messages):
-                _shim = _gh_responses_create(
+            if _resp_stream is None and _has_internal_keys(messages):
+                _resp_stream = _gh_responses_stream(
                     client, model, _strip_internal_keys(messages), kwargs,
                     api_call_with_retry, _dlog, raise_api_errors=(_policy == "no"),
                 )
-            if _shim is not None:
-                return _gh_shim_as_stream(_shim)
+            if _resp_stream is not None:
+                return _resp_stream
             if _policy == "no":
                 raise RuntimeError(
                     f"{base_model} requires the Responses API for tool use; "

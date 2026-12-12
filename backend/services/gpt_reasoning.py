@@ -430,17 +430,213 @@ def responses_create(client, model: str, messages: list, kwargs: dict,
 
 def shim_as_stream(shim):
     """One chat-completions chunk carrying the whole Responses result."""
-    from types import SimpleNamespace as _ns
     msg = shim.choices[0].message
-    calls = [
-        _ns(index=i, id=tc.id,
-            function=_ns(name=tc.function.name, arguments=tc.function.arguments))
-        for i, tc in enumerate(msg.tool_calls or [])
-    ]
-    yield _ns(
-        choices=[_ns(finish_reason=shim.choices[0].finish_reason,
-                     delta=_ns(content=msg.content or None, tool_calls=calls or None,
-                               reasoning_content=None))],
-        usage=None,
+    calls = _tool_deltas_from_shim(msg.tool_calls)
+    yield _chat_chunk(
+        content=msg.content or None,
+        tool_calls=calls or None,
+        finish_reason=shim.choices[0].finish_reason,
         reasoning_items=msg.reasoning_items,
     )
+
+
+def _is_completed_response(obj) -> bool:
+    """A finished Responses object has a materialized ``output`` list.
+
+    A live ``stream=True`` iterator does not. Tests fake ``responses.create``
+    with the finished object, so that shape stays on ``shim_as_stream``.
+    """
+    output = getattr(obj, "output", None)
+    return isinstance(output, (list, tuple))
+
+
+def _ev_get(event, name, default=None):
+    if isinstance(event, dict):
+        return event.get(name, default)
+    return getattr(event, name, default)
+
+
+def _chat_chunk(content=None, tool_calls=None, finish_reason=None, reasoning_items=None):
+    from types import SimpleNamespace as _ns
+    return _ns(
+        choices=[_ns(
+            finish_reason=finish_reason,
+            delta=_ns(content=content, tool_calls=tool_calls, reasoning_content=None),
+        )],
+        usage=None,
+        reasoning_items=reasoning_items,
+    )
+
+
+def _tool_deltas_from_shim(tool_calls):
+    from types import SimpleNamespace as _ns
+    return [
+        _ns(index=i, id=tc.id,
+            function=_ns(name=tc.function.name, arguments=tc.function.arguments))
+        for i, tc in enumerate(tool_calls or [])
+    ]
+
+
+def _tool_delta(index, call_id=None, name=None, arguments=None):
+    """One ``delta.tool_calls`` fragment.
+
+    ``StreamedToolCallAccumulator`` keys on ``index``. The first fragment
+    carries ``id`` and ``function.name``; later fragments append
+    ``function.arguments`` only.
+    """
+    from types import SimpleNamespace as _ns
+    return _ns(
+        index=index,
+        id=call_id,
+        function=_ns(name=name, arguments=arguments),
+    )
+
+
+def _item_field(item, name, default=None):
+    if item is None:
+        return default
+    if isinstance(item, dict):
+        return item.get(name, default)
+    return getattr(item, name, default)
+
+
+def _iter_response_events(events, dlog, model: str = ""):
+    """Yield chat-completions chunks as Responses events arrive.
+
+    Does not parse edits. Prose stays ``delta.content`` so the agent tag
+    parser and ``LiveEditStreamer`` keep owning the live cards. Function-call
+    fragments match ``StreamedToolCallAccumulator.add_delta``.
+    """
+    saw_text = False
+    saw_tools = False
+    # index -> arguments already forwarded (do not append the full string again)
+    args_sent = set()
+    opened = set()
+    terminal = False
+
+    def _index_of(event, item):
+        idx = _ev_get(event, "output_index", None)
+        if idx is None:
+            idx = _item_field(item, "output_index", None)
+        if idx is None:
+            idx = 0
+        return idx
+
+    def _emit_new_call(index, item, arguments):
+        nonlocal saw_tools
+        call_id = _item_field(item, "call_id") or _item_field(item, "id")
+        name = _item_field(item, "name")
+        first = index not in opened
+        send_args = arguments if (arguments and index not in args_sent) else None
+        if not first and not send_args:
+            return None
+        if first:
+            opened.add(index)
+        if send_args:
+            args_sent.add(index)
+        saw_tools = True
+        return _chat_chunk(tool_calls=[_tool_delta(
+            index,
+            call_id if first else None,
+            name if first else None,
+            send_args,
+        )])
+
+    for event in events:
+        etype = _ev_get(event, "type", "") or ""
+        if etype == "response.output_text.delta":
+            delta = _ev_get(event, "delta", "") or ""
+            if delta:
+                saw_text = True
+                yield _chat_chunk(content=delta)
+            continue
+        if etype == "response.output_item.added":
+            item = _ev_get(event, "item")
+            if _item_field(item, "type") == "function_call":
+                chunk = _emit_new_call(_index_of(event, item), item, None)
+                if chunk is not None:
+                    yield chunk
+            continue
+        if etype == "response.function_call_arguments.delta":
+            frag = _ev_get(event, "delta", "") or ""
+            if frag:
+                idx = _index_of(event, None)
+                args_sent.add(idx)
+                saw_tools = True
+                yield _chat_chunk(tool_calls=[_tool_delta(idx, None, None, frag)])
+            continue
+        if etype == "response.function_call_arguments.done":
+            full = _ev_get(event, "arguments", "") or ""
+            idx = _index_of(event, None)
+            item = {
+                "call_id": _ev_get(event, "item_id", None),
+                "name": _ev_get(event, "name", None),
+            }
+            chunk = _emit_new_call(idx, item, full)
+            if chunk is not None:
+                yield chunk
+            continue
+        if etype == "response.output_item.done":
+            item = _ev_get(event, "item")
+            if _item_field(item, "type") == "function_call":
+                idx = _index_of(event, item)
+                args = _item_field(item, "arguments", "") or ""
+                chunk = _emit_new_call(idx, item, args if idx not in args_sent else None)
+                if chunk is not None:
+                    yield chunk
+            continue
+        if etype in ("response.completed", "response.incomplete"):
+            resp = _ev_get(event, "response")
+            if resp is None:
+                resp = event
+            shim = _adapt_response(resp, dlog, model=model)
+            msg = shim.choices[0].message
+            reason = shim.choices[0].finish_reason
+            if saw_tools and reason == "stop":
+                reason = "tool_calls"
+            content = None if saw_text else (msg.content or None)
+            calls = None if saw_tools else (_tool_deltas_from_shim(msg.tool_calls) or None)
+            yield _chat_chunk(
+                content=content,
+                tool_calls=calls,
+                finish_reason=reason,
+                reasoning_items=msg.reasoning_items,
+            )
+            terminal = True
+            continue
+        if etype in ("response.failed", "error"):
+            resp = _ev_get(event, "response")
+            err = _ev_get(event, "message", "") or ""
+            if not err and resp is not None:
+                err_obj = _item_field(resp, "error")
+                err = _item_field(err_obj, "message", "") or ""
+            raise RuntimeError(err or f"Responses stream {etype}")
+    if not terminal:
+        raise RuntimeError("Responses stream ended before completion")
+
+
+def responses_stream(client, model: str, messages: list, kwargs: dict,
+                     retry_fn, dlog, raise_api_errors: bool = False):
+    """Lazy chat-chunk iterator for a Responses ``stream=True`` call.
+
+    Returns None when the request cannot be mapped (caller may retry without
+    internal keys, or fall back). Does not drain the iterator. A finished
+    response object — the shape current tests return — stays one chunk via
+    ``shim_as_stream``.
+    """
+    try:
+        rk = _build_responses_kwargs(model, messages, kwargs, dlog)
+        if rk is None:
+            return None
+        rk = dict(rk)
+        rk["stream"] = True
+        created = retry_fn(lambda: client.responses.create(**rk))
+        if _is_completed_response(created):
+            return shim_as_stream(_adapt_response(created, dlog, model=model))
+        return _iter_response_events(created, dlog, model=model)
+    except Exception as err:
+        dlog("gpt_responses_adapter_error", model=model,
+             error_type=type(err).__name__, error=str(err)[:400])
+        if raise_api_errors:
+            raise
+        return None

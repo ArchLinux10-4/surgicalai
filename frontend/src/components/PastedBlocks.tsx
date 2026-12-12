@@ -205,7 +205,7 @@ export function UserMessageBody({
         </div>
       )}
       {visibleText.trim() && (
-        <div className="bg-overlay/60 border border-border/40 rounded-2xl rounded-tr-sm px-4 py-2.5 text-sm text-ink leading-relaxed whitespace-pre-wrap shadow-sm break-words">
+        <div className="bg-accent/20 border border-accent/35 rounded-2xl rounded-tr-sm px-4 py-2.5 text-sm text-ink leading-relaxed whitespace-pre-wrap shadow-sm break-words">
           {visibleText}
         </div>
       )}
