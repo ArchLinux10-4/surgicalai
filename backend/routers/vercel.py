@@ -103,24 +103,66 @@ def vercel_disconnect(request: Request):
 
 # ── Projects ──────────────────────────────────────────────────────────────────
 
+def index_newest_deployments(deployments: list) -> dict:
+    """First row per project wins. v6 returns newest first, same as deploy-watch."""
+    index = {}
+    for dep in deployments or []:
+        if not isinstance(dep, dict):
+            continue
+        pid = dep.get("projectId")
+        if pid and pid not in index:
+            index[pid] = dep
+    return index
+
+
+def project_summary(project: dict, live: Optional[dict] = None) -> dict:
+    """Prefer the live v6 deployment over the project's cached latestDeployments.
+
+    latestDeployments[0] can stay on an older preview (still BUILDING) after
+    a newer production deploy is already READY. deploy-watch reads v6, so the
+    project row has to use that same deployment.
+    """
+    cached = (project.get("latestDeployments") or [None])[0] or {}
+    src = live or cached
+    created = src.get("created")
+    if created is None:
+        created = src.get("createdAt")
+    return {
+        "id": project.get("id"),
+        "name": project.get("name"),
+        "framework": project.get("framework"),
+        "updated_at": project.get("updatedAt"),
+        "latest_state": src.get("state") or src.get("readyState"),
+        "latest_url": src.get("url"),
+        "latest_created": created,
+    }
+
+
+def _newest_deployments(token: str) -> dict:
+    try:
+        res = _req.get(
+            f"{VERCEL_API}/v6/deployments",
+            headers=_headers(token),
+            params={"limit": 100},
+            timeout=15,
+        )
+        res.raise_for_status()
+        return index_newest_deployments(res.json().get("deployments", []))
+    except Exception:
+        return {}
+
+
 @router.get("/projects")
 def list_projects(request: Request):
     user_id = _get_user_id(request)
     token = _get_token(user_id)
     res = _req.get(f"{VERCEL_API}/v9/projects", headers=_headers(token), timeout=15)
     res.raise_for_status()
-    projects = []
-    for p in res.json().get("projects", []):
-        latest = (p.get("latestDeployments") or [{}])[0]
-        projects.append({
-            "id": p.get("id"),
-            "name": p.get("name"),
-            "framework": p.get("framework"),
-            "updated_at": p.get("updatedAt"),
-            "latest_state": latest.get("readyState") or latest.get("state"),
-            "latest_url": latest.get("url"),
-            "latest_created": latest.get("createdAt"),
-        })
+    live = _newest_deployments(token)
+    projects = [
+        project_summary(p, live.get(p.get("id")))
+        for p in res.json().get("projects", [])
+    ]
     return {"projects": projects}
 
 
