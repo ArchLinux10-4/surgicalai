@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { browserApi, desktop, missingBrowser } from './browserClient'
 import { BrowserNative } from './BrowserNative'
 import { applyStatus, useBrowserSocket } from './useBrowserSocket'
 import { useBrowserStore } from './browserStore'
 import { AddressBar } from './AddressBar'
 import { AgentBanner } from './AgentBanner'
+import { ProjectPreviewBanner } from './ProjectPreviewBanner'
 import { TabStrip } from './TabStrip'
 import { BrowserViewport } from './BrowserViewport'
 import { BrowserFrame } from './BrowserFrame'
@@ -15,6 +16,7 @@ import { browserStrings } from './strings'
 import { isLocalPreviewHost, normalizeUrl } from './input'
 import { useAppStore } from '../stores/appStore'
 import { streamSocketOpen, viewKind } from './browserView'
+import { takePending } from './pendingNavigate'
 
 function previewOrigin(url: string): string {
   try {
@@ -27,6 +29,8 @@ function previewOrigin(url: string): string {
 export function BrowserTab() {
   const [box, setBox] = useState<{ w: number; h: number; dpr: number } | null>(null)
   const [bridgeGaveUp, setBridgeGaveUp] = useState(false)
+  const [started, setStarted] = useState(false)
+  const lastNonce = useRef(0)
   const viewMode = useBrowserStore((s) => s.viewMode)
   const mode = useBrowserStore((s) => s.mode)
   const frameable = useBrowserStore((s) => s.frameable)
@@ -51,6 +55,7 @@ export function BrowserTab() {
   }, [])
   const lastError = useBrowserStore((s) => s.lastError)
   const starting = useBrowserStore((s) => s.starting)
+  const pending = useBrowserStore((s) => s.pendingNavigate)
 
   useEffect(() => {
     if (mode === 'native') setBridgeGaveUp(false)
@@ -76,10 +81,12 @@ export function BrowserTab() {
         if (cancelled) return
         applyStatus(status)
         useBrowserStore.setState({ starting: false, sessionUsed: true })
+        setStarted(true)
       })
       .catch((err: any) => {
         if (cancelled) return
         useBrowserStore.setState({ starting: false, lastError: err?.message || browserStrings.missingTitle })
+        setStarted(true)
       })
     return () => { cancelled = true }
   }, [])
@@ -144,6 +151,14 @@ export function BrowserTab() {
     if (kind === 'native') desktop?.focusBrowser()
   }
 
+  useEffect(() => {
+    const url = takePending(started, pending, lastNonce.current)
+    if (!url || !pending) return
+    lastNonce.current = pending.nonce
+    navigate(url)
+    useBrowserStore.getState().clearPendingNavigate()
+  }, [started, pending])
+
   const reload = () => {
     if (previewActive) {
       useBrowserStore.getState().bumpPreviewFrame()
@@ -183,6 +198,7 @@ export function BrowserTab() {
       <TabStrip />
       <AddressBar onNavigate={navigate} onReload={reload} previewActive={previewActive} />
       <AgentBanner />
+      <ProjectPreviewBanner />
       {bridgeGaveUp && desktop && mode !== 'native' && (
         <div className="border-b border-border bg-surface/90 px-3 py-1 text-center text-[11px] text-muted">
           {browserStrings.nativeFallbackBanner}

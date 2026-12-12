@@ -175,6 +175,8 @@ app.include_router(repositories_router.router, prefix="/api/repositories", tags=
 app.include_router(voice_router.router, prefix="/api/voice", tags=["voice"])
 from routers import processes as processes_router
 app.include_router(processes_router.router, prefix="/api/processes", tags=["processes"])
+from routers import preview_project as preview_project_router
+app.include_router(preview_project_router.router, prefix="/api/preview/project", tags=["preview-project"])
 from routers import browser_agent as browser_agent_router
 app.include_router(browser_agent_router.router, prefix="/api/browser-agent", tags=["browser-agent"])
 app.include_router(debug_router.router)

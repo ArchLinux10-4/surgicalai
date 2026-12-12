@@ -87,7 +87,7 @@ class _LiveProcess:
             while self.total_bytes > RING_BYTES and self.chunks:
                 old = self.chunks.popleft()
                 self.total_bytes -= len(old.data)
-            for match in _URL_RE.finditer(raw.decode("utf-8", "replace")):
+            for match in _URL_RE.finditer(_strip_terminal_bytes(raw)):
                 url = match.group(0)
                 if url not in self.urls and len(self.urls) < 3:
                     self.urls.append(url)
@@ -445,6 +445,8 @@ def start(
     cwd: str,
     name: str = "",
     root: str = "",
+    *,
+    extra_env: dict[str, str] | None = None,
 ) -> dict:
     """Spawn argv in a PTY. Returns the DB row dict or raises ValueError."""
     if not argv:
@@ -471,6 +473,8 @@ def start(
         pass
 
     env = _process_env()
+    if extra_env:
+        env.update({str(k): str(v) for k, v in extra_env.items()})
     proc = subprocess.Popen(
         argv,
         stdin=slave_fd,

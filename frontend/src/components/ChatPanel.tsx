@@ -11,6 +11,7 @@ import { stripInternalTags } from '../lib/prepareAssistantMarkdown'
 import { phaseForProgress, phaseLabel, phaseRank } from '../api/streamEvents'
 import { GitHubBranchChip } from './GitHubBranchChip'
 import { ProcessesChip } from './ProcessesChip'
+import { ProjectPreviewChip } from './ProjectPreviewChip'
 import { RepoChip } from './Repositories'
 import { PickedElementsTray } from './PickedElementsTray'
 import { CollapseHint, ComposerPastedTray, UserMessageBody } from './PastedBlocks'
@@ -3690,6 +3691,7 @@ export function ChatPanel() {
                 variant="desktop"
               />
               <ProcessesChip sessionId={activeSessions} variant="desktop" />
+              <ProjectPreviewChip sessionId={activeSessions} />
               {/* Mode selector — Edit (default) | Ask | Plan | Agent */}
               <div className="relative">
                 <button

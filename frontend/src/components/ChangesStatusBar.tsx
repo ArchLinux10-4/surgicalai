@@ -249,13 +249,17 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
             <li key={f.filename}>
               <button
                 type="button"
-                className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-overlay"
+                className="flex w-full flex-col gap-0.5 px-3 py-2 text-left hover:bg-overlay"
                 onClick={() => f.fileId && focusFile(f.fileId)}
               >
-                <span className="truncate font-mono flex-1">{f.filename}</span>
-                {f.clean.length > 0 && <span className="text-muted">{f.clean.length} pending</span>}
-                {f.flagged.length > 0 && <span className="text-warning">{f.flagged.length} QA</span>}
-                {f.disk === 'pending' && <span className="text-accent">Not saved</span>}
+                <span className="font-mono [overflow-wrap:anywhere]">{f.filename}</span>
+                {(f.clean.length > 0 || f.flagged.length > 0 || f.disk === 'pending') && (
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    {f.clean.length > 0 && <span className="text-muted whitespace-nowrap">{f.clean.length} pending</span>}
+                    {f.flagged.length > 0 && <span className="text-warning whitespace-nowrap">{f.flagged.length} QA</span>}
+                    {f.disk === 'pending' && <span className="text-accent whitespace-nowrap">Not saved</span>}
+                  </span>
+                )}
               </button>
             </li>
           ))}

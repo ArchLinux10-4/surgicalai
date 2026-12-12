@@ -15,6 +15,7 @@ import { AwsTerminalPanel } from './AwsTerminalPanel'
 import { useThemeStore } from '../stores/themeStore'
 import { Add, Chat, CloudOff, Close, Code, CreateNewFolder, DarkMode, Delete, Description, Download, Edit, FileUpload, FolderOpen, GitHub, KeyboardArrowDown, KeyboardArrowLeft, KeyboardArrowRight, LightMode, Logout, MoreHoriz, Palette, Psychology, Public, PushPin, Search, Settings } from '@mui/icons-material';
 import { FileFilterTabs, NewBadge, FileKindGlyph, matchesFileFilter, fileCounts, isCreatedFile, isEditedFile, DiffStatsBadge, isSpreadsheetFile } from '../lib/fileClassify'
+import { fileMetaLabel } from '../lib/fileMeta'
 import { applyStagedToFiles, latestStagedEdits, stagedCountsFor } from '../lib/stagedFiles'
 import { DownloadSessionButton } from './DownloadSessionButton'
 import { DataLabModal } from './DataLabModal'
@@ -841,28 +842,28 @@ function diskConflictReason(reason: string) {
 function DiskStateBadge({ state }: { state?: string | null }) {
   if (state === 'pending') {
     return (
-      <span title="Edited in this chat. Not written to the folder yet." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-accent/10 text-accent shrink-0">
+      <span title="Edited in this chat. Not written to the folder yet." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-accent/10 text-accent shrink-0 whitespace-nowrap">
         Not saved
       </span>
     )
   }
   if (state === 'applied') {
     return (
-      <span title="Matches the folder." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-overlay text-faint shrink-0">
+      <span title="Matches the folder." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-overlay text-faint shrink-0 whitespace-nowrap">
         On disk
       </span>
     )
   }
   if (state === 'conflict') {
     return (
-      <span title="The folder copy changed after this chat loaded it, so saving would overwrite it." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-danger/10 text-danger shrink-0">
+      <span title="The folder copy changed after this chat loaded it, so saving would overwrite it." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-danger/10 text-danger shrink-0 whitespace-nowrap">
         Changed on disk
       </span>
     )
   }
   if (state === 'missing') {
     return (
-      <span title="This file is gone from the folder. Saving would recreate it." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-danger/10 text-danger shrink-0">
+      <span title="This file is gone from the folder. Saving would recreate it." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-danger/10 text-danger shrink-0 whitespace-nowrap">
         Missing
       </span>
     )
@@ -1113,54 +1114,56 @@ function SessionFilesPanel() {
               return (
               <div
                 key={file.id}
-                className="group flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-overlay transition-colors"
+                className="group flex items-start gap-2 px-2.5 py-2 rounded-lg hover:bg-overlay transition-colors"
               >
-                <FileKindGlyph file={file} size={16} />
+                <span className="mt-0.5"><FileKindGlyph file={file} size={16} /></span>
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <p className="text-[12px] font-medium text-ink truncate">{file.filename}</p>
-                    {isCreatedFile(file) && <NewBadge compact />}
-                    {!isCreatedFile(file) && isEditedFile(file) && (
-                      <span className="flex items-center gap-1 text-[9px] font-medium px-1.5 py-0.5 bg-success/10 text-success border border-success/20 rounded-md shrink-0">
-                        <span className="w-1.5 h-1.5 rounded-full bg-success inline-block" /> Edited
-                      </span>
-                    )}
-                    <DiskStateBadge state={file.disk_state} />
-                    {staged && (staged.added > 0 || staged.removed > 0) ? (
-                      <span className="flex items-center gap-1 text-[9px] font-medium px-1.5 py-0.5 bg-overlay text-muted border border-border rounded-md">
-                        {staged.added > 0 && <span className="text-success">+{staged.added}</span>}
-                        {staged.removed > 0 && <span className="text-danger">−{staged.removed}</span>}
-                      </span>
-                    ) : (
-                      <DiffStatsBadge fileId={file.id} />
-                    )}
-                  </div>
-                  {file.lines > 0 && (
-                    <p className="text-[10px] text-faint">{file.lines} lines{file.symbol_count > 0 ? ` · ${file.symbol_count} symbols` : ''}</p>
+                  <p className="text-[12px] font-medium text-ink [overflow-wrap:anywhere]" title={file.repo_path || file.filename}>{file.filename}</p>
+                  {(file.lines > 0 || isCreatedFile(file) || isEditedFile(file) || !!file.disk_state || (staged && (staged.added > 0 || staged.removed > 0)) || !file.id.startsWith('staged:')) && (
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-0.5">
+                      {isCreatedFile(file) && <NewBadge compact />}
+                      {!isCreatedFile(file) && isEditedFile(file) && (
+                        <span className="flex items-center gap-1 whitespace-nowrap text-[9px] font-medium px-1.5 py-0.5 bg-success/10 text-success border border-success/20 rounded-md shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-success inline-block" /> Edited
+                        </span>
+                      )}
+                      <DiskStateBadge state={file.disk_state} />
+                      {staged && (staged.added > 0 || staged.removed > 0) ? (
+                        <span className="flex items-center gap-1 whitespace-nowrap text-[9px] font-medium px-1.5 py-0.5 bg-overlay text-muted border border-border rounded-md">
+                          {staged.added > 0 && <span className="text-success">+{staged.added}</span>}
+                          {staged.removed > 0 && <span className="text-danger">−{staged.removed}</span>}
+                        </span>
+                      ) : (
+                        <DiffStatsBadge fileId={file.id} />
+                      )}
+                      {fileMetaLabel(file.lines, file.symbol_count) && (
+                        <span className="text-[10px] text-faint whitespace-nowrap">{fileMetaLabel(file.lines, file.symbol_count)}</span>
+                      )}
+                      {!file.id.startsWith('staged:') && (
+                        <span className="ml-auto flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+                          {isSpreadsheetFile(file) && activeSessions && (
+                            <button
+                              type="button"
+                              onClick={() => setDatalabFile(file)}
+                              className="text-[10px] font-medium px-1.5 py-0.5 rounded-md text-accent border border-accent/25 hover:bg-accent/10 transition-all flex-shrink-0"
+                              title="Edit with DataLab"
+                            >DataLab</button>
+                          )}
+                          <button
+                            onClick={() => handleDownload(file)}
+                            className="text-faint hover:text-accent transition-all flex-shrink-0"
+                            title="Download file"
+                          ><Download sx={{ fontSize: 14 }} /></button>
+                          <button
+                            onClick={() => { void handleRemove(file) }}
+                            className="text-faint hover:text-red-400 transition-all flex-shrink-0"
+                            title="Remove from chat"
+                          ><Close sx={{ fontSize: 13 }} /></button>
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
-                {!file.id.startsWith('staged:') && isSpreadsheetFile(file) && activeSessions && (
-                  <button
-                    type="button"
-                    onClick={() => setDatalabFile(file)}
-                    className="opacity-0 group-hover:opacity-100 text-[10px] font-medium px-1.5 py-0.5 rounded-md text-accent border border-accent/25 hover:bg-accent/10 transition-all flex-shrink-0"
-                    title="Edit with DataLab"
-                  >DataLab</button>
-                )}
-                {!file.id.startsWith('staged:') && (
-                  <button
-                    onClick={() => handleDownload(file)}
-                    className="opacity-0 group-hover:opacity-100 text-faint hover:text-accent transition-all flex-shrink-0"
-                    title="Download file"
-                  ><Download sx={{ fontSize: 14 }} /></button>
-                )}
-                {!file.id.startsWith('staged:') && (
-                  <button
-                    onClick={() => { void handleRemove(file) }}
-                    className="opacity-0 group-hover:opacity-100 text-faint hover:text-red-400 transition-all flex-shrink-0"
-                    title="Remove from chat"
-                  ><Close sx={{ fontSize: 13 }} /></button>
-                )}
               </div>
               )
             })}
