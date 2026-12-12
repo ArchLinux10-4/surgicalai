@@ -14,7 +14,7 @@ export function BrowserFrame({ url, frameKey }: Props) {
   const src = url || 'about:blank'
 
   return (
-    <div className="relative flex flex-1 min-h-0 min-w-0 items-center justify-center bg-[#0c0e12]">
+    <div className="relative flex flex-1 min-h-0 min-w-0 items-center justify-center bg-base">
       <div
         className="relative flex h-full w-full items-center justify-center"
         style={fixed
