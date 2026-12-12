@@ -29,6 +29,11 @@ def _result(text, marker=True):
     return body + ("\nContinue." if marker else "")
 
 
+def test_default_mode_acts(monkeypatch):
+    monkeypatch.delenv("CONTEXT_GUARD", raising=False)
+    assert cg.guard_mode() == "1"
+
+
 def test_window_lookup():
     assert cg.context_window("claude-opus-4-8") == (1_000_000, True)
     assert cg.context_window("claude-opus-4-5") == (200_000, False)
