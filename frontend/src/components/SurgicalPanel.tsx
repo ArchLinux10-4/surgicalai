@@ -82,6 +82,7 @@ function ChangeCard({ change, onApply, onReject, applied }: {
 }) {
   const [expanded, setExpanded] = useState(false)
   const { activeFile, workspacePath } = useAppStore()
+  const low = change.confidence != null && change.confidence < 5
 
   return (
     <div style={{ border: `1px solid ${applied ? C.success : C.border}`, borderRadius: '8px', marginBottom: '12px', overflow: 'hidden', background: C.aiBg }}>
@@ -99,7 +100,7 @@ function ChangeCard({ change, onApply, onReject, applied }: {
             <span style={{ fontSize: '11px', color: C.accent, background: 'rgb(var(--c-accent) / 0.12)', padding: '1px 6px', borderRadius: '4px' }}>
               {change.symbol.symbol_type}
             </span>
-            <ConfidenceBadge score={change.confidence} />
+            {change.confidence != null && <ConfidenceBadge score={change.confidence} />}
             {applied && <span style={{ fontSize: '11px', color: C.success }}>✓ Applied</span>}
           </div>
           <div style={{ fontSize: '12px', color: C.muted }}>{change.description}</div>
@@ -117,11 +118,11 @@ function ChangeCard({ change, onApply, onReject, applied }: {
             </button>
             <button
               onClick={() => onApply(change.id)}
-              disabled={change.confidence < 5}
+              disabled={low}
               style={{
                 background: C.success, border: 'none', color: 'rgb(var(--c-base))',
-                borderRadius: '4px', padding: '4px 10px', cursor: change.confidence < 5 ? 'not-allowed' : 'pointer',
-                fontSize: '12px', fontWeight: 600, opacity: change.confidence < 5 ? 0.5 : 1
+                borderRadius: '4px', padding: '4px 10px', cursor: low ? 'not-allowed' : 'pointer',
+                fontSize: '12px', fontWeight: 600, opacity: low ? 0.5 : 1
               }}
             >
               ✓ Apply

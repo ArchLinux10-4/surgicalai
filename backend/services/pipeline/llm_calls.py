@@ -222,7 +222,12 @@ async def _safe_claude_call(aclient_inst, *, model: str,
 # (cyber, bio, frontier_llm, reasoning_extraction, general_harms). A decline is
 # HTTP 200 with stop_reason "refusal", so it never raises — QA callers must
 # check for it explicitly or they would parse the refusal text as a verdict.
-_QA_REFUSAL_FALLBACK_MODEL = "claude-sonnet-5"
+def _qa_refusal_fallback_model() -> str:
+    from services.model_roles import model_for
+    return model_for("qa_refusal_fallback")
+
+
+_QA_REFUSAL_FALLBACK_MODEL = _qa_refusal_fallback_model()
 
 
 class _QARefusalError(ValueError):
@@ -235,8 +240,10 @@ def _is_refusal_response(msg) -> bool:
 
 
 async def _safe_claude_call_refusal_fallback(aclient_inst, *, model: str,
-                                             fallback_model: str = _QA_REFUSAL_FALLBACK_MODEL,
+                                             fallback_model: str | None = None,
                                              **kwargs):
+    if fallback_model is None:
+        fallback_model = _qa_refusal_fallback_model()
     """``_safe_claude_call`` that retries once on ``fallback_model`` after a refusal.
 
     Returns the fallback response, or the original refusal when the fallback is

@@ -16,10 +16,9 @@ point is a single dispatch check added in backend/routers/chat.py.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import AsyncIterator, Optional
-
-from database import get_db_ctx
 
 from .offline_client import (
     ollama_chat_stream,
@@ -262,50 +261,36 @@ async def _run_offline_edit(
         lines = rewritten.split("\n")
         rewritten = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
 
+    # ── Save rewritten file via the versioned save helper (with history snapshot) ──
+    file_id = target_file.get("id")
+    saved = False
+    if file_id:
+        try:
+            from routers.session_files import _update_session_file_impl
+            save_result = await asyncio.to_thread(
+                _update_session_file_impl, session_id, file_id, rewritten,
+                "Offline rewrite",
+            )
+            saved = bool(save_result.get("ok"))
+            if saved:
+                _dlog("offline_edit_saved", session_id=session_id, user_id=user_id,
+                      filename=filename, file_id=file_id, new_lines=len(rewritten.splitlines()))
+        except Exception as exc:
+            _dlog("offline_edit_save_error", session_id=session_id, user_id=user_id,
+                  filename=filename, error=str(exc))
+
     if truncated:
         _dlog("offline_edit_truncated", session_id=session_id, user_id=user_id, filename=filename,
               out_len=len(raw))
+        state = "was saved" if saved else "could NOT be saved"
         yield _sse({
             "type": "chat",
             "content": (
                 "\u26a0\ufe0f *The local model's response was cut off before finishing "
                 f"(file may be too large for a single pass). The partial rewrite of `{filename}` "
-                "has been saved \u2014 please review carefully and use Undo if needed.*\n\n"
+                f"{state} \u2014 please review carefully and use Undo if needed.*\n\n"
             ),
         })
-
-    # ── Save rewritten file to DB (with previous_content for undo) ──
-    file_id = target_file.get("id")
-    saved = False
-    if file_id:
-        try:
-            with get_db_ctx() as conn:
-                row = conn.execute(
-                    "SELECT content, updated_at FROM session_files WHERE id = ? AND session_id = ?",
-                    (file_id, session_id)
-                ).fetchone()
-                if row:
-                    prev_content = row["content"] if hasattr(row, "__getitem__") else row[0]
-                    row_updated_at = row["updated_at"] if hasattr(row, "__getitem__") else row[1]
-                    new_lines = len(rewritten.splitlines())
-                    conn.execute(
-                        "UPDATE session_files SET content = ?, previous_content = ?, lines = ?, "
-                        "edited = 1, updated_at = CURRENT_TIMESTAMP "
-                        "WHERE id = ? AND session_id = ? AND updated_at = ?",
-                        (rewritten, prev_content, new_lines, file_id, session_id, row_updated_at)
-                    )
-                    conn.commit()
-                    saved = True
-                    try:
-                        from services.repo_apply import maybe_auto_apply
-                        maybe_auto_apply(session_id, file_id)
-                    except Exception:
-                        pass
-                    _dlog("offline_edit_saved", session_id=session_id, user_id=user_id,
-                          filename=filename, file_id=file_id, new_lines=new_lines)
-        except Exception as exc:
-            _dlog("offline_edit_save_error", session_id=session_id, user_id=user_id,
-                  filename=filename, error=str(exc))
 
     if saved:
         body = (

@@ -22,7 +22,12 @@ MAX_QUERY_CHARS = 300
 MAX_RESULT_CHARS = 6000
 MAX_SOURCES = 8
 TIMEOUT_S = 45
-DEFAULT_MODEL = "gpt-4.1-mini"
+def _default_search_model() -> str:
+    from services.model_roles import model_for
+    return model_for("web_search")
+
+
+DEFAULT_MODEL = _default_search_model()
 
 CONTINUE_LINE = (
     "Use this to answer or continue the task. "

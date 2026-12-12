@@ -2441,6 +2441,11 @@ export function ChatPanel() {
           verdict: note.level, summary: note.message, machine_verified: !!note.machine_verified,
         })
       },
+      (event) => {
+        const id = String(event?.change_id || '')
+        if (!id) return
+        useAppStore.getState().setQaProgress(sessionId, id, event)
+      },
       () => { api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {}) },
     )
     abortMapRef.current.set(sessionId, ctrl)

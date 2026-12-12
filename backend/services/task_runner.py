@@ -501,6 +501,7 @@ async def _run_integration_qa(session_id: str, run_id: str, user_id: str):
                 lines.append(f"Result:\n{summary[:800]}")
         user_block = "\n".join(lines)
 
+        from services.model_roles import model_for
         from services.pipeline import _safe_claude_call_refusal_fallback
         from services.task_planner import _get_anthropic_key
         from anthropic import AsyncAnthropic
@@ -512,7 +513,7 @@ async def _run_integration_qa(session_id: str, run_id: str, user_id: str):
         # previous Sonnet if the safeguard classifiers decline.
         resp = await _safe_claude_call_refusal_fallback(
             client,
-            model="claude-sonnet-5-5",  # QA is always Sonnet 5.5 (matches pipeline QA sites)
+            model=model_for("qa_integration"),
             desired_text_tokens=4000,
             system=_INTEGRATION_QA_SYSTEM,
             messages=[{"role": "user", "content": user_block}],

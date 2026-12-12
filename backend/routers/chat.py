@@ -560,14 +560,15 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
                 from services.pipeline import _extract_claude_text
 
                 aclient = _AsyncAnthropic(api_key=anthropic_key)
+                from services.model_roles import model_for
                 resp = await aclient.messages.create(
-                    model="claude-sonnet-5",
+                    model=model_for("compaction"),
                     max_tokens=SUMMARY_MAX_TOKENS,
                     system=compact_prompt,
                     messages=[{"role": "user", "content": turns_text}],
                 )
                 new_chunk_summary = _extract_claude_text(resp)
-                used_model = "claude-sonnet-5"
+                used_model = model_for("compaction")
             elif openai_key:
                 from services.pipeline import rename_openai_max_tokens
                 client = _openai_mod.AsyncOpenAI(api_key=openai_key)
@@ -627,8 +628,9 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
                         from services.pipeline import _extract_claude_text
 
                         aclient2 = _AsyncAnthropic2(api_key=anthropic_key)
+                        from services.model_roles import model_for
                         meta_resp = await aclient2.messages.create(
-                            model="claude-sonnet-5",
+                            model=model_for("compaction"),
                             max_tokens=SUMMARY_META_MAX_TOKENS,
                             system=meta_prompt,
                             messages=[{"role": "user", "content": new_summary}],
@@ -1928,6 +1930,29 @@ async def smart_stream(req: dict, request: Request):
     # legacy toggle + "create tasks" phrase cue keep working unchanged.
     mode = _normalize_mode(req.get("mode"))
     current_user_id = getattr(request.state, "user_id", "") or ""
+    if session_id and mode in ("edit", "agent"):
+        try:
+            from services.plan_artifact import latest_plan_run, message_requests_plan_build
+            from services.build_supervisor import is_active
+            _latest = latest_plan_run(session_id)
+            _busy = bool(_latest and is_active(_latest["run_id"]))
+            _is_build_msg = message_requests_plan_build(message)
+        except Exception:
+            _busy, _is_build_msg = False, True
+        if _busy and not _is_build_msg:
+            async def _blocked():
+                yield "data: " + __import__("json").dumps({
+                    "type": "error",
+                    "content": (
+                        "A plan build is still running in this chat. "
+                        "Wait for it to finish or stop it, then send this again."
+                    ),
+                }) + "\n\n"
+                yield "data: " + __import__("json").dumps({"type": "done", "content": ""}) + "\n\n"
+            return StreamingResponse(
+                _blocked(), media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
 
     # v1.7: "research before editing" checkbox. Claude, GPT, and Grok, all modes.
     # Distinct from the global Ask/Plan `web_search_enabled` Settings toggle:

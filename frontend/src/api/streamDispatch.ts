@@ -43,6 +43,7 @@ export type StreamHandlers = {
   onPlan?: (event: any) => void
   onPhase?: (phase: string) => void
   onQaNote?: (note: any) => void
+  onQaProgress?: (event: any) => void
   onQaDone?: (event: any) => void
   onSessionFilesRefresh?: () => void
   setSteerLive: (live: boolean) => void
@@ -291,6 +292,9 @@ export function dispatchStreamChunk(chunk: StreamEvent, h: StreamHandlers) {
       return
     case 'qa_note':
       h.onQaNote?.(chunk)
+      return
+    case 'qa_progress':
+      h.onQaProgress?.(chunk)
       return
     case 'qa_done':
       h.onQaDone?.(chunk)

@@ -144,6 +144,48 @@ def test_qa_flags_still_emit_smart_result(plan_db, monkeypatch, qa_diff_first, q
     result = next(e for e in events if e.get("type") == "smart_result")
     body = json.loads(result["content"])
     assert body.get("changes_by_file"), body
+    final = json.loads([e for e in events if e.get("type") == "smart_result"][-1]["content"])
+    progress = " ".join(
+        e.get("content") or "" for e in events if e.get("type") == "progress"
+    )
+    for fd in (final.get("changes_by_file") or {}).values():
+        for ch in fd.get("changes") or []:
+            qa = ch.get("qa_result") or {}
+            if kind == "plan":
+                assert ch.get("confidence") is None
+                assert qa.get("verdict") == "skipped"
+                assert qa.get("skipped_reason") == "plan_build"
+            elif qa_enabled == "0":
+                assert ch.get("confidence") is None
+                assert qa.get("skipped_reason") == "off"
+            elif qa_diff_first == "0":
+                assert ch.get("confidence") == 9
+    if qa_enabled == "1" and kind == "edit" and qa_diff_first == "1":
+        notes = [e for e in events if e.get("type") == "qa_note"]
+        assert notes and all((n.get("qa_result") or {}).get("qa_score") == 9 for n in notes)
+    if kind == "plan" or qa_enabled == "0":
+        assert "Re-running QA" not in progress
+
+
+def test_missing_qa_score_is_not_a_number(plan_db, monkeypatch):
+    async def _no_score(**_kwargs):
+        return {"verdict": "safe", "summary": "no score", "import_issues": [],
+                "downstream_risks": [], "type_errors": [], "plan_deviation": "",
+                "risk_verdicts": []}
+    monkeypatch.setattr(pipeline, "run_qa_agent", _no_score)
+    _client, events = asyncio.run(_run(
+        monkeypatch,
+        "Change greet so it returns hello.",
+        [_edit("a.py", "greet", A_NEW)],
+        session_files=_files()[:1],
+        settings={"qa_enabled": "1", "qa_diff_first": "0", "qa_auto_fix_rounds": "0"},
+    ))
+    final = json.loads([e for e in events if e.get("type") == "smart_result"][-1]["content"])
+    changes = []
+    for fd in final["changes_by_file"].values():
+        changes.extend(fd["changes"])
+    assert changes
+    assert all(ch.get("confidence") is None for ch in changes)
 
 
 BIG_PLAN = """Fix greet in a large file.

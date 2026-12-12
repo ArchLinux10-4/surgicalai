@@ -4,6 +4,7 @@ import os as _os
 import json
 import re
 from database import get_setting
+from services.model_roles import model_for
 from .common import (
     AsyncAnthropic,
     _dlog,
@@ -24,6 +25,14 @@ from .prompts import (
     QA_CREATE_SYSTEM,
     QA_SYSTEM,
 )
+
+def _coerce_score(v):
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if 1 <= n <= 10 else None
+
 
 # QA correction rounds. Module-level on purpose: the diff-first block reads
 # this before the old in-function assignment, and plan builds always take
@@ -291,7 +300,7 @@ async def run_qa_for_changes(
         raw_text = ""
         try:
             aclient = AsyncAnthropic(api_key=anthropic_key)
-            _qa_model_legacy = get_setting("qa_model", "claude-sonnet-5-5") or "claude-sonnet-5-5"
+            _qa_model_legacy = model_for("qa")
             _dlog("qa_for_changes_call_config", model=_qa_model_legacy,
                   wrapper="safe_claude_call")
             response = await _safe_claude_call_refusal_fallback(
@@ -314,7 +323,7 @@ async def run_qa_for_changes(
                 _dlog("qa_for_changes_gpt_fallback", user_id=user_id)
                 _qa_oai_client = _get_client(user_id)  # per-user key isolation
                 _qa_oai_resp = api_call_with_retry(lambda: _qa_oai_client.chat.completions.create(
-                    model="gpt-4.1",
+                    model=model_for("qa_openai_fallback"),
                     messages=[
                         {"role": "system", "content": _QA_SYSTEM},
                         {"role": "user", "content": user_message},
@@ -370,11 +379,11 @@ async def _run_qa_for_new_file(file_result: dict, codebase_context: str, user_id
     try:
         _qa_aclient = AsyncAnthropic(api_key=_get_anthropic_key(user_id))
         _use_claude = True
-        _model = get_setting("qa_model", "claude-sonnet-5-5") or "claude-sonnet-5-5"
+        _model = model_for("qa")
     except Exception as _qc_key_err:
         _qa_aclient = None
         _use_claude = False
-        _model = "gpt-4.1"
+        _model = model_for("qa_openai_fallback")
         _dlog("qa_create_claude_fallback",
               reason=str(_qc_key_err)[:120], fallback_model=_model,
               user_id=user_id)
@@ -426,7 +435,7 @@ Run all 5 checks and return the JSON verdict."""
         data = json.loads(raw)
         return {
             "verdict":              data.get("verdict", "warning"),
-            "qa_score":             int(data.get("qa_score", 7)),
+            "qa_score":             _coerce_score(data.get("qa_score")),
             "summary":              data.get("summary", ""),
             "import_issues":        data.get("import_issues", []),
             "type_errors":          data.get("type_errors", []),
@@ -792,11 +801,11 @@ async def run_qa_agent(
     try:
         _qa_aclient = AsyncAnthropic(api_key=_get_anthropic_key(user_id))
         _qa_use_claude = True
-        _qa_model = get_setting("qa_model", "claude-sonnet-5-5") or "claude-sonnet-5-5"
+        _qa_model = model_for("qa")
     except Exception as _qa_key_err:
         _qa_aclient = None
         _qa_use_claude = False
-        _qa_model = get_setting("qa_model", "gpt-4.1") or "gpt-4.1"  # full GPT-4.1, not mini — QA must not be weakest link
+        _qa_model = model_for("qa_openai_fallback")
         _dlog("qa_agent_claude_fallback",
               session_id=session_id, reason=str(_qa_key_err)[:120],
               fallback_model=_qa_model, user_id=user_id)
@@ -1051,7 +1060,7 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
         result = {
             "verdict":          data.get("verdict", "warning"),
             "risk_verdicts":    data.get("risk_verdicts", []),
-            "qa_score":         int(data.get("qa_score", 7)),
+            "qa_score":         _coerce_score(data.get("qa_score")),
             "summary":          data.get("summary", ""),
             "import_issues":    data.get("import_issues", []),
             "downstream_risks": data.get("downstream_risks", []),

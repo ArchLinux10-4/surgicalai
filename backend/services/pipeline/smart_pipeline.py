@@ -7,6 +7,7 @@ import re
 import time
 import uuid
 from database import get_setting
+from services.model_roles import model_for
 from models.schemas import (
     ArchitectPlan,
     ChangeTarget,
@@ -68,6 +69,7 @@ from .llm_calls import (
     _iter_openai_stream_chunks,
     _record_ollama_stream_usage,
     _safe_claude_call,
+    _safe_claude_call_refusal_fallback,
     _safe_claude_call_sync,
     _should_use_ollama,
 )
@@ -573,7 +575,8 @@ def run_surgeon(
              Surgeon now sees the verdict on retry instead of receiving identical inputs.
     """
     client = _get_client(user_id)
-    surg_model = model or get_setting("surgeon_model", "claude-sonnet-5")
+    from services.model_roles import model_for
+    surg_model = model or get_setting("surgeon_model", model_for("surgeon"))
     temp = float(get_setting("temperature_surgeon", "0.1"))
     client = _get_client_for_model(surg_model, user_id)
 
@@ -2115,9 +2118,9 @@ async def analyze_and_plan_stream(
                                   fixes_so_far=len(_corr_changes))
                             try:
                                 if _agent_use_claude:
-                                    _corr_resp = await _safe_claude_call(
+                                    _corr_resp = await _safe_claude_call_refusal_fallback(
                                         AsyncAnthropic(api_key=anthropic_key),
-                                        model="claude-sonnet-5",
+                                        model=model_for("qa_correction"),
                                         desired_text_tokens=64000,
                                         system=CLAUDE_EDITOR_SYSTEM,
                                         messages=_fit_correction_messages(
@@ -2573,12 +2576,12 @@ async def analyze_and_plan_stream(
                         ]
                         if _agent_use_claude:
                             _dlog("correction_retry_call_config",
-                                  model="claude-sonnet-5",
+                                  model=model_for("qa_correction"),
                                   wrapper="safe_claude_call",
                                   session_id=session_id, user_id=user_id)
-                            _retry_resp = await _safe_claude_call(
+                            _retry_resp = await _safe_claude_call_refusal_fallback(
                                 AsyncAnthropic(api_key=anthropic_key),
-                                model="claude-sonnet-5",
+                                model=model_for("qa_correction"),
                                 desired_text_tokens=64000,
                                 system=CLAUDE_EDITOR_SYSTEM,
                                 messages=_retry_msgs,

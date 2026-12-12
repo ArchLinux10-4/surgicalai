@@ -50,6 +50,64 @@ def isolated_db(monkeypatch):
         shutil.rmtree(tmp_home, ignore_errors=True)
 
 
+def test_offline_edit_save_creates_snapshot_readable_history_and_undo(isolated_db, monkeypatch):
+    import asyncio
+    import inspect
+
+    from services.offline import offline_pipeline as op
+
+    database, session_files = isolated_db
+    session_id, file_id = "offline-s1", "offline-f1"
+    _seed_file(database, session_id, file_id, "app.py", "before")
+
+    monkeypatch.setattr(op, "get_offline_config", lambda: {"model": "qwen3.8:27b", "base_url": "x"})
+    monkeypatch.setattr("services.repo_apply.maybe_auto_apply", lambda *a, **k: None)
+
+    async def _once(*a, **k):
+        return {
+            "content": f"why\n{op.FILE_REWRITE_START}\nafter\n{op.FILE_REWRITE_END}",
+            "truncated": False,
+        }
+    monkeypatch.setattr(op, "ollama_chat_once", _once)
+
+    target_file = {"id": file_id, "filename": "app.py", "content": "before"}
+
+    async def _run_edit():
+        chunks = []
+        async for chunk in op._run_offline_edit(target_file, "rewrite the file", session_id, "u1"):
+            chunks.append(chunk)
+        return chunks
+
+    asyncio.run(_run_edit())
+
+    hist = session_files.search_file_version_history(session_id, "app.py", version="last")
+    assert hist["found"] is True
+    assert "before" in hist["content"] and "after" not in hist["content"]
+    with database.get_db_ctx() as conn:
+        row = conn.execute("SELECT content FROM session_files WHERE id = ?", (file_id,)).fetchone()
+    assert row["content"] == "after"
+
+    before_list = session_files.search_file_version_history(session_id, "app.py", view="list")["content"]
+    session_files.search_file_version_history(session_id, "app.py", query="before")
+    after_list = session_files.search_file_version_history(session_id, "app.py", view="list")["content"]
+    assert before_list == after_list
+
+    session_files.undo_session_file(session_id, file_id, request=fake_request())
+    with database.get_db_ctx() as conn:
+        row = conn.execute("SELECT content FROM session_files WHERE id = ?", (file_id,)).fetchone()
+    assert row["content"] == "before"
+
+    versions_before = session_files.search_file_version_history(session_id, "app.py", view="list")["content"]
+    monkeypatch.setattr(
+        "routers.session_files._update_session_file_impl", lambda *a, **k: {"ok": False},
+    )
+    fail_chunks = asyncio.run(_run_edit())
+    versions_after = session_files.search_file_version_history(session_id, "app.py", view="list")["content"]
+    assert versions_before == versions_after
+    assert not any("has been saved" in str(c) for c in fail_chunks)
+    assert any("Could not auto-save" in str(c) for c in fail_chunks)
+
+
 def _seed_file(database, session_id, file_id, filename, content):
     with database.get_db_ctx() as conn:
         conn.execute(
@@ -73,7 +131,7 @@ def test_no_history_returns_clear_not_found_message(isolated_db):
 
     result = session_files.search_file_version_history(session_id, "app.py")
     assert result["found"] is False
-    assert "never been edited" in result["message"]
+    assert "no saved historical versions" in result["message"]
 
 
 def test_no_query_returns_oldest_version_with_banner(isolated_db):
@@ -90,6 +148,7 @@ def test_no_query_returns_oldest_version_with_banner(isolated_db):
     assert "v1 ORIGINAL" in result["content"]
     assert "v3 CURRENT" not in result["content"], "must never return current content as 'original'"
     assert "HISTORICAL" in result["content"] and "NOT the current file" in result["content"]
+    assert "earliest saved version" in result["content"]
 
 
 def test_query_searches_across_all_versions_with_context(isolated_db):
@@ -286,7 +345,7 @@ def test_list_of_an_unedited_file_says_the_current_file_is_the_original(isolated
     _seed_file(database, "plain", "f", "app.py", "print('only')")
     result = session_files.search_file_version_history("plain", "app.py", view="list")
     assert result["found"] is False
-    assert "CURRENT file IS the original" in result["message"]
+    assert "no saved historical versions" in result["message"]
 
 
 def test_search_hit_names_its_version_number(isolated_db):

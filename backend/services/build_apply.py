@@ -129,6 +129,17 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
             modified = result.modified_content or file_content
 
             if result.applied_count > 0:
+                from services.write_gate import check_write
+                held = check_write(fn, file_content, modified)
+                if held:
+                    for ch in surgical:
+                        if ch.id and ch.id in file_ok:
+                            failed.append({
+                                "change_id": ch.id, "filename": fn,
+                                "symbol": _sym_name(ch),
+                                "code": "syntax_check_failed", "detail": held[:300],
+                            })
+                    continue
                 try:
                     _update_session_file_impl(session_id, file_id, modified, label=label)
                     applied_ids.extend(file_ok)
@@ -161,10 +172,23 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
                                         or row2.get("content")
                                         or ""
                                     )
-                                    _update_session_file_impl(
-                                        session_id, file_id, modified2, label=label,
+                                    held2 = check_write(
+                                        fn, row2.get("content") or "", modified2,
                                     )
-                                    applied_ids.extend(ok2)
+                                    if held2:
+                                        for ch in surgical:
+                                            if ch.id:
+                                                failed.append({
+                                                    "change_id": ch.id, "filename": fn,
+                                                    "symbol": _sym_name(ch),
+                                                    "code": "syntax_check_failed",
+                                                    "detail": held2[:300],
+                                                })
+                                    else:
+                                        _update_session_file_impl(
+                                            session_id, file_id, modified2, label=label,
+                                        )
+                                        applied_ids.extend(ok2)
                                 else:
                                     # Nothing newly applied; already_applied still counts.
                                     applied_ids.extend(
@@ -207,6 +231,14 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
             continue
         lang = str(item.get("language") or "")
         existing = _find_file_row(session_id, fn, "")
+        from services.write_gate import check_write
+        held = check_write(fn, existing["content"] if existing else None, content)
+        if held:
+            failed.append({
+                "change_id": "", "filename": fn, "symbol": fn,
+                "code": "syntax_check_failed", "detail": held[:300],
+            })
+            continue
         try:
             if existing:
                 _update_session_file_impl(

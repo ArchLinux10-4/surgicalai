@@ -115,7 +115,9 @@ def _make_diff(original: str, new_code: str, symbol_path: str) -> str:
 # Helper: _apply_snippet_to_symbol  (SNIPPET / targeted edit support)
 # ---------------------------------------------------------------------------
 
-def _apply_snippet_to_symbol(symbol_code: str, old_code: str, new_code: str):
+def _apply_snippet_to_symbol(
+    symbol_code: str, old_code: str, new_code: str, lang_hint: str = "",
+):
     """
     Reconstruct a full symbol body from a *targeted* edit.
 
@@ -156,7 +158,7 @@ def _apply_snippet_to_symbol(symbol_code: str, old_code: str, new_code: str):
         finalize = globals().get("_finalize_snippet_apply")
         if finalize is None:
             return raw_result, True, why
-        return finalize(symbol_code, matched, new_code, raw_result, why)
+        return finalize(symbol_code, matched, new_code, raw_result, why, lang_hint)
 
     # 1. Exact verbatim
     cnt = symbol_code.count(old_code)
@@ -1887,6 +1889,37 @@ def _apply_line_targeted_fixes(
     return result_code, applied_count, skipped_count, details
 
 
+def _new_code_supplies_symbol_return(symbol_code: str, new_code: str) -> bool:
+    """True when the symbol ends in a return and new_code has one of its own.
+
+    That is a full-function rewrite: promoting to new_code drops the old tail
+    on purpose. A prefix edit that does not contain a return only replaces
+    old_code, and the splice must keep the tail.
+    """
+    last = ""
+    for ln in (symbol_code or "").splitlines():
+        if ln.strip():
+            last = ln.strip()
+    if not last.startswith("return"):
+        return False
+    return any(ln.strip().startswith("return") for ln in (new_code or "").splitlines())
+
+
+def _tail_missing_from_new(symbol_code: str, old_code: str, new_code: str) -> bool:
+    """True when old_code is a unique region of the symbol, something follows it,
+    and the symbol's last statement is not in new_code. Then new_code only
+    replaces old_code; it is not a full re-emit of the symbol."""
+    if not symbol_code or not old_code or symbol_code.count(old_code) != 1:
+        return False
+    after = symbol_code[symbol_code.find(old_code) + len(old_code):]
+    tail = [ln.strip() for ln in after.splitlines() if ln.strip()]
+    return bool(tail) and tail[-1] not in new_code
+
+
+_NON_MARKUP_EXT = (".py", ".go", ".rs", ".java", ".rb", ".c", ".cc", ".cpp", ".h",
+                   ".hpp", ".cs", ".kt", ".swift", ".sh", ".sql")
+
+
 def _fragment_reason(symbol_code: str, new_code: str):
     """
     Detect a degenerate "fragment" edit.
@@ -2100,7 +2133,7 @@ def _html_jsx_closer_counts(code: str) -> dict:
     return counts
 
 
-def _delimiter_parity_reason(old_code: str, new_code: str):
+def _delimiter_parity_reason(old_code: str, new_code: str, lang_hint: str = ""):
     """
     old↔new delimiter parity for braces and HTML/JSX tags.
 
@@ -2118,6 +2151,9 @@ def _delimiter_parity_reason(old_code: str, new_code: str):
             f"old_code/new_code must cover the same region "
             f"(or omit old_code for a full-symbol rewrite)"
         )
+    # Angle brackets inside Python/Go/etc. strings are not HTML tags.
+    if (lang_hint or "").lower().endswith(_NON_MARKUP_EXT):
+        return None
     on = _html_jsx_tag_nets(old_code)
     nn = _html_jsx_tag_nets(new_code)
     for name in sorted(set(on) | set(nn)):
@@ -2212,6 +2248,7 @@ def _finalize_snippet_apply(
     new_code: str,
     result: str,
     match_reason: str,
+    lang_hint: str = "",
 ):
     """
     Post-splice structural gate + gated full-symbol promotion.
@@ -2220,7 +2257,7 @@ def _finalize_snippet_apply(
     """
     failures = []
     for reason in (
-        _delimiter_parity_reason(old_code, new_code),
+        _delimiter_parity_reason(old_code, new_code, lang_hint),
         _superseded_tail_reason(symbol_code, old_code, new_code),
         _post_splice_structure_reason(symbol_code, result),
     ):
@@ -2228,7 +2265,20 @@ def _finalize_snippet_apply(
             failures.append(reason)
     if not failures:
         return result, True, match_reason
-
+    tail_lost = _tail_missing_from_new(symbol_code, old_code, new_code)
+    only_prefix = (
+        len(failures) == 1
+        and failures[0].startswith("superseded_tail: prefix old_code")
+    )
+    supplies_return = _new_code_supplies_symbol_return(symbol_code, new_code)
+    if only_prefix and tail_lost and not supplies_return:
+        # new_code replaces only old_code; the splice already keeps the tail.
+        return result, True, "prefix_splice_kept_tail"
+    if tail_lost and not supplies_return:
+        return None, False, (
+            f"{failures[0]} - promotion refused: new_code does not contain the "
+            f"symbol's last statement, so it is not a full replacement"
+        )
     frag = _fragment_reason(symbol_code, new_code)
     if frag is None:
         return (

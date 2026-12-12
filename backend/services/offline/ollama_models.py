@@ -54,6 +54,18 @@ def tools_supported(model: str) -> bool:
     return bool(entry and entry.tools)
 
 
+_HISTORY_TOOL_TAGS = frozenset({"qwen3.8:27b"})
+
+
+def history_tool_supported(model: str) -> bool:
+    # Scoped to one tag for this release; other models keep today's tool set.
+    raw = (model or "").strip()
+    if raw.lower().startswith("ollama:"):
+        raw = raw[len("ollama:"):].strip()
+    entry = lookup(raw)
+    return bool(entry and entry.tools and entry.id in _HISTORY_TOOL_TAGS)
+
+
 def offline_model_choices(installed_names):
     """Models the chat picker can select while offline mode is on.
 

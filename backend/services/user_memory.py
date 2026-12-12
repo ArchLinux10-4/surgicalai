@@ -157,6 +157,7 @@ async def _extract_and_save(user_id: str, session_id: str, user_text: str, assis
         )
         anthropic_key = _resolve_chat_key(user_id, "anthropic")
         openai_key = _resolve_chat_key(user_id, "openai")
+        from services.model_roles import model_for
         new_text = ""
         if anthropic_key:
             from anthropic import AsyncAnthropic
@@ -164,7 +165,7 @@ async def _extract_and_save(user_id: str, session_id: str, user_text: str, assis
 
             client = AsyncAnthropic(api_key=anthropic_key)
             resp = await client.messages.create(
-                model="claude-sonnet-5",
+                model=model_for("memory"),
                 max_tokens=800,
                 system=_EXTRACT_SYSTEM,
                 messages=[{"role": "user", "content": turn}],
@@ -175,12 +176,12 @@ async def _extract_and_save(user_id: str, session_id: str, user_text: str, assis
             from services.pipeline import rename_openai_max_tokens
             client = openai.AsyncOpenAI(api_key=openai_key)
             resp = await client.chat.completions.create(
-                model="gpt-4.1-mini",
+                model=model_for("memory_openai"),
                 messages=[
                     {"role": "system", "content": _EXTRACT_SYSTEM},
                     {"role": "user", "content": turn},
                 ],
-                **rename_openai_max_tokens({"max_tokens": 800}, "gpt-4.1-mini"),
+                **rename_openai_max_tokens({"max_tokens": 800}, model_for("memory_openai")),
             )
             new_text = resp.choices[0].message.content or ""
         else:

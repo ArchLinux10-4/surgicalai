@@ -68,7 +68,7 @@ def test_gpt_correction_module_uses_dependency_injection_no_pipeline_import():
     ("_retry_truncated_edit", 1),
     ("_retry_truncated_newfile", 1),
     ("_execute_single_edit", 1),
-    ("_safe_claude_call", 6),
+    ("_safe_claude_call_refusal_fallback", 6),
 ])
 def test_every_claude_only_call_site_has_aclient_none_guard(callable_name, expected_calls):
     """For every known hardcoded-Claude correction call, there must be a
@@ -98,7 +98,7 @@ def test_every_claude_only_call_site_has_aclient_none_guard(callable_name, expec
 
     guard_count = scoped_src.count("if aclient is not None:")
     fallback_import_count = scoped_src.count("from services.gpt_correction import")
-    assert guard_count >= expected_calls if callable_name == "_safe_claude_call" else True
+    assert guard_count >= expected_calls if "claude_call" in callable_name else True
     assert fallback_import_count > 0, "no GPT fallback import found in run_natural_pipeline_stream"
 
 

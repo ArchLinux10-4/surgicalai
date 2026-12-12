@@ -55,6 +55,7 @@ export const STREAM_EVENT_TYPES = [
   'process_update',
   'progress',
   'qa_note',
+  'qa_progress',
   'qa_done',
   'result',
   'session_files_refresh',

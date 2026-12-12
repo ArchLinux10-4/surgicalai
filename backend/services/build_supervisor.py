@@ -22,6 +22,44 @@ _TRUTHY = ("1", "true", "on", "yes")
 APPLY_FAIL_REASON = "The file changed since this edit was generated."
 
 
+def _fail_reason(fail: dict) -> str:
+    if fail.get("code") == "syntax_check_failed":
+        return (
+            "Not written: it would leave a syntax error "
+            f"({(fail.get('detail') or '')[:160]})."
+        )
+    return APPLY_FAIL_REASON
+
+
+def _drop_held_changes(parsed: dict, apply_out: dict) -> None:
+    """Remove edits the write gate refused so coverage does not mark them done."""
+    if not isinstance(parsed, dict):
+        return
+    failed = apply_out.get("failed") or []
+    held_ids = {
+        f.get("change_id") for f in failed
+        if f.get("code") == "syntax_check_failed" and f.get("change_id")
+    }
+    held_files = {
+        f.get("filename") for f in failed
+        if f.get("code") == "syntax_check_failed" and not f.get("change_id")
+    }
+    if held_ids:
+        by_file = parsed.get("changes_by_file") or {}
+        if isinstance(by_file, dict):
+            for fd in by_file.values():
+                if isinstance(fd, dict) and isinstance(fd.get("changes"), list):
+                    fd["changes"] = [
+                        c for c in fd["changes"]
+                        if not (isinstance(c, dict) and c.get("id") in held_ids)
+                    ]
+    if held_files and isinstance(parsed.get("new_files"), list):
+        parsed["new_files"] = [
+            nf for nf in parsed["new_files"]
+            if not (isinstance(nf, dict) and nf.get("filename") in held_files)
+        ]
+
+
 def build_continuation_enabled() -> bool:
     try:
         from database import get_setting
@@ -235,6 +273,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
     steps = list(initial_steps)
     zero_progress_streak = 0
     segment_keys_all: set[tuple[str, str]] = set()
+    baseline: dict[str, str] = {}
+    touched: set[str] = set()
     poll = 0
     failed = False
 
@@ -257,6 +297,12 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 load_plan_context,
                 session_id, user_id, _load_effective_memory, attach_user_memory,
             )
+            if seg_i == 0:
+                baseline = {
+                    f["filename"]: f.get("content") or ""
+                    for f in (ctx.get("session_files") or [])
+                    if isinstance(f, dict) and f.get("filename")
+                }
             activated = activate_first_plan_step(session_id, run_id)
             await _emit_async(run, {
                 "type": "plan_updated",
@@ -358,12 +404,13 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     apply_out = apply_segment_result(
                         session_id, parsed, label="Build segment (credit pause)",
                     )
+                    _drop_held_changes(parsed, apply_out)
                     for fail in apply_out.get("failed") or []:
                         skips = list(parsed.get("skipped_changes") or [])
                         skips.append({
                             "filename": fail.get("filename") or "",
                             "symbol": fail.get("symbol") or "",
-                            "reason": APPLY_FAIL_REASON,
+                            "reason": _fail_reason(fail),
                         })
                         parsed["skipped_changes"] = skips
                     cov = compute_plan_coverage(steps, parsed)
@@ -402,20 +449,28 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 session_id, parsed, label=f"Build segment {run.segment}",
             )
             try:
-                from services.build_syntax_check import syntax_notes
+                from services.build_syntax_check import _filenames_from_parsed, syntax_notes
+                touched.update(_filenames_from_parsed(parsed))
                 _syn = syntax_notes(session_id, parsed, ctx["session_files"])
                 if _syn:
                     collected.append("\n\n**Syntax check**\n" + _syn)
             except Exception:
                 pass
+            _drop_held_changes(parsed, apply_out)
             for fail in apply_out.get("failed") or []:
                 skips = list(parsed.get("skipped_changes") or [])
                 skips.append({
                     "filename": fail.get("filename") or "",
                     "symbol": fail.get("symbol") or "",
-                    "reason": APPLY_FAIL_REASON,
+                    "reason": _fail_reason(fail),
                 })
                 parsed["skipped_changes"] = skips
+
+            try:
+                from services.plan_build_qa import run_segment_qa
+                await run_segment_qa(session_id, user_id, parsed)
+            except Exception:
+                pass
 
             if run.stop:
                 cov = coverage_after_crash(steps, parsed, "Stopped by you")
@@ -456,6 +511,35 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             steps = follow_on_steps(session_id, run_id, eligible_keys=eligible)
             if not steps:
                 break
+
+        try:
+            from services.build_apply import _find_file_row
+            from services.preflight import collect_issues, _only_new
+            notes = []
+            for fn in sorted(touched):
+                if not fn.endswith(".py"):
+                    continue
+                row = _find_file_row(session_id, fn)
+                if not row:
+                    continue
+                now = [
+                    i for i in collect_issues(row["content"] or "", fn)
+                    if i.get("check") == "pyflakes"
+                ]
+                was = collect_issues(baseline.get(fn, ""), fn) if fn in baseline else []
+                was_py = [w for w in was if w.get("check") == "pyflakes"]
+                for i in _only_new(was_py, now)[:5]:
+                    notes.append(
+                        f"- {fn}:{i.get('line') or '?'} {(i.get('message') or '').strip(': ')}"
+                    )
+            if notes:
+                await _publish_segment(
+                    run,
+                    {"changes_by_file": {}, "new_files": []},
+                    ["**Build verification**\nNew problems in the finished files:\n" + "\n".join(notes)],
+                )
+        except Exception:
+            pass
 
         tasks = _plan_tasks(session_id, run_id)
         if not failed:
