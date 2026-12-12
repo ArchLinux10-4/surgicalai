@@ -235,10 +235,7 @@ def execute_plans_request(user_id: str, payload: dict) -> str:
         plan = get_owned_plan(user_id, str((payload or {}).get("plan_id") or ""))
         if not plan:
             return "No such plan."
-        from services.plan_artifact import PLAN_MARKDOWN_PROMPT_CAP
         md = plan.get("markdown") or ""
-        if len(md) > PLAN_MARKDOWN_PROMPT_CAP:
-            md = md[:PLAN_MARKDOWN_PROMPT_CAP] + "\n\n…(plan truncated for prompt size)"
         title = plan.get("title") or "Plan"
         return f"[{title}](#plan/{plan['id']})\n\n{md}"
     query = "" if action == "list" else str((payload or {}).get("query") or "")

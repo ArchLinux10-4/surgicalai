@@ -29,10 +29,6 @@ def plan_body_present(text: str) -> bool:
     markdown heading. Headings inside fences (code comments) do not count."""
     return _BODY_HEADING_RE.search(_ANY_FENCE_RE.sub("", text or "")) is not None
 
-# Cap so one huge plan cannot blow the prompt (outside the 4000-char history trim).
-PLAN_MARKDOWN_PROMPT_CAP = 48_000
-
-
 def parse_implementation_plan(text: str) -> list[dict] | None:
     """Return normalized steps or None if the fence is missing/invalid.
 
@@ -595,15 +591,13 @@ def upsert_session_plan(
 
 
 def current_plan_markdown_for_prompt(session_id: str) -> str:
-    """Full saved plan markdown for Plan / Implement injection (capped)."""
+    """Full saved plan markdown for Plan / Implement injection."""
     row = load_session_plan(session_id)
     if not row:
         return ""
     md = (row.get("markdown") or "").strip()
     if not md:
         return ""
-    if len(md) > PLAN_MARKDOWN_PROMPT_CAP:
-        md = md[:PLAN_MARKDOWN_PROMPT_CAP] + "\n\n…(plan truncated for prompt size)"
     ver = row.get("version") or 1
     title = row.get("title") or "Plan"
     return (
