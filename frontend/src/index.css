@@ -112,6 +112,10 @@
 /* ── Assistant prose ───────────────────────────────── */
 .assistant-prose { max-width: 68ch; }
 .assistant-prose-compact { max-width: none; }
+.plan-doc-prose { font-size: 15px; line-height: 1.65; }
+.plan-doc-prose h1 { font-size: 1.65rem; line-height: 1.25; font-weight: 650; margin-top: 0.15rem; }
+.plan-doc-prose h2 { font-size: 1.2rem; margin-top: 1.4rem; }
+.plan-doc-prose h3 { font-size: 1.05rem; }
 .assistant-prose.is-streaming > :last-child::after {
   content: "";
   display: inline-block;

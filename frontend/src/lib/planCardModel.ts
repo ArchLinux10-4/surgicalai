@@ -8,6 +8,17 @@ export function planBody(markdown: string): string {
   return stripInternalTags(markdown || '').trim()
 }
 
+/** Body under the document title. Drops a leading heading that repeats the title. */
+export function planDocumentBody(markdown: string, title: string): string {
+  const body = planBody(markdown)
+  const match = body.match(/^#\s+([^\n]+)\n*/)
+  if (!match) return body
+  const heading = match[1].replace(/\s+#+\s*$/, '').trim()
+  const wanted = (title || '').trim()
+  if (!wanted || heading.toLowerCase() !== wanted.toLowerCase()) return body
+  return body.slice(match[0].length).trim()
+}
+
 function normalizeText(text: string): string {
   return (text || '').replace(/\s+/g, ' ').trim()
 }

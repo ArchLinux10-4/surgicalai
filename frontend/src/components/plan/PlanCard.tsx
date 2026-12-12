@@ -25,7 +25,7 @@ function basename(path: string): string {
   return p.split(/[/\\]/).pop() || p
 }
 
-function RowIcon({ state }: { state: ReturnType<typeof rowState> }) {
+export function RowIcon({ state }: { state: ReturnType<typeof rowState> }) {
   if (state === 'done') {
     return (
       <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center" aria-label="Done">
@@ -56,7 +56,7 @@ function RowIcon({ state }: { state: ReturnType<typeof rowState> }) {
   )
 }
 
-function TodoRow({ task, phase }: { task: PlanTask; phase: string }) {
+export function TodoRow({ task, phase }: { task: PlanTask; phase: string }) {
   const state = rowState(task, phase as any)
   const note = rowNote(task, state)
   const file = basename(task.filename)

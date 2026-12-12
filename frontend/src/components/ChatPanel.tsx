@@ -24,8 +24,11 @@ const NO_PASTED: PastedBlock[] = []
 const NO_QUEUE: SteerQueueItem[] = []
 import { refreshRepoBranch } from './GitTerminalDock'
 import { AgentMissionControl } from './AgentMissionControl'
-import { PlanTab } from './plan/PlanTab'
 import { PlanSearchPopover } from './plan/PlanSearchPopover'
+import { PlanSplit } from './plan/PlanWorkspace'
+import { AgentTimeline } from './plan/AgentTimeline'
+import { focusPlanSession } from '../lib/openPlan'
+import { planTabAfterSessionSwitch } from '../lib/planView'
 import { usePlanTabPersistence } from './plan/usePlanTabPersistence'
 import { emptyPlanSlice, sliceFromPayload } from '../lib/planSlices'
 import { ChangesStatusBar } from './ChangesStatusBar'
@@ -193,7 +196,7 @@ function CompactMarkerChip({ msg }: { msg: any }) {
   )
 }
 
-function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { msg: any; sessionId: string; onRetryWithQA?: (reportText: string) => void; supersededKey?: string }) {
+function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order = 'stack' }: { msg: any; sessionId: string; onRetryWithQA?: (reportText: string) => void; supersededKey?: string; order?: 'stack' | 'cursor' }) {
   const planSlice = useAppStore((s) => s.plansBySession[sessionId])
   const planMarkdown = planSlice?.markdown || ''
   const planTitle = planSlice?.title || 'Plan'
@@ -264,6 +267,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { ms
               if (!id) return
               const result = useAppStore.getState().openPlanTab(id)
               if (result === 'full') toast.info('Close a plan tab first (5 max)')
+              else void focusPlanSession(id)
             }}
           >
             Open plan
@@ -313,6 +317,14 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { ms
         {/* Tool trail persists with the message. Older history without one keeps the step list. */}
         {(msg._tools?.length || msg._thinking || (msg._steps && msg._steps.filter((s: string) => s !== 'Thinking...').length > 0)) && (
           <div className="mb-3 space-y-1">
+            {order === 'cursor' && msg._thinking ? (
+              <ThinkingBlock
+                text={msg._thinking}
+                isStreaming={false}
+                sessionId={sessionId}
+                label={`${modelFamily(msg._model).name} reasoning`}
+              />
+            ) : null}
             {msg._tools?.length ? (
               <ToolActivityFeed mode="done" rows={msg._tools} model={msg._model} wallMs={(msg as any)._turn_ms || turnWallMs(msg.created_at, msg._tools)} />
             ) : null}
@@ -322,14 +334,14 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { ms
             {msg._steps && !msg._tools?.length && !(isSurgical || isNaturalResult) && (
               <PersistentSteps steps={msg._steps} />
             )}
-            {msg._thinking && (
+            {order !== 'cursor' && msg._thinking ? (
               <ThinkingBlock
                 text={msg._thinking}
                 isStreaming={false}
                 sessionId={sessionId}
                 label={`${modelFamily(msg._model).name} reasoning`}
               />
-            )}
+            ) : null}
           </div>
         )}
         <SourcesRow sources={msg._sources} />
@@ -446,6 +458,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '' }: { ms
 const Message = React.memo(MessageImpl, (prev, next) => (
   prev.sessionId === next.sessionId
   && prev.onRetryWithQA === next.onRetryWithQA
+  && prev.order === next.order
   && prev.msg.id === next.msg.id
   && prev.msg.content === next.msg.content
   && prev.msg.metadata === next.msg.metadata
@@ -1013,7 +1026,9 @@ export function ChatPanel() {
   // Open tabs stay; the view returns to this chat.
   useEffect(() => {
     useAppStore.getState().clearPendingPlanQuestions()
-    useAppStore.setState((s) => ({ planTabs: { ...s.planTabs, activeId: null } }))
+    useAppStore.setState((s) => ({
+      planTabs: planTabAfterSessionSwitch(s.planTabs, s.planMeta, activeSessions),
+    }))
   }, [activeSessions])
 
   // Hydrate this chat's plan without touching plans opened from other chats.
@@ -1308,6 +1323,8 @@ export function ChatPanel() {
   }
 
   const queueStreamingText = (sid: string, text: string) => {
+    const prev = useAppStore.getState().streamingSessions[sid]?.streamingMessage || ''
+    if (text.length >= prev.length) useAppStore.getState().noteTimelineText(sid, prev.length)
     pendingStreamRef.current.set(sid, text)
     if (tokenRafRef.current) return
     tokenRafRef.current = requestAnimationFrame(() => {
@@ -2145,13 +2162,16 @@ export function ChatPanel() {
         if (useAppStore.getState().activeSessions !== sessionId) return
         if (phase === 'start') {
           setIsThinking(true)
+          useAppStore.getState().noteTimelineThinking(sessionId, 'start')
           if (thinkingTextRef.current) {
             queueThinkingText(thinkingTextRef.current + '\n\n---\n\n')
           }
         } else if (phase === 'delta') {
           queueThinkingText(thinkingTextRef.current + thinkToken)
+          useAppStore.getState().noteTimelineThinking(sessionId, 'delta', thinkToken)
         } else if (phase === 'end') {
           setIsThinking(false)
+          useAppStore.getState().noteTimelineThinking(sessionId, 'end')
         }
       },
       // onCompacting — the persisted __COMPACTION_EVENT__ row (see backend
@@ -3077,6 +3097,7 @@ export function ChatPanel() {
                       onClick={() => {
                         const result = openPlanTab(id)
                         if (result === 'full') toast.info('Close a plan tab first (5 max)')
+                        else void focusPlanSession(id)
                       }}
                       onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closePlanTab(id) } }}
                       className={`text-[12px] font-semibold px-2 py-0.5 rounded-md relative inline-flex items-center gap-1 max-w-[160px] shrink-0 ${selected ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
@@ -3352,14 +3373,11 @@ export function ChatPanel() {
 
       {view === 'browser' ? (
         <BrowserTab />
-      ) : view === 'plan' ? (
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <PlanTab planId={planTabs.activeId} />
-        </div>
       ) : (
+      <PlanSplit active={view === 'plan'} planId={planTabs.activeId}>
       <div className="relative flex-1 min-h-0 flex flex-col">
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto" style={{ overflowAnchor: 'none' }}>
-        {!isPlanRun ? <BuildRunHeader sessionId={activeSessions} /> : null}
+        {(view === 'plan' || !isPlanRun) ? <BuildRunHeader sessionId={activeSessions} /> : null}
         {messages.length === 0 && !isStreaming ? (
           <div className="min-h-full flex flex-col">
             <ChatEmptyState
@@ -3384,7 +3402,7 @@ export function ChatPanel() {
         ) : (
           <div ref={contentRef} className="min-h-full flex flex-col justify-end py-2">
             {messages.map((msg, i) => (
-              <Message key={msg.id || i} msg={msg} sessionId={msg.session_id || activeSessions || ''} onRetryWithQA={stableSend} supersededKey={supersededKeysByMessage(messages)[msg.id] || ''} />
+              <Message key={msg.id || i} msg={msg} sessionId={msg.session_id || activeSessions || ''} onRetryWithQA={stableSend} supersededKey={supersededKeysByMessage(messages)[msg.id] || ''} order={view === 'plan' ? 'cursor' : 'stack'} />
             ))}
             {resumableRun && resumableRun.sid === activeSessions && !isStreaming && (
               <div className="mx-3 mb-2 flex items-center justify-between gap-3 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 animate-slide-up">
@@ -3458,10 +3476,13 @@ export function ChatPanel() {
                 <InlineDiffCard result={provisionalEdits[activeSessions]} sessionId={activeSessions} />
               </div>
             )}
-            <BuildLiveStack sessionId={activeSessions} isStreaming={isStreaming} />
-            {isStreaming && (
+            {view !== 'plan' ? <BuildLiveStack sessionId={activeSessions} isStreaming={isStreaming} /> : null}
+            {isStreaming && view === 'plan' ? (
+              <AgentTimeline sessionId={activeSessions || ''} content={streamingMessage} />
+            ) : null}
+            {isStreaming && view !== 'plan' ? (
               <StreamingBubble content={streamingMessage} progress={streamProgress} progressHistory={progressHistory} thinkingText={thinkingText} isThinking={isThinking} isBuildingEdit={isBuildingEdit} webSearchLive={webSearchLive} sessionId={activeSessions || undefined} model={settings?.architect_model} phase={streamPhase} mode={effectiveMode} />
-            )}
+            ) : null}
             {/* Human-in-the-loop: agent needs a file that isn't in the session */}
             {fileRequest && fileRequest.sessionId === activeSessions && (
               <div className="mx-4 my-3 rounded-xl border border-accent/40 bg-accent/10 px-4 py-3.5 animate-slide-up">
@@ -3515,10 +3536,6 @@ export function ChatPanel() {
       </div>
       <ScrollToLatestButton visible={showJump} streaming={isStreaming} onClick={repin} />
       </div>
-      )}
-
-      {view !== 'browser' && (
-      <>
       {/* Apply All — single click to apply every pending change across all files */}
       {activeSessions && !isStreaming && (
         <div className="px-3 pt-2 flex-shrink-0">
@@ -3583,8 +3600,8 @@ export function ChatPanel() {
         />
         {shouldPillPaste(input) && <CollapseHint onCollapse={collapseToPill} />}
 
-        {/* Prompt templates — quick-start chips */}
-        {!isStreaming && (
+        {/* Prompt templates — quick-start chips. Hidden in the narrow plan pane. */}
+        {view !== 'plan' && !isStreaming && (
           <div className="mb-2.5 flex flex-wrap gap-1.5">
             {[
               { Icon: LightbulbOutlined, label: 'Explain this', prompt: 'Explain what this code does in detail. Cover the logic, patterns used, and any potential issues.' },
@@ -3606,9 +3623,8 @@ export function ChatPanel() {
           </div>
         )}
 
-        {/* Persistent mode chip — always in direct line of sight before typing,
-            so the active mode is never buried in a toolbar dropdown. */}
-        <div className="mb-1.5 flex items-center gap-1.5">
+        {/* Persistent mode chip — hidden in the plan pane, where the composer toolbar still has the mode menu. */}
+        {view !== 'plan' && <div className="mb-1.5 flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setModeMenuOpen((v) => !v)}
@@ -3617,7 +3633,7 @@ export function ChatPanel() {
             {(() => { const I = MODE_META[effectiveMode].icon; return <I sx={{ fontSize: 11 }} /> })()}
             {MODE_META[effectiveMode].label} Mode
           </button>
-        </div>
+        </div>}
 
         {agentRequiresClaudeForCurrentModel && !agentClaudeNoticeDismissed && (
           <div className="mb-1.5 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-1.5 animate-slide-up">
@@ -3692,8 +3708,8 @@ export function ChatPanel() {
             className="w-full bg-transparent text-sm text-ink placeholder:text-muted/70 resize-none px-4 pr-16 pt-3 pb-2 focus:outline-none leading-relaxed font-[inherit] min-h-[44px] max-h-[200px] overflow-y-auto"
           />
           {/* Bottom toolbar — flex row below textarea, never overlaps */}
-          <div className="flex items-center justify-between px-2 pb-2">
-            <div className="flex items-center gap-1">
+          <div className={`flex items-center justify-between px-2 pb-2 ${view === 'plan' ? 'flex-wrap gap-y-1' : ''}`}>
+            <div className={`flex items-center gap-1 ${view === 'plan' ? 'flex-wrap' : ''}`}>
               <button
                 onClick={() => fileInputRef.current?.click()}
                 className="h-8 w-8 rounded-lg text-muted/70 hover:text-ink/80 hover:bg-overlay/60 transition-colors flex items-center justify-center"
@@ -3895,7 +3911,7 @@ export function ChatPanel() {
           </div>
         </div>
       </div>
-      </>
+      </PlanSplit>
       )}
     </div>
   )

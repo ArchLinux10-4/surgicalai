@@ -8,7 +8,17 @@ import { normalizeQuestions } from '../lib/planQuestions'
 import type { PlanQuestion } from '../lib/planQuestions'
 import { applyPlanEventToSlice, emptyPlanSlice, type PlanSlice } from '../lib/planSlices'
 import { closePlan, openPlan, type PlanTabState } from '../lib/planTabs'
+import { isPlanViewActive } from '../lib/planView'
 import { parsePastedBlocks, type PastedBlock } from '../lib/pastedBlocks'
+import { isBuildUxEnabled } from '../buildux/flag'
+import {
+  appendBuildCard,
+  appendEdit,
+  appendTool,
+  noteText,
+  noteThinking,
+  type TimelineSegment,
+} from '../lib/streamTimeline'
 
 export type LiveEditMode = 'symbol' | 'lines' | 'snippet' | 'new_file' | 'unresolved'
 
@@ -232,7 +242,7 @@ interface AppState {
   sidebarPanelOpen: boolean
   setSidebarPanelOpen: (open: boolean) => void
   sidebarPinned: boolean
-  setSidebarPinned: (pinned: boolean) => void
+  setSidebarPinned: (pinned: boolean, opts?: { persist?: boolean }) => void
   imageStudioOpen: boolean
   setImageStudioOpen: (open: boolean) => void
   sendLinearIssue: ((issue: any) => void) | null
@@ -275,6 +285,10 @@ interface AppState {
   liveEdits: Record<string, Record<string, LiveEditCardState>>
   liveEditOrder: Record<string, string[]>
   applyLiveEdit: (sessionId: string, ev: EditLiveEvent) => void
+  sessionTimeline: Record<string, TimelineSegment[]>
+  noteTimelineThinking: (sessionId: string, phase: 'start' | 'delta' | 'end', delta?: string) => void
+  noteTimelineText: (sessionId: string, from: number) => void
+  appendTimelineBuild: (sessionId: string, id: string) => void
   toolActivity: Record<string, { startedAt: number; rows: ToolRow[] }>
   beginToolActivity: (sessionId: string) => void
   applyToolActivity: (sessionId: string, ev: ToolActivityEvent) => void
@@ -444,7 +458,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   activeFile: null,
-  setActiveFile: (activeFile) => set({ activeFile }),
+  setActiveFile: (activeFile) => set((state) => {
+    if (!activeFile) return { activeFile: null }
+    const sameFile = state.activeFile?.path === activeFile.path
+    const viewingPlan = !sameFile && isPlanViewActive({
+      browserOpen: state.browserOpen,
+      hosted: !!state.settings?.is_hosted,
+      planTabs: state.planTabs,
+    })
+    if (!viewingPlan) return { activeFile }
+    return {
+      activeFile,
+      browserOpen: false,
+      planTabs: { ...state.planTabs, activeId: null },
+    }
+  }),
   fileTree: null,
   setFileTree: (fileTree) => set({ fileTree }),
 
@@ -529,11 +557,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       return false
     }
   })(),
-  setSidebarPinned: (sidebarPinned) => {
-    try {
-      localStorage.setItem('surgicalai_sidebar_pinned', JSON.stringify(sidebarPinned))
-    } catch {
-      // ignore write errors (e.g. private browsing)
+  setSidebarPinned: (sidebarPinned, opts) => {
+    if (opts?.persist !== false) {
+      try {
+        localStorage.setItem('surgicalai_sidebar_pinned', JSON.stringify(sidebarPinned))
+      } catch {
+        // ignore write errors (e.g. private browsing)
+      }
     }
     set({ sidebarPinned })
   },
@@ -594,14 +624,37 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { [sessionId]: _tools, ...toolRest } = state.toolActivity || {}
     const { [sessionId]: _notes, ...noteRest } = state.qaNotes || {}
     const { [sessionId]: _prog, ...progRest } = state.qaProgress || {}
+    const { [sessionId]: _timeline, ...timelineRest } = state.sessionTimeline || {}
     const display = state.activeSessions === sessionId
       ? { isStreaming: false, streamingMessage: '', streamProgress: '' }
       : {}
-    return { streamingSessions: rest, liveEdits: liveRest, liveEditOrder: orderRest, toolActivity: toolRest, qaNotes: noteRest, qaProgress: progRest, ...display }
+    return { streamingSessions: rest, liveEdits: liveRest, liveEditOrder: orderRest, toolActivity: toolRest, qaNotes: noteRest, qaProgress: progRest, sessionTimeline: timelineRest, ...display }
   }),
 
   liveEdits: {},
   liveEditOrder: {},
+  sessionTimeline: {},
+  noteTimelineThinking: (sessionId, phase, delta = '') => set((state) => {
+    if (!sessionId) return state
+    const prev = state.sessionTimeline[sessionId] || []
+    const next = noteThinking(prev, phase, delta, Date.now())
+    if (next === prev) return state
+    return { sessionTimeline: { ...state.sessionTimeline, [sessionId]: next } }
+  }),
+  noteTimelineText: (sessionId, from) => set((state) => {
+    if (!sessionId) return state
+    const prev = state.sessionTimeline[sessionId] || []
+    const next = noteText(prev, from, Date.now())
+    if (next === prev) return state
+    return { sessionTimeline: { ...state.sessionTimeline, [sessionId]: next } }
+  }),
+  appendTimelineBuild: (sessionId, id) => set((state) => {
+    if (!sessionId || !id) return state
+    const prev = state.sessionTimeline[sessionId] || []
+    const next = appendBuildCard(prev, id, Date.now())
+    if (next === prev) return state
+    return { sessionTimeline: { ...state.sessionTimeline, [sessionId]: next } }
+  }),
   toolActivity: {},
   qaNotes: {},
   qaProgress: {},
@@ -637,14 +690,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   })),
   applyToolActivity: (sessionId, ev) => set((state) => {
     if (!sessionId || !ev?.id) return state
-    const prev = state.toolActivity[sessionId] || { startedAt: Date.now(), rows: [] as ToolRow[] }
-    const rows = applyToolEvent(prev.rows, ev, Date.now())
-    if (rows === prev.rows && state.toolActivity[sessionId]) return state
+    const now = Date.now()
+    const prev = state.toolActivity[sessionId] || { startedAt: now, rows: [] as ToolRow[] }
+    const rows = applyToolEvent(prev.rows, ev, now)
+    const timelinePrev = state.sessionTimeline[sessionId] || []
+    const timeline = ev.phase === 'start' ? appendTool(timelinePrev, String(ev.id), now) : timelinePrev
+    if (rows === prev.rows && timeline === timelinePrev && state.toolActivity[sessionId]) return state
     return {
       toolActivity: {
         ...state.toolActivity,
         [sessionId]: { startedAt: prev.startedAt, rows },
       },
+      ...(timeline === timelinePrev ? {} : { sessionTimeline: { ...state.sessionTimeline, [sessionId]: timeline } }),
     }
   }),
   stopToolActivity: (sessionId) => set((state) => {
@@ -701,9 +758,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         card.reason = ev.reason || 'Dropped'
       }
     }
+    const timelinePrev = state.sessionTimeline[sessionId] || []
+    const timeline = ev.op === 'open' && !isBuildUxEnabled()
+      ? appendEdit(timelinePrev, ev.id, Date.now())
+      : timelinePrev
     return {
       liveEdits: { ...state.liveEdits, [sessionId]: { ...prev, [ev.id]: card } },
       liveEditOrder: { ...state.liveEditOrder, [sessionId]: nextOrder },
+      ...(timeline === timelinePrev ? {} : { sessionTimeline: { ...state.sessionTimeline, [sessionId]: timeline } }),
     }
   }),
 
