@@ -46,8 +46,8 @@ class FitResult:
 
 
 def guard_mode() -> str:
-    """``CONTEXT_GUARD``: ``0`` off, ``log`` dry-run, ``1`` act. Default ``log``."""
-    raw = (os.environ.get("CONTEXT_GUARD") or "log").strip().lower()
+    """``CONTEXT_GUARD``: ``0`` off, ``log`` dry-run, ``1`` act. Default ``1``."""
+    raw = (os.environ.get("CONTEXT_GUARD") or "1").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return "0"
     if raw in ("1", "on", "true", "yes"):
