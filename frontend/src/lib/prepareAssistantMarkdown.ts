@@ -11,6 +11,7 @@ export function stripInternalTags(text: string, streaming = false): string {
   let result = text
     .replace(/<edit_plan>[\s\S]*?<\/edit_plan>/g, '')
     .replace(/<search_request>[\s\S]*?<\/search_request>/g, '')
+    .replace(/<repo_request>\s*\{[\s\S]*?\}\s*(?:<\/?(?:parameter|invoke|function_calls)\b[^>]*>\s*)+/g, '')
     .replace(/```(?:implementation_plan|plan-json)[\s\S]*?```/gi, '')
   if (streaming) {
     result = result

@@ -2276,6 +2276,9 @@ export function ChatPanel() {
         if (event?.type === 'plan_unchanged' && event.reason === 'invalid_json') {
           toast.error('Plan not updated', 'The model did not emit a valid implementation_plan. Previous checklist kept.')
         }
+        if (event?.type === 'plan_unchanged' && event.reason === 'no_plan_body') {
+          toast.error('Plan not updated', 'The model returned a checklist without the plan document. Previous plan kept.')
+        }
         if (event?.type === 'plan_missing') {
           toast.error('No plan checklist', 'The model did not emit a valid implementation_plan. Stay in Plan and ask again.')
         }
