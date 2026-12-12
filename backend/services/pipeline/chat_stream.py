@@ -13,6 +13,11 @@ from services.claude_web_search import (
 )
 from services.grok_ask_plan_native import run_grok_ask_plan_native_stream as _grok_run_ask_plan_native_stream
 from services.ask_plan_empty import empty_answer_text as _ask_plan_empty_answer
+from services.tool_markup import (
+    close_dangling_tags,
+    has_malformed_tool_markup,
+    strip_dangling_markup,
+)
 from services.grok_provider import (
     _is_grok_model,
     get_grok_client,
@@ -382,6 +387,14 @@ def _ask_plan_strip_tool_tags(text: str) -> str:
     text = re.sub(r'<sheet_request>.*?</sheet_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<plans_request>.*?</plans_request>', '', text, flags=re.DOTALL)
     return text.strip()
+
+
+_ASK_PLAN_MALFORMED_NUDGE = (
+    "Your last message contained a tool call that was not closed correctly, so "
+    "nothing ran. A tool call is exactly one tag with the JSON inside, for "
+    'example <repo_request>{"tool":"git_status"}</repo_request>, and nothing '
+    "after it. Send the call again, or write your final answer with no tool tags."
+)
 
 
 def _ask_plan_execute_tool_round(
@@ -1681,6 +1694,7 @@ async def run_chat_stream(
             from services.tool_activity import ToolTracker as _ToolTracker
             _ask_tracker = _ToolTracker(agent=chat_model, dlog=_dlog)
             _ask_plan_empty_retries = 0
+            _ask_plan_malformed_retries = 0
             _ask_plan_low_effort = False
             while True:
                 if _tool_round > 0 and steer_inbox is not None:
@@ -1796,6 +1810,12 @@ async def run_chat_stream(
                     break  # legacy path already streamed live above — done.
 
                 # ── Tool round: did Claude ask for search/file/github context? ──
+                _round_text, _n_fixed = close_dangling_tags(_round_text)
+                if _n_fixed:
+                    _dlog("ask_plan_dangling_tag_repaired", session_id=session_id,
+                          user_id=user_id, model=chat_model, tool_round=_tool_round,
+                          count=_n_fixed, stop_reason=_stop_reason,
+                          web_search_enabled=_web_search_enabled)
                 _wr_match = None
                 _sr_match = re.search(r'<search_request>\s*(.*?)\s*</search_request>', _round_text, re.DOTALL)
                 _fr_match = re.search(r'<file_request>\s*(.*?)\s*</file_request>', _round_text, re.DOTALL)
@@ -1873,10 +1893,28 @@ async def run_chat_stream(
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
+                if (_ask_plan_no_more_tools
+                        and not _ask_plan_round_cap_hit
+                        and not _ask_plan_deadline_hit
+                        and _ask_plan_malformed_retries < 2
+                        and has_malformed_tool_markup(_round_text)):
+                    _ask_plan_malformed_retries += 1
+                    _dlog("ask_plan_malformed_tool_markup", session_id=session_id,
+                          user_id=user_id, model=chat_model, tool_round=_tool_round,
+                          attempt=_ask_plan_malformed_retries, stop_reason=_stop_reason,
+                          web_search_enabled=_web_search_enabled,
+                          tail=_round_text[-160:])
+                    _claude_msgs.append({
+                        "role": "assistant",
+                        "content": strip_dangling_markup(_round_text) or "(tool call not sent)",
+                    })
+                    _claude_msgs.append({"role": "user", "content": _ASK_PLAN_MALFORMED_NUDGE})
+                    continue
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
                     _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = _ask_plan_empty_answer(_stop_reason)
+                    _clean_text = strip_dangling_markup(_clean_text) or _clean_text
                     yield sse({"type": "token", "content": _clean_text})
                     _ask_plan_reason = (
                         "model_finished" if _ask_plan_no_more_tools
@@ -2088,7 +2126,7 @@ async def run_chat_stream(
 
                 if not _tool_parts:
                     yield sse({"type": "token",
-                               "content": _ask_plan_strip_tool_tags(_round_text)
+                               "content": strip_dangling_markup(_ask_plan_strip_tool_tags(_round_text))
                                or _ask_plan_empty_answer(_stop_reason)})
                     break
 
