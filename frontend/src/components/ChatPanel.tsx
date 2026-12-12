@@ -3064,7 +3064,7 @@ export function ChatPanel() {
               <button
                 type="button"
                 onClick={() => { showChat() }}
-                className={`h-7 px-2.5 rounded-t-md border border-b-0 text-[12px] font-semibold inline-flex items-center gap-1 max-w-[180px] shrink-0 -mb-px ${view === 'chat' ? 'bg-base text-ink border-border' : 'border-transparent text-muted hover:text-ink hover:bg-overlay/60'}`}
+                className={`h-7 px-2.5 rounded-t-md text-[12px] font-semibold inline-flex items-center gap-1 max-w-[180px] shrink-0 ${view === 'chat' ? 'relative bg-base text-ink after:absolute after:inset-x-0 after:-bottom-px after:h-px after:bg-base' : 'text-muted hover:text-ink hover:bg-overlay/60'}`}
               >
                 Chat
               </button>
@@ -3085,7 +3085,7 @@ export function ChatPanel() {
                         else void focusPlanSession(id)
                       }}
                       onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closePlanTab(id) } }}
-                      className={`h-7 px-2.5 rounded-t-md border border-b-0 text-[12px] font-semibold inline-flex items-center gap-1 max-w-[180px] shrink-0 -mb-px ${selected ? 'bg-base text-ink border-border' : 'border-transparent text-muted hover:text-ink hover:bg-overlay/60'}`}
+                      className={`h-7 px-2.5 rounded-t-md text-[12px] font-semibold inline-flex items-center gap-1 max-w-[180px] shrink-0 ${selected ? 'relative bg-base text-ink after:absolute after:inset-x-0 after:-bottom-px after:h-px after:bg-base' : 'text-muted hover:text-ink hover:bg-overlay/60'}`}
                     >
                       <span className="truncate max-w-[140px]">{label}</span>
                       <span
@@ -3106,7 +3106,7 @@ export function ChatPanel() {
               <button
                 type="button"
                 onClick={() => { setBrowserOpen(true) }}
-                className={`h-7 px-2.5 rounded-t-md border border-b-0 text-[12px] font-semibold inline-flex items-center gap-1 max-w-[180px] shrink-0 -mb-px ${view === 'browser' ? 'bg-base text-ink border-border' : 'border-transparent text-muted hover:text-ink hover:bg-overlay/60'}`}
+                className={`h-7 px-2.5 rounded-t-md text-[12px] font-semibold inline-flex items-center gap-1 max-w-[180px] shrink-0 ${view === 'browser' ? 'relative bg-base text-ink after:absolute after:inset-x-0 after:-bottom-px after:h-px after:bg-base' : 'text-muted hover:text-ink hover:bg-overlay/60'}`}
               >
                 Browser
                 {view === 'browser' && (
