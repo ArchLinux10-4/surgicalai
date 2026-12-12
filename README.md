@@ -113,6 +113,8 @@ The installed app starts its own server. It does not use Docker. Your existing D
 
 **Project preview (local Mac app):** When Sandpack cannot render a real app, open a file preview and choose **Run dev server**. SurgicalAI runs that folder's `npm install` (only after you confirm the command and the folder) and then its `dev` or `start` script as a normal process on this Mac, and opens the printed localhost URL in the in-app Browser. It is not a virtual machine. The server stops when you press Stop, close the chat, or quit. Edits stay in the chat until you save them to the folder, unless that folder has auto-apply on. Hosted installs (Vercel and Railway) and Docker keep Sandpack only. Node.js is not bundled in the app; a Mac without it shows "Install Node.js to run project previews."
 
+To verify this feature against a built dmg (real Vite project, real `npm install`, the packaged app driven over CDP; needs network): `node scripts/e2e-project-preview.mjs desktop/dist/SurgicalAI-X.Y.Z-arm64.dmg`. Set `E2E_SHOTS=<dir>` to keep a screenshot per step.
+
 **Not included in the Mac app:** “Let agents use my computer”, bundled Git, or the AWS CLI. Git and AWS still work if those tools are already on your Mac.
 
 **Offline mode:** the Mac app includes the Ollama application. Turning offline mode on opens it. Models are not downloaded until you press Download in Settings → Models. An optional **Qwen3.8 27B** entry (32 GB Mac, ~18 GB download) adds read tools and new-file proposals; smaller local models behave as before. Cloud chats are unchanged while offline mode is off.

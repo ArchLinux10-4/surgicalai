@@ -8,7 +8,7 @@ import {
 } from './projectPreview'
 import { useProcessStore } from '../stores/processStore'
 import { useAppStore } from '../stores/appStore'
-import { selectProjectPreview, useProjectPreviewStore, watchProjectPreview } from '../stores/projectPreviewStore'
+import { pokeProjectPreview, selectProjectPreview, useProjectPreviewStore, watchProjectPreview } from '../stores/projectPreviewStore'
 
 const pendingOpen = new Set<string>()
 const openedUrl: Record<string, string> = {}
@@ -37,6 +37,8 @@ function remember(sessionId: string, status: ProjectPreviewStatus) {
   const prev = useProjectPreviewStore.getState().bySession[sessionId] || null
   const merged = mergeStartResult(prev, status) || status
   useProjectPreviewStore.getState().setStatus(sessionId, merged, 'file')
+  // A start/stop changes server state; make sure the shared poller is running to follow it.
+  pokeProjectPreview(sessionId)
   if (merged.state === 'failed' && merged.reason) {
     const key = `${merged.reason}:${merged.started_at || ''}`
     if (loggedFail[sessionId] !== key) {
