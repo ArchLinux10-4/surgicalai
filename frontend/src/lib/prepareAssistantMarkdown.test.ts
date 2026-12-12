@@ -17,6 +17,16 @@ describe('stripInternalTags', () => {
     const raw = 'Hi\n```plan_questions\n{"que'
     assert.equal(stripInternalTags(raw, true), 'Hi')
   })
+  it('removes a repo call closed with native XML', () => {
+    const raw = 'Lead in.\n\n<repo_request>{"tool":"search_repo"}</parameter>\n</invoke>'
+    assert.equal(stripInternalTags(raw), 'Lead in.')
+  })
+  it('leaves a closed repo call and a prose mention alone', () => {
+    const closed = 'See <repo_request>{"tool":"git_status"}</repo_request> now'
+    assert.equal(stripInternalTags(closed), closed)
+    const mention = 'Use <repo_request> to search'
+    assert.equal(stripInternalTags(mention), mention)
+  })
 })
 
 describe('closeOpenMarkdown', () => {

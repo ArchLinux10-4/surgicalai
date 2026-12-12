@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   isPlanReply,
   planAction,
+  planBody,
   planOverview,
   planTabBadge,
   rowState,
@@ -29,6 +30,12 @@ describe('planOverview', () => {
   it('strips implementation_plan fence', () => {
     const md = 'Intro line.\n```implementation_plan\n[]\n```'
     assert.equal(planOverview(md), 'Intro line.')
+  })
+
+  it('drops a dangling repo call from the plan body', () => {
+    const md = 'Lead in.\n\n<repo_request>{"tool":"search_repo"}</parameter>\n</invoke>\n```implementation_plan\n{"steps":[]}\n```'
+    assert.equal(planBody(md).includes('repo_request'), false)
+    assert.equal(planBody(md), 'Lead in.')
   })
 
   it('skips mermaid fence and uses later prose', () => {

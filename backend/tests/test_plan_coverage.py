@@ -442,6 +442,30 @@ def test_plan_markdown_injected_outside_history_cap(plan_db):
     assert "implementation_plan" in injected
 
 
+def test_long_plan_is_injected_and_readable_in_full(plan_db):
+    from services.plan_artifact import current_plan_markdown_for_prompt
+    from services.plan_search import execute_plans_request
+    sid = plan_db["sid"]
+    marker = "TAIL-MARKER-END"
+    text = (
+        "# Long plan\n\n"
+        + ("detail " * 10000)
+        + "\n\n"
+        + marker
+        + "\n\n```implementation_plan\n"
+        '{"steps": [{"filename": "app.py", "symbol": "main", "description": "Add banner"}]}\n'
+        "```"
+    )
+    assert len(text) > 60_000
+    ev = persist_plan_from_assistant_text(sid, text, user_id="user-a")
+    injected = current_plan_markdown_for_prompt(sid)
+    assert marker in injected
+    assert "truncated" not in injected
+    read = execute_plans_request("user-a", {"action": "read", "plan_id": ev["plan_id"]})
+    assert marker in read
+    assert "truncated" not in read
+
+
 def test_implement_request_includes_saved_markdown():
     import inspect
     from services.plan_artifact import plan_build_user_request
