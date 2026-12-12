@@ -113,58 +113,64 @@ function SingleFileCard({ file, sessionId, index, onSaved }: SingleFileCardProps
     setTimeout(() => setCopied(false), 2000)
   }
 
-  return (
-    <div ref={cardRef} className="rounded-xl overflow-hidden border border-border/60 bg-base shadow-sm">
+  const actionClass = 'inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2 py-1 rounded-md text-[11px] transition-colors'
 
-      {/* Header */}
-      <div className="flex items-center justify-between px-3.5 py-2.5 bg-surface/80 border-b border-border/60">
-        <div className="flex items-center gap-2.5 min-w-0">
-          {/* Traffic lights */}
-          <div className="flex gap-1.5 flex-shrink-0">
+  return (
+    <div ref={cardRef} className="new-file-card min-w-0 rounded-xl overflow-hidden border border-border/60 bg-base shadow-sm">
+
+      {/* Header. The card often sits in a narrow pane. Identity and actions
+          stack instead of painting on top of each other. */}
+      <div className="new-file-card-head bg-surface/80 border-b border-border/60">
+        <div className="flex items-center gap-2 min-w-0 overflow-hidden">
+          <div className="flex gap-1.5 shrink-0" aria-hidden="true">
             <span className="w-3 h-3 rounded-full bg-red-500/60" />
             <span className="w-3 h-3 rounded-full bg-yellow-500/60" />
             <span className="w-3 h-3 rounded-full bg-green-500/60" />
           </div>
-          <Description sx={{ fontSize: 13 }} className="text-muted flex-shrink-0" />
-          <span className="text-[12px] font-mono text-ink truncate">{file.filename}</span>
-          <span className={`flex-shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${colorClass}`}>
+          <Description sx={{ fontSize: 13 }} className="text-muted shrink-0" />
+          <span className="text-[12px] font-mono text-ink truncate min-w-0" title={file.filename}>{file.filename}</span>
+          <span className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${colorClass}`}>
             {label}
           </span>
-          <span className="text-[11px] text-muted flex-shrink-0">{lines.length} lines</span>
+          <span className="text-[11px] text-muted shrink-0 whitespace-nowrap">{lines.length} lines</span>
         </div>
 
-        <div className="flex items-center gap-1 flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-0.5 max-w-full">
           <button
+            type="button"
             onClick={handleCopy}
-            className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-muted hover:text-ink hover:bg-overlay/60 transition-colors"
+            className={`${actionClass} text-muted hover:text-ink hover:bg-overlay/60`}
           >
             {copied ? <><Check sx={{ fontSize: 12 }} className="text-success" /><span className="text-success">Copied</span></> : <><ContentCopy sx={{ fontSize: 12 }} /><span>Copy</span></>}
           </button>
           <button
+            type="button"
             onClick={handleDownload}
-            className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-muted hover:text-ink hover:bg-overlay/60 transition-colors"
+            className={`${actionClass} text-muted hover:text-ink hover:bg-overlay/60`}
           >
             <FileDownload sx={{ fontSize: 12 }} /><span>Download</span>
           </button>
           {canPreview && (
             <button
+              type="button"
               onClick={() => setShowPreview(p => !p)}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] transition-colors ${
+              className={`${actionClass} ${
                 showPreview
                   ? 'text-accent bg-accent/10 hover:bg-accent/20'
                   : 'text-muted hover:text-ink hover:bg-overlay/60'
               }`}
             >
-              <Visibility sx={{ fontSize: 12 }} /><span>Preview</span>
+              <Visibility sx={{ fontSize: 12 }} /><span>{showPreview ? 'Hide' : 'Preview'}</span>
             </button>
           )}
           {isLong && (
             <button
+              type="button"
               onClick={() => setCollapsed(c => !c)}
-              className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-muted hover:text-ink hover:bg-overlay/60 transition-colors"
+              className={`${actionClass} text-muted hover:text-ink hover:bg-overlay/60`}
             >
               {collapsed ? <KeyboardArrowDown sx={{ fontSize: 12 }} /> : <KeyboardArrowUp sx={{ fontSize: 12 }} />}
-              <span>{collapsed ? `Expand` : 'Collapse'}</span>
+              <span>{collapsed ? 'Expand' : 'Collapse'}</span>
             </button>
           )}
         </div>
@@ -191,7 +197,7 @@ function SingleFileCard({ file, sessionId, index, onSaved }: SingleFileCardProps
 
       {/* Code */}
       <div
-        className="relative"
+        className="relative min-w-0 overflow-x-auto"
         // When expanded, cap the height and scroll internally (ChatGPT/Claude-style)
         // so even a 1,000-line file never dominates the page. Collapsed view only
         // shows PREVIEW lines, so no cap is needed there.
@@ -238,14 +244,14 @@ function SingleFileCard({ file, sessionId, index, onSaved }: SingleFileCardProps
       )}
 
       {/* Action bar */}
-      <div className="flex items-center justify-between px-4 py-2.5 bg-surface/60 border-t border-border/60">
-        <span className="text-[11px] text-muted">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 bg-surface/60 border-t border-border/60">
+        <span className="text-[11px] text-muted min-w-0">
           {saved ? '✅ Added to session — you can now edit this file' : 'Add to session to edit with AI'}
         </span>
         <button
           onClick={handleSave}
           disabled={saved || saving}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold transition-all ${
+          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-lg text-[12px] font-semibold transition-all ${
             saved
               ? 'bg-success/20 text-success border border-success/40 cursor-default'
               : saving
