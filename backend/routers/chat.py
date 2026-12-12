@@ -699,6 +699,47 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
             return "", 0
 
 
+async def _run_compaction_stream(session_id, user_id, out: dict):
+    """Yield the SSE lines the rolling-compaction block yields.
+
+    Sets ``out['summary']`` when compaction produced a new summary. Failure
+    still yields ``compacting_done`` with an empty summary and does not raise.
+    """
+    _compact_t0 = time.time()
+    _compact_ka = 0
+    _dlog("sse_compaction_start", session_id=session_id, user_id=user_id)
+    yield "data: " + json.dumps({"type": "compacting", "content": "Compacting conversation history..."}) + "\n\n"
+    try:
+        _compact_task = asyncio.create_task(
+            _compact_session(session_id, user_id)
+        )
+        while not _compact_task.done():
+            done, _ = await asyncio.wait({_compact_task}, timeout=5)
+            if not done:
+                _compact_ka += 1
+                yield ": keepalive\n\n"
+        new_sum, _compacted_count = _compact_task.result()
+        if new_sum:
+            out["summary"] = new_sum
+        _dlog("sse_compaction_done", session_id=session_id, user_id=user_id,
+              duration_s=round(time.time() - _compact_t0, 1), keepalives=_compact_ka,
+              compacted_count=_compacted_count)
+    except Exception as _ce:
+        new_sum, _compacted_count = "", 0
+        _dlog("sse_compaction_error", session_id=session_id, user_id=user_id,
+              duration_s=round(time.time() - _compact_t0, 1), error=str(_ce))
+        print(f"[compact] failed: {_ce}")
+    # Forward the actual summary + count so the client can render the
+    # persisted compaction marker immediately, without waiting for a
+    # full session reload to see what get_messages() would return.
+    yield "data: " + json.dumps({
+        "type": "compacting_done",
+        "content": "History compacted",
+        "summary": new_sum,
+        "compacted_count": _compacted_count,
+    }) + "\n\n"
+
+
 @router.get("/sessions")
 def list_sessions(request: Request):
     user_id = getattr(request.state, "user_id", None)
@@ -2066,6 +2107,14 @@ async def smart_stream(req: dict, request: Request):
             _dlog("sse_mode_dispatch", session_id=session_id, user_id=current_user_id,
                   mode=_eff_mode)
 
+            if needs_compaction:
+                _phase = "compaction"
+                _cmp_out_m: dict = {}
+                async for _cmp_line in _run_compaction_stream(session_id, current_user_id, _cmp_out_m):
+                    yield _cmp_line
+                if _cmp_out_m.get("summary"):
+                    current_summary = _cmp_out_m["summary"]
+
             _directive = _mode_directive(_eff_mode)
             # Clarifying questions: one round per prompt, decided server-side
             # from the DB (never the client). See services/plan_questions.py.
@@ -2169,6 +2218,7 @@ async def smart_stream(req: dict, request: Request):
                     web_search_enabled=_ask_plan_web_search_enabled,
                     client_inbox=getattr(request.state, "client_inbox", None),
                     steer_inbox=getattr(request.state, "steer_inbox", None),
+                    session_summary=current_summary,
                 ):
                     # run_chat_stream emits token / thinking_* / done / error —
                     # all already handled by the smart-stream frontend consumer.
@@ -2282,6 +2332,7 @@ async def smart_stream(req: dict, request: Request):
                             web_search_enabled=_ask_plan_web_search_enabled,
                             client_inbox=getattr(request.state, "client_inbox", None),
                             steer_inbox=getattr(request.state, "steer_inbox", None),
+                            session_summary=current_summary,
                         ):
                             _repair_done = False
                             if _rchunk.startswith("data: "):
@@ -2380,39 +2431,11 @@ async def smart_stream(req: dict, request: Request):
         # --- Rolling compaction (with keepalive) ---
         if needs_compaction:
             _phase = "compaction"
-            _compact_t0 = time.time()
-            _compact_ka = 0
-            _dlog("sse_compaction_start", session_id=session_id, user_id=current_user_id)
-            yield "data: " + _json.dumps({"type": "compacting", "content": "Compacting conversation history..."}) + "\n\n"
-            try:
-                _compact_task = asyncio.create_task(
-                    _compact_session(session_id, current_user_id)
-                )
-                while not _compact_task.done():
-                    done, _ = await asyncio.wait({_compact_task}, timeout=5)
-                    if not done:
-                        _compact_ka += 1
-                        yield ": keepalive\n\n"
-                new_sum, _compacted_count = _compact_task.result()
-                if new_sum:
-                    current_summary = new_sum
-                _dlog("sse_compaction_done", session_id=session_id, user_id=current_user_id,
-                      duration_s=round(time.time() - _compact_t0, 1), keepalives=_compact_ka,
-                      compacted_count=_compacted_count)
-            except Exception as _ce:
-                new_sum, _compacted_count = "", 0
-                _dlog("sse_compaction_error", session_id=session_id, user_id=current_user_id,
-                      duration_s=round(time.time() - _compact_t0, 1), error=str(_ce))
-                print(f"[compact] failed: {_ce}")
-            # Forward the actual summary + count so the client can render the
-            # persisted compaction marker immediately, without waiting for a
-            # full session reload to see what get_messages() would return.
-            yield "data: " + _json.dumps({
-                "type": "compacting_done",
-                "content": "History compacted",
-                "summary": new_sum,
-                "compacted_count": _compacted_count,
-            }) + "\n\n"
+            _cmp_out: dict = {}
+            async for _cmp_line in _run_compaction_stream(session_id, current_user_id, _cmp_out):
+                yield _cmp_line
+            if _cmp_out.get("summary"):
+                current_summary = _cmp_out["summary"]
 
         # Use natural pipeline (Claude talks naturally, embeds <surgical_edit> tags)
         # Fall back to legacy pipeline for non-Claude models

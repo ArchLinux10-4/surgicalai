@@ -635,6 +635,7 @@ async def run_chat_stream(
     web_search_enabled: bool = False,
     client_inbox=None,
     steer_inbox=None,
+    session_summary: str = "",
 ):
     """
     Streaming version of run_chat. Yields SSE chunks.
@@ -881,6 +882,13 @@ async def run_chat_stream(
     if project_memory:
         system_parts.append(f"\n## Project Conventions & Memory\n{project_memory}")
 
+    # Compacted turns are not in the message window. Empty summary adds nothing,
+    # so a fresh session's prompt stays byte-identical.
+    if session_summary and session_summary.strip():
+        system_parts.append(
+            "\n## EARLIER CONVERSATION (compacted)\n" + session_summary.strip()
+        )
+
     # Inject pinned context
     if pinned_context:
         for pin in pinned_context:
@@ -1109,6 +1117,7 @@ async def run_chat_stream(
             # chunks and must never leak raw markup to the user.
             _oai_client = _get_client_for_model(chat_model, user_id, session_id=session_id)
             _oai_msgs = list(all_messages)
+            _cg_base_len = len(_oai_msgs)
             _tool_round = 0
             _aws_calls = 0
             _git_calls = 0
@@ -1131,6 +1140,23 @@ async def run_chat_stream(
                         _oai_msgs, steer_inbox, session_id or "")
                     for _sev in _steer_evs:
                         yield sse(_sev)
+                from services.context_guard import fit_messages as _cg_fit
+                _cg = _cg_fit(
+                    _oai_msgs, model=chat_model, base_len=_cg_base_len,
+                    extra_chars=0, max_output=_max_output_tokens(chat_model),
+                    result_marker=None, stub_suffix="",
+                    where="ask_plan_openai", dlog=_dlog,
+                    session_id=session_id or "", user_id=user_id or "")
+                if _cg.acted:
+                    _oai_msgs = _cg.messages
+                    yield sse({"type": "progress",
+                               "content": f"Freed ~{max(1, _cg.freed_tokens // 1000)}k tokens of old tool output to stay within the context window"})
+                if _cg.hard_stop:
+                    _dlog("context_guard_hard_stop", session_id=session_id, user_id=user_id,
+                          where="ask_plan_openai", est_tokens=_cg.est_after, hard=_cg.hard)
+                    yield sse({"type": "token", "content":
+                               "I gathered a lot of material and reached the model's context limit before finishing. Ask about one specific part and I'll go deeper."})
+                    break
                 _dlog("run_chat_stream_openai_compat", model=chat_model, user_id=user_id,
                       session_id=session_id, tool_round=_tool_round,
                       tools_enabled=_ask_plan_tools_enabled)
@@ -1610,6 +1636,7 @@ async def run_chat_stream(
             # Anthropic API: system is a separate param, messages must not contain role=system
             _sys_text = next((m["content"] for m in all_messages if m["role"] == "system"), "")
             _claude_msgs = [m for m in all_messages if m["role"] != "system"]
+            _cg_base_len = len(_claude_msgs)
 
             # ── Claude-only web research (Ask/Plan mode) ──────────────────
             # New, additive, opt-in via the `web_search_enabled` setting.
@@ -1662,6 +1689,23 @@ async def run_chat_stream(
                         _claude_msgs, steer_inbox, session_id or "")
                     for _sev in _steer_evs:
                         yield sse(_sev)
+                from services.context_guard import fit_messages as _cg_fit
+                _cg = _cg_fit(
+                    _claude_msgs, model=chat_model, base_len=_cg_base_len,
+                    extra_chars=len(_sys_text or ""), max_output=_max_output_tokens(chat_model),
+                    result_marker=None, stub_suffix="",
+                    where="ask_plan_claude", dlog=_dlog,
+                    session_id=session_id or "", user_id=user_id or "")
+                if _cg.acted:
+                    _claude_msgs = _cg.messages
+                    yield sse({"type": "progress",
+                               "content": f"Freed ~{max(1, _cg.freed_tokens // 1000)}k tokens of old tool output to stay within the context window"})
+                if _cg.hard_stop:
+                    _dlog("context_guard_hard_stop", session_id=session_id, user_id=user_id,
+                          where="ask_plan_claude", est_tokens=_cg.est_after, hard=_cg.hard)
+                    yield sse({"type": "token", "content":
+                               "I gathered a lot of material and reached the model's context limit before finishing. Ask about one specific part and I'll go deeper."})
+                    break
                 _claude_kwargs = {
                     "model": chat_model,
                     "max_tokens": _max_output_tokens(chat_model),

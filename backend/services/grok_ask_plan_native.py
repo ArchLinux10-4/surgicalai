@@ -342,6 +342,8 @@ async def run_grok_ask_plan_native_stream(
     else:
         messages.append({"role": "user", "content": reinforcement})
 
+    _cg_base_len = len(messages)
+
     dlog("grok_ask_plan_native_start", session_id=session_id, user_id=user_id,
          model=chat_model, mode=mode, github_enabled=gh_nat_enabled,
          known_repos=gh_known_repos, tool_count=len(tools),
@@ -397,6 +399,27 @@ async def run_grok_ask_plan_native_stream(
                 messages, _steer_evs = _apply_steer(messages, steer_inbox, session_id or "")
                 for _sev in _steer_evs:
                     yield _sse(_sev)
+
+            from services.context_guard import fit_messages as _cg_fit
+            _cg = _cg_fit(
+                messages, model=chat_model, base_len=_cg_base_len,
+                extra_chars=0, max_output=None,
+                result_marker=None, stub_suffix="",
+                where="ask_plan_native", dlog=dlog,
+                session_id=session_id or "", user_id=user_id or "")
+            if _cg.acted:
+                messages = _cg.messages
+                yield _sse({"type": "progress",
+                            "content": f"Freed ~{max(1, _cg.freed_tokens // 1000)}k tokens of old tool output to stay within the context window"})
+            if _cg.hard_stop:
+                dlog("context_guard_hard_stop", session_id=session_id, user_id=user_id,
+                     where="ask_plan_native", est_tokens=_cg.est_after, hard=_cg.hard)
+                yield _sse({"type": "token", "content": _emit_prose(
+                    "I gathered a lot of material and reached the model's context limit before finishing. "
+                    "Ask about one specific part and I'll go deeper."
+                )})
+                _end_reason = "context"
+                break
 
             dlog("grok_ask_plan_native_round_start", session_id=session_id,
                  user_id=user_id, model=chat_model, mode=mode, tool_round=tool_round)
