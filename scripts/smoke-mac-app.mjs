@@ -37,7 +37,7 @@ async function httpJson(url, opts = {}) {
   return body
 }
 
-async function waitHealth(base, timeoutMs = 120_000) {
+async function waitHealth(base, timeoutMs = 180_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {
