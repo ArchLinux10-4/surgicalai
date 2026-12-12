@@ -5,19 +5,13 @@ import { AssistantMarkdown } from '../AssistantMarkdown'
 import { planAction, planDocumentBody, todoSummary } from '../../lib/planCardModel'
 import { usePlanBuild } from '../../lib/usePlanBuild'
 import { useAppStore } from '../../stores/appStore'
-import type { PlanPhase } from '../../types'
 import { TodoRow } from './PlanCard'
 
 const PRIMARY_BTN =
   'shrink-0 whitespace-nowrap text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-accent hover:bg-accent/90 disabled:opacity-50'
 
-const PHASE_LABEL: Record<PlanPhase, string> = {
-  idle: 'Draft',
-  ready: 'Ready',
-  implementing: 'Building',
-  blocked: 'Needs work',
-  complete: 'Complete',
-}
+const READY_BUILD_BTN =
+  'shrink-0 whitespace-nowrap text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-success hover:bg-success/90 disabled:opacity-50'
 
 export function PlanDocument({ planId }: { planId: string }) {
   const meta = useAppStore((s) => s.planMeta[planId])
@@ -42,9 +36,6 @@ export function PlanDocument({ planId }: { planId: string }) {
         <span className="min-w-0 flex-1 truncate text-[12px] text-muted">
           Plan <span className="text-muted/50">›</span> <span className="text-ink">{planTitle || 'Plan'}</span>
         </span>
-        <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">
-          {PHASE_LABEL[planPhase] || planPhase}
-        </span>
         {orphaned ? (
           <button type="button" className={PRIMARY_BTN} disabled={continuing} onClick={() => { void continueInNewChat() }}>
             {continuing ? 'Moving…' : 'Continue in new chat'}
@@ -56,7 +47,12 @@ export function PlanDocument({ planId }: { planId: string }) {
           </button>
         ) : null}
         {!orphaned && (action.kind === 'build' || action.kind === 'retry') ? (
-          <button type="button" className={PRIMARY_BTN} disabled={action.disabled} onClick={build}>
+          <button
+            type="button"
+            className={action.kind === 'build' && !action.disabled ? READY_BUILD_BTN : PRIMARY_BTN}
+            disabled={action.disabled}
+            onClick={build}
+          >
             {busy ? 'Building…' : (planBuildError && action.kind === 'build' ? 'Try again' : action.label)}
           </button>
         ) : null}
