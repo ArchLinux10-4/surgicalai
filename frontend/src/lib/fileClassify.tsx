@@ -113,7 +113,7 @@ export function FileKindGlyph({ file, size = 16 }: { file: SessionFile; size?: n
    Distinct from the existing emerald "AI-Edited" badge. */
 export function NewBadge({ compact = false }: { compact?: boolean }) {
   return (
-    <span className={`flex items-center gap-1 ${compact ? 'text-[9px] px-1.5 py-0.5' : 'text-[10px] px-1.5 py-0.5'} font-semibold bg-purple/10 text-purple border border-purple/25 rounded-md`}>
+    <span className={`flex items-center gap-1 whitespace-nowrap ${compact ? 'text-[9px] px-1.5 py-0.5' : 'text-[10px] px-1.5 py-0.5'} font-semibold bg-purple/10 text-purple border border-purple/25 rounded-md`}>
       <svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
         <path d="M12 2l2.2 5.5L20 9l-5.8 1.5L12 16l-2.2-5.5L4 9l5.8-1.5z" />
       </svg>

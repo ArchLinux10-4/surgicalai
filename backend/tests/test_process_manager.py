@@ -74,6 +74,17 @@ def test_start_read_since_and_stop(state_dir, session_ids):
     assert out2.get("plain", "") == "" or len(out2.get("plain", "")) >= 0
 
 
+def _wait_plain(db_id: str, needle: str, timeout: float = 8.0) -> str:
+    deadline = time.time() + timeout
+    plain = ""
+    while time.time() < deadline:
+        plain = pm.read_output(db_id, 0).get("plain") or ""
+        if needle in plain:
+            return plain
+        time.sleep(0.05)
+    return plain
+
+
 def test_url_detection(state_dir, session_ids):
     session_id, _, user_id = session_ids
     script = "import time\nprint('http://127.0.0.1:5199/ready')\ntime.sleep(0.2)\n"
@@ -82,6 +93,51 @@ def test_url_detection(state_dir, session_ids):
     out = pm.read_output(row["id"], 0)
     assert any("127.0.0.1" in u for u in (out.get("urls") or []))
     pm.stop(row["id"], "test")
+
+
+def test_url_detection_strips_ansi(state_dir, session_ids):
+    session_id, _, user_id = session_ids
+    script = (
+        "import time\n"
+        "print('Local: http://localhost:\\x1b[1m5199\\x1b[22m/\\x1b[39m')\n"
+        "time.sleep(0.3)\n"
+    )
+    row = pm.start(session_id, user_id, [sys.executable, "-c", script], state_dir, root=state_dir)
+    pm.wait_for_activity(row["id"], 0, 5.0)
+    out = pm.read_output(row["id"], 0)
+    urls = out.get("urls") or []
+    assert urls, out
+    assert urls[0] == "http://localhost:5199/"
+    assert "\x1b" not in urls[0]
+    pm.stop(row["id"], "test")
+
+
+def test_extra_env_reaches_child_and_default_unchanged(state_dir, session_ids):
+    session_id, _, user_id = session_ids
+    script = "import os; print('BROWSER=' + (os.environ.get('BROWSER') or ''))"
+    with_env = pm.start(
+        session_id,
+        user_id,
+        [sys.executable, "-c", script],
+        state_dir,
+        root=state_dir,
+        extra_env={"BROWSER": "none"},
+    )
+    plain = _wait_plain(with_env["id"], "BROWSER=")
+    assert "BROWSER=none" in plain
+    pm.stop(with_env["id"], "test")
+
+    without = pm.start(
+        session_id,
+        user_id,
+        [sys.executable, "-c", script],
+        state_dir,
+        root=state_dir,
+    )
+    plain = _wait_plain(without["id"], "BROWSER=")
+    assert "BROWSER=" in plain
+    assert "BROWSER=none" not in plain
+    pm.stop(without["id"], "test")
 
 
 def test_stop_kills_process_group(state_dir, session_ids):

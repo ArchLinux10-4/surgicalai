@@ -71,6 +71,9 @@ interface BrowserState {
   cachedFrameable: (origin: string) => boolean | undefined
   setDevOverlay: (on: boolean) => void
   clearDialog: () => void
+  pendingNavigate: { url: string; nonce: number } | null
+  setPendingNavigate: (pending: { url: string; nonce: number }) => void
+  clearPendingNavigate: () => void
 }
 
 function readViewMode(): BrowserViewMode {
@@ -131,6 +134,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   activeTab: 0,
   activeDialog: null,
   devOverlay: false,
+  pendingNavigate: null,
+  setPendingNavigate: (pendingNavigate) => set({ pendingNavigate }),
+  clearPendingNavigate: () => set({ pendingNavigate: null }),
   setPreset: (presetId) => set({ presetId }),
   setDrawerOpen: (drawerOpen) => set({
     drawerOpen,

@@ -1,9 +1,13 @@
 import React, { useState, useCallback, useEffect, useRef, Component } from 'react'
-import { SandpackProvider, SandpackPreview } from '@codesandbox/sandpack-react'
+import { SandpackProvider, SandpackPreview, useSandpack } from '@codesandbox/sandpack-react'
 import { useThemeStore } from '../stores/themeStore'
 import { Fullscreen, FullscreenExit, Refresh } from '@mui/icons-material'
 import { api } from '../api/client'
 import { clientLog } from '../lib/clientLog'
+import { ProjectPreviewBar } from './ProjectPreviewBar'
+import { shouldOfferProjectPreview } from '../lib/projectPreview'
+import { useIsMobileViewport } from '../lib/useIsMobileViewport'
+import { useAppStore } from '../stores/appStore'
 
 /* ─── Public API ───────────────────────────────────────────────── */
 export function isVisualFile(filename: string): boolean {
@@ -56,6 +60,16 @@ class PreviewErrorBoundary extends Component<
     }
     return this.props.children
   }
+}
+
+function SandpackErrorBridge({ onError }: { onError: (msg: string | null) => void }) {
+  const { sandpack } = useSandpack()
+  const message = sandpack.error?.message
+    || (sandpack.status === 'timeout' ? 'The preview bundler timed out.' : '')
+  useEffect(() => {
+    onError(message || null)
+  }, [message, onError])
+  return null
 }
 
 /* ─── Fallback helpers (used only when no session graph is available) ───── */
@@ -136,6 +150,7 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
   const [expanded, setExpanded] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
   const [sandpackError, setSandpackError] = useState<string | null>(null)
+  const [bundlerError, setBundlerError] = useState<string | null>(null)
   const loggedPreviewError = useRef('')
   const [bundle, setBundle] = useState<PreviewBundle | null>(null)
   const [bundleLoading, setBundleLoading] = useState(false)
@@ -145,11 +160,19 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
 
   const handleRefresh = useCallback(() => {
     setSandpackError(null)
+    setBundlerError(null)
     setRefreshKey((k) => k + 1)
   }, [])
 
   const src = modifiedCode ?? code
   const isHtml = /\.html?$/i.test(filename)
+  const hosted = useAppStore(s => !!s.settings?.is_hosted)
+  const repoPath = useAppStore(s => (fileId ? s.sessionFiles.find(f => f.id === fileId)?.repo_path : '') || '')
+  const mobile = useIsMobileViewport()
+  const previewIsUnsaved = modifiedCode !== undefined && modifiedCode !== code
+  const offerPreview = shouldOfferProjectPreview({
+    hosted, mobile, isHtml, sessionId, fileId, repoPath,
+  })
 
   // The preview crash used to stay in component state, so we could not tell
   // how often a rendered edit actually broke. This event is the base rate.
@@ -256,6 +279,11 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
             ⚠ error
           </span>
         )}
+        {bundlerError && (
+          <span className="text-[10px] text-red-400 bg-red-500/10 px-1.5 py-0.5 rounded flex-shrink-0" title={bundlerError}>
+            build error
+          </span>
+        )}
       </div>
       <div className="flex gap-1">
         <button
@@ -275,6 +303,15 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
       </div>
     </div>
   )
+
+  const previewBar = offerPreview ? (
+    <ProjectPreviewBar
+      sessionId={sessionId}
+      fileId={fileId}
+      emphasized={unresolvedCount > 0 || !!sandpackError || !!bundlerError}
+      previewIsUnsaved={previewIsUnsaved}
+    />
+  ) : null
 
   /* ── Option A: HTML via signed backend URL or srcdoc ───────────── */
   if (isHtml) {
@@ -319,6 +356,7 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
     return (
       <div className={containerCls}>
         {toolbar}
+        {previewBar}
         <div style={previewStyle} className="flex items-center justify-center bg-base">
           <span className="text-[11px] text-muted animate-pulse">Resolving imports…</span>
         </div>
@@ -371,6 +409,7 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
   return (
     <div className={containerCls}>
       {toolbar}
+      {previewBar}
       <div style={previewStyle}>
         <PreviewErrorBoundary onError={setSandpackError}>
           <SandpackProvider
@@ -386,6 +425,7 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
               externalResources: ['https://cdn.tailwindcss.com/3.4.1'],
             }}
           >
+            <SandpackErrorBridge onError={setBundlerError} />
             <SandpackPreview
               style={{ height: '100%', width: '100%' }}
               showOpenInCodeSandbox={false}

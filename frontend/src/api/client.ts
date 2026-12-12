@@ -689,6 +689,28 @@ export const api = {
     saveSettings: (body: { enabled?: boolean; allowlist?: string[][] }) =>
       request('/processes/settings', { method: 'PUT', body: JSON.stringify(body) }),
   },
+  previewProject: {
+    status: (sessionId: string, fileId?: string) => {
+      const query = new URLSearchParams({ session_id: sessionId })
+      if (fileId) query.set('file_id', fileId)
+      return request<import('../lib/projectPreview').ProjectPreviewStatus>(`/preview/project/status?${query.toString()}`)
+    },
+    start: (body: { sessionId: string; fileId?: string; confirm_install?: boolean; reinstall?: boolean }) =>
+      request<import('../lib/projectPreview').ProjectPreviewStatus>('/preview/project/start', {
+        method: 'POST',
+        body: JSON.stringify({
+          session_id: body.sessionId,
+          file_id: body.fileId || '',
+          confirm_install: !!body.confirm_install,
+          reinstall: !!body.reinstall,
+        }),
+      }),
+    stop: (sessionId: string) =>
+      request<import('../lib/projectPreview').ProjectPreviewStatus>('/preview/project/stop', {
+        method: 'POST',
+        body: JSON.stringify({ session_id: sessionId }),
+      }),
+  },
   files: {
     getTree: (root?: string) => request<any>(`/files/tree${root ? `?root=${encodeURIComponent(root)}` : ''}`),
     read: (path: string) => request<any>(`/files/read?path=${encodeURIComponent(path)}`),
