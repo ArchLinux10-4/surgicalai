@@ -94,7 +94,7 @@ export function PlanSearchPopover() {
   const footer = useMemo(() => `${openIds.length}/${MAX_OPEN_PLAN_TABS} open`, [openIds.length])
 
   return (
-    <div className="relative">
+    <div className="relative self-center mb-1">
       <button
         type="button"
         title="Search my plans"

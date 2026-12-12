@@ -34,7 +34,7 @@ import { ChangesStatusBar } from './ChangesStatusBar'
 import { BrowserTab } from '../browser/BrowserTab'
 import { BrowserApplyReload } from '../browser/BrowserApplyReload'
 import { shouldQueueAfterStart } from '../lib/planTab'
-import { isPlanReply, planTabBadge } from '../lib/planCardModel'
+import { isPlanReply } from '../lib/planCardModel'
 import { PlanQuestionsCard } from './PlanQuestionsCard'
 import { BuildLiveStack, BuildRunHeader, useBuildRun } from '../buildux'
 import { normalizeQuestions } from '../lib/planQuestions'
@@ -3054,25 +3054,24 @@ export function ChatPanel() {
       />
 
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-border bg-base/50 flex-shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <Bolt sx={{ fontSize: 13 }} className="text-accent flex-shrink-0" />
-          <span className="text-sm font-semibold text-ink">
+      <div className="flex items-end justify-between px-4 pt-2 pb-0 border-b border-border bg-base/50 flex-shrink-0">
+        <div className="flex items-end gap-2 min-w-0">
+          <Bolt sx={{ fontSize: 13 }} className="text-accent flex-shrink-0 mb-1.5" />
+          <span className="text-sm font-semibold text-ink mb-1">
             SurgicalAI
           </span>
-          <div className="flex items-center gap-0.5 ml-1 min-w-0">
+          <div className="flex items-end gap-0.5 ml-1 min-w-0">
               <button
                 type="button"
                 onClick={() => { showChat() }}
-                className={`text-[12px] font-semibold px-2 py-0.5 rounded-md shrink-0 ${view === 'chat' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
+                className={`h-7 px-2.5 rounded-t-md border border-b-0 text-[12px] font-semibold inline-flex items-center gap-1 max-w-[180px] shrink-0 -mb-px ${view === 'chat' ? 'bg-base text-ink border-border' : 'border-transparent text-muted hover:text-ink hover:bg-overlay/60'}`}
               >
                 Chat
               </button>
-              <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto">
+              <div className="flex items-end gap-0.5 min-w-0 overflow-x-auto">
                 {planTabs.ids.map((id) => {
                   const meta = planMeta[id]
                   const slice = meta ? plansBySession[meta.sessionId] : undefined
-                  const badge = planTabBadge(slice?.phase || 'idle', slice?.tasks || [])
                   const label = meta?.title || slice?.title || 'Plan'
                   const selected = view === 'plan' && planTabs.activeId === id
                   return (
@@ -3086,14 +3085,9 @@ export function ChatPanel() {
                         else void focusPlanSession(id)
                       }}
                       onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closePlanTab(id) } }}
-                      className={`text-[12px] font-semibold px-2 py-0.5 rounded-md relative inline-flex items-center gap-1 max-w-[160px] shrink-0 ${selected ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
+                      className={`h-7 px-2.5 rounded-t-md border border-b-0 text-[12px] font-semibold inline-flex items-center gap-1 max-w-[180px] shrink-0 -mb-px ${selected ? 'bg-base text-ink border-border' : 'border-transparent text-muted hover:text-ink hover:bg-overlay/60'}`}
                     >
                       <span className="truncate max-w-[140px]">{label}</span>
-                      {badge.kind !== 'none' && badge.count > 0 && (
-                        <span className="rounded-full bg-accent/20 px-1.5 text-[10px] text-accent tabular-nums">
-                          {badge.count}
-                        </span>
-                      )}
                       <span
                         role="button"
                         aria-label="Close plan"
@@ -3112,20 +3106,21 @@ export function ChatPanel() {
               <button
                 type="button"
                 onClick={() => { setBrowserOpen(true) }}
-                className={`text-[12px] font-semibold px-2 py-0.5 rounded-md shrink-0 ${view === 'browser' ? 'bg-overlay text-ink' : 'text-muted hover:text-ink'}`}
+                className={`h-7 px-2.5 rounded-t-md border border-b-0 text-[12px] font-semibold inline-flex items-center gap-1 max-w-[180px] shrink-0 -mb-px ${view === 'browser' ? 'bg-base text-ink border-border' : 'border-transparent text-muted hover:text-ink hover:bg-overlay/60'}`}
               >
                 Browser
+                {view === 'browser' && (
+                  <span
+                    role="button"
+                    aria-label="Close browser"
+                    title="Close browser"
+                    className="text-[12px] text-muted hover:text-ink px-0.5"
+                    onClick={(e) => { e.stopPropagation(); setBrowserOpen(false) }}
+                  >
+                    ×
+                  </span>
+                )}
               </button>
-              )}
-              {view === 'browser' && (
-                <button
-                  type="button"
-                  onClick={() => setBrowserOpen(false)}
-                  title="Close browser"
-                  className="text-[12px] text-muted hover:text-ink px-1"
-                >
-                  ×
-                </button>
               )}
             </div>
         </div>
