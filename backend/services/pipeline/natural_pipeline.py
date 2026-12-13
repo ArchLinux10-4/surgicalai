@@ -109,6 +109,7 @@ from .model_caps import (
     _get_effort_kwargs,
     _get_thinking_kwargs,
     _is_claude_model,
+    _is_gpt_model,
     _max_output_tokens,
 )
 from .plan_window import (
@@ -1111,6 +1112,10 @@ async def run_natural_pipeline_stream(
         _qa_diff_first = False
         _qa_auto_fix_rounds = 0
         _natural_use_claude = _is_claude_model(arch_model)
+        # Grok and GPT use real function tools in Edit/Agent. Claude/Gemini keep
+        # XML tags. GPT-6.2-sol (and kin) narrate tags instead of emitting them
+        # (Ask/Plan already went native for the same reason — session dff697c8).
+        _native_edit_tools = _is_grok_model(arch_model) or _is_gpt_model(arch_model)
 
         # ── Claude-only web research (Edit/Agent mode, per-request opt-in) ──
         # New, additive. See the `web_search_enabled` docstring above and
@@ -1387,7 +1392,7 @@ async def run_natural_pipeline_stream(
             if not str(arch_model or "").startswith("ollama:"):
                 _repo_ctx = _session_repo(session_id)
             if _repo_ctx:
-                _repo_form = "function" if _is_grok_model(arch_model) else "tag"
+                _repo_form = "function" if _native_edit_tools else "tag"
                 _repo_guidance = _repo_text_fn(_repo_form, _repo_ctx)
                 TAG_DEFS["repo"] = {"open": "<repo_request>", "close": "</repo_request>"}
                 system_prompt.append({"type": "text", "text": _repo_guidance})
@@ -1408,7 +1413,7 @@ async def run_natural_pipeline_stream(
                 _git_tools = bool(_git_on())
                 if _git_tools:
                     TAG_DEFS["git"] = {"open": "<git_cli>", "close": "</git_cli>"}
-                    if not _is_grok_model(arch_model):
+                    if not _native_edit_tools:
                         _git_guidance = "\n" + _git_cli_text("tag") + "\n"
                     _dlog("natural_git_tag_registered", session_id=session_id, user_id=user_id,
                           repo=(_repo_ctx or {}).get("name"))
@@ -1435,7 +1440,7 @@ async def run_natural_pipeline_stream(
                 _process_tools, _process_hint = _process_gate(_repo_ctx, arch_model, "tag")
                 if _process_tools:
                     TAG_DEFS["process"] = {"open": "<process_cli>", "close": "</process_cli>"}
-                    if not _is_grok_model(arch_model) and _process_hint:
+                    if not _native_edit_tools and _process_hint:
                         _process_guidance = "\n" + _process_hint + "\n"
             except Exception as _proc_nat_err:
                 _process_tools = False
@@ -1452,7 +1457,7 @@ async def run_natural_pipeline_stream(
                 _local_tools = bool(_local_on(user_id))
                 if _local_tools:
                     TAG_DEFS["local"] = {"open": "<local_cli>", "close": "</local_cli>"}
-                    if not _is_grok_model(arch_model):
+                    if not _native_edit_tools:
                         _local_guidance = (
                             "\n"
                             + _local_text("tag", process_offered=_process_tools)
@@ -1492,7 +1497,7 @@ async def run_natural_pipeline_stream(
             if _browser_agent_tools:
                 from services.browser_agent.spec import browser_text as _ba_text
                 TAG_DEFS["browser_agent"] = {"open": "<browser_cli>", "close": "</browser_cli>"}
-                if not _is_grok_model(arch_model):
+                if not _native_edit_tools:
                     _browser_agent_guidance = "\n" + _ba_text("tag", "edit") + "\n"
         except Exception as _ba_nat_err:
             _browser_agent_tools = False
@@ -1510,7 +1515,7 @@ async def run_natural_pipeline_stream(
             _screenshot_app_tools = bool(_sa_on(user_id, arch_model))
             if _screenshot_app_tools:
                 TAG_DEFS["app_capture"] = {"open": _SA_OPEN, "close": _SA_CLOSE}
-                if not _is_grok_model(arch_model):
+                if not _native_edit_tools:
                     from services.app_capture.spec import screenshot_app_text as _sa_text
                     _screenshot_app_guidance = "\n" + _sa_text("tag") + "\n"
         except Exception as _sa_nat_err:
@@ -1580,7 +1585,7 @@ async def run_natural_pipeline_stream(
                             "close": "</sheet_request>",
                         }
                         _sheet_enabled = True
-                        if not _is_grok_model(arch_model):
+                        if not _native_edit_tools:
                             from services.agent_tool_spec import sheet_text as _sheet_text
                             _sheet_guidance = "\n" + _sheet_text("tag") + "\n"
                         _dlog("natural_sheet_tag_registered",
@@ -1592,11 +1597,10 @@ async def run_natural_pipeline_stream(
                 _dlog("natural_sheet_setup_error", session_id=session_id,
                       error=str(_sheet_gate_err)[:200])
 
-        # GPT only. Grok uses the native request_web_search tool, and Claude
-        # keeps its own server-side search. Not added to _stop_tag_order:
-        # GPT only accepts four stop sequences, so the stream parser captures
-        # this tag the same way it captures aws and preview.
-        if _oa_search_enabled and not _is_grok_model(arch_model):
+        # Tag form for Claude/Gemini. Grok and GPT use native request_web_search.
+        # Not added to _stop_tag_order: GPT only accepts four stop sequences when
+        # it still uses tags, so the stream parser captures this the same way.
+        if _oa_search_enabled and not _native_edit_tools:
             TAG_DEFS["websearch"] = {
                 "open": "<web_search_request>",
                 "close": "</web_search_request>",
@@ -1613,7 +1617,7 @@ async def run_natural_pipeline_stream(
             )
             if not str(arch_model or "").startswith("ollama:") and _mcp_offered(user_id):
                 _natural_mcp = True
-                if not _is_grok_model(arch_model):
+                if not _native_edit_tools:
                     _natural_mcp_guidance = _mcp_catalog(user_id, native=False)
                     TAG_DEFS["mcp"] = {
                         "open": "<mcp_request>",
@@ -1711,9 +1715,8 @@ async def run_natural_pipeline_stream(
                       session_id=session_id, model=arch_model,
                       override_chars=len(_gpt_system_text), user_id=user_id)
 
-            # Grok's system text is tag-free except the GitHub catalogue, which
-            # stays as shipped. The suffix tells Grok to call function tools.
-            if _is_grok_model(arch_model):
+            # Native-tool models get a function-tool suffix (do not emit XML tags).
+            if _native_edit_tools:
                 _grok_sys_suffix = _grok_build_system_suffix(
                     mode=("agent" if is_agent_task else "edit"),
                     github_enabled=_gh_nat_enabled,
@@ -1733,7 +1736,7 @@ async def run_natural_pipeline_stream(
                     screenshot_app_enabled=_screenshot_app_tools,
                     dlog=_dlog, session_id=session_id, user_id=user_id)
                 _gpt_system_text += _grok_sys_suffix
-                _dlog("natural_grok_system_suffix_appended",
+                _dlog("natural_native_system_suffix_appended",
                       session_id=session_id, user_id=user_id,
                       model=arch_model, suffix_chars=len(_grok_sys_suffix))
 
@@ -2088,7 +2091,7 @@ async def run_natural_pipeline_stream(
             aws_guidance=_aws_guidance,
             preview_enabled=_preview_enabled,
             preflight_enabled=(_preflight_mode == "enforce"),
-            websearch_enabled=_oa_search_enabled and not _is_grok_model(arch_model),
+            websearch_enabled=_oa_search_enabled and not _native_edit_tools,
             mcp_guidance=(("\n" + _natural_mcp_guidance + "\n") if _natural_mcp_guidance else ""),
             repo_guidance=(
                 _repo_text_fn("tag", _repo_ctx) + "\n" if _repo_ctx else ""
@@ -2107,10 +2110,9 @@ async def run_natural_pipeline_stream(
         if _sheet_guidance:
             _AGENT_INSTRUCTION += _sheet_guidance
 
-        # ── Grok-only: native-tool agent instruction (Claude/GPT keep the
-        #    XML suffix above unchanged). ──
+        # Native-tool models: function-tool instruction (Claude/Gemini keep XML).
         _active_agent_instruction = _AGENT_INSTRUCTION
-        if _is_grok_model(arch_model):
+        if _native_edit_tools:
             _active_agent_instruction = _grok_build_agent_instruction(
                 mode=("agent" if is_agent_task else "edit"),
                 github_enabled=_gh_nat_enabled, history_enabled=_history_enabled,
@@ -2404,8 +2406,8 @@ async def run_natural_pipeline_stream(
             _grok_plan_held_writes = False  # plan gate held writes this turn (force-plan next)
             _diagram_turn = False
 
-            # grok: rewrite prior dispatch echo into native tool messages
-            if _is_grok_model(arch_model) and _grok_native_turn is not None:
+            # Native tools: rewrite prior dispatch echo into tool messages
+            if _native_edit_tools and _grok_native_turn is not None:
                 current_messages = _grok_normalize_dispatch_pair(
                     current_messages, _grok_native_turn, dlog=_dlog,
                     session_id=session_id, user_id=user_id)
@@ -2911,10 +2913,14 @@ async def run_natural_pipeline_stream(
                     "max_tokens": _max_output_tokens(arch_model),
                     "stop": _gpt_stop,
                 }
-                if _is_grok_model(arch_model):
-                    _gpt_call_kwargs = strip_unsupported_params(
-                        _gpt_call_kwargs, dlog=_dlog,
-                        session_id=session_id, user_id=user_id)
+                if _native_edit_tools:
+                    if _is_grok_model(arch_model):
+                        _gpt_call_kwargs = strip_unsupported_params(
+                            _gpt_call_kwargs, dlog=_dlog,
+                            session_id=session_id, user_id=user_id)
+                    else:
+                        # GPT Responses path: stop sequences fight function tools.
+                        _gpt_call_kwargs["stop"] = None
                     _grok_tools = _grok_build_tools(
                         mode=("agent" if is_agent_task else "edit"),
                         github_enabled=_gh_nat_enabled,
@@ -2948,13 +2954,15 @@ async def run_natural_pipeline_stream(
                         if _grok_plan_gate is not None else "auto")
                     _grok_tc_acc = _GrokToolCallAccumulator(
                         dlog=_dlog, session_id=session_id, user_id=user_id)
-                    _dlog("natural_grok_native_tools_attached",
+                    _dlog("natural_native_tools_attached",
                           session_id=session_id, user_id=user_id, turn=_turn,
-                          tool_count=len(_grok_tools))
-                    _dlog("grok_request_built", session_id=session_id, user_id=user_id,
-                          **_grok_request_fields(
-                              _gpt_msgs, _gpt_call_kwargs, model=arch_model,
-                              mode=("agent" if is_agent_task else "edit"), turn=_turn))
+                          model=arch_model, tool_count=len(_grok_tools),
+                          tool_names=[t["function"]["name"] for t in _grok_tools])
+                    if _is_grok_model(arch_model):
+                        _dlog("grok_request_built", session_id=session_id, user_id=user_id,
+                              **_grok_request_fields(
+                                  _gpt_msgs, _gpt_call_kwargs, model=arch_model,
+                                  mode=("agent" if is_agent_task else "edit"), turn=_turn))
 
                 _gpt_phase = "create"
                 for _attempt in range(3):
@@ -3313,8 +3321,8 @@ async def run_natural_pipeline_stream(
                         _dlog("agent_request_tag_recovered",
                               session_id=session_id, user_id=user_id, turn=_turn, kind=_uc)
 
-            # ── Grok native tool-calls → existing producer variables ──────
-            if _is_grok_model(arch_model) and _grok_tc_acc is not None and _grok_tc_acc.has_calls():
+            # ── Native tool-calls → existing producer variables ──────
+            if _native_edit_tools and _grok_tc_acc is not None and _grok_tc_acc.has_calls():
                 _grok_loop_phase = "translate"
                 _grok_calls = _grok_tc_acc.finalize()
 
@@ -5051,7 +5059,7 @@ async def run_natural_pipeline_stream(
                           error=str(_mega_err)[:300])
                 if _mega_dec is not None and _mega_dec.should_reroute:
                     _mega_plan_reroute_count += 1
-                    _is_native = _is_grok_model(arch_model)
+                    _is_native = _native_edit_tools
                     _instr = _mega_instr(_mega_dec, native_tools=_is_native)
                     _dlog("mega_symbol_plan_reroute",
                           session_id=session_id, user_id=user_id, turn=_turn,
@@ -5245,7 +5253,7 @@ async def run_natural_pipeline_stream(
                             f"Preflight found {_pf_decision['problems']} problem(s), asking for a fix"
                         ):
                             yield sse(_lev)
-                        if _is_grok_model(arch_model) and _grok_native_turn is not None:
+                        if _native_edit_tools and _grok_native_turn is not None:
                             _stamp_grok_preflight(
                                 _grok_native_turn,
                                 _pf_decision["dropped"],
