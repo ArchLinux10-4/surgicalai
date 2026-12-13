@@ -115,6 +115,8 @@ The installed app starts its own server. It does not use Docker. Your existing D
 
 To verify this feature against a built dmg (real Vite project, real `npm install`, the packaged app driven over CDP; needs network): `node scripts/e2e-project-preview.mjs desktop/dist/SurgicalAI-X.Y.Z-arm64.dmg`. Set `E2E_SHOTS=<dir>` to keep a screenshot per step.
 
+To verify that a plan's Build streams live code in the Plan view (fake slow model server, packaged app over CDP, no API keys needed): `node scripts/e2e-plan-build-stream.mjs desktop/dist/SurgicalAI-X.Y.Z-arm64.dmg [--view plan|chat] [--model gpt-6.2-sol]`. `scripts/e2e_plan_stream.py` is the backend-only version of the same check.
+
 **Not included in the Mac app:** “Let agents use my computer”, bundled Git, or the AWS CLI. Git and AWS still work if those tools are already on your Mac.
 
 **Offline mode:** the Mac app includes the Ollama application. Turning offline mode on opens it. Models are not downloaded until you press Download in Settings → Models. An optional **Qwen3.8 27B** entry (32 GB Mac, ~18 GB download) adds read tools and new-file proposals; smaller local models behave as before. Cloud chats are unchanged while offline mode is off.

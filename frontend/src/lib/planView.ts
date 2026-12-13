@@ -26,6 +26,16 @@ export function planTabAfterSessionSwitch(
   return { ids: tabs.ids, activeId: null }
 }
 
+/**
+ * Where the build's live file cards render. In the chat view they sit above the
+ * stream bubble. In the plan view the agent timeline owns them, but it only
+ * exists while a chat turn streams. The plan Build button runs outside a chat
+ * turn, so without this the plan view shows nothing while code is being written.
+ */
+export function showBuildLiveStack(view: string, isStreaming: boolean): boolean {
+  return view !== 'plan' || !isStreaming
+}
+
 export type SidebarPlanState = { autoCollapsed: boolean }
 
 export type SidebarPlanEvent =
