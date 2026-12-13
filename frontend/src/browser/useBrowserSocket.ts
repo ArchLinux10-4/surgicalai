@@ -192,7 +192,9 @@ export function useBrowserSocket(
   const sendRef = useRef<(msg: object) => void>(() => {})
   const boxRef = useRef(box)
   boxRef.current = box
-  const mode = useBrowserStore((s) => s.mode)
+  // Do not subscribe to `mode` here. Both native and stream use /browser/ws;
+  // reconnecting on mode flips closed the socket and (before the backend fix)
+  // destroyed Electron tabs while the UI still looked open.
   const ready = eventsOnly ? open : open && !!box
 
   useEffect(() => {
@@ -236,7 +238,7 @@ export function useBrowserSocket(
       sendRef.current = () => {}
       ws?.close()
     }
-  }, [ready, eventsOnly, mode])
+  }, [ready, eventsOnly])
 
   useEffect(() => {
     if (!ready || eventsOnly || !box) return

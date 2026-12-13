@@ -551,11 +551,11 @@ async def browser_ws(websocket: WebSocket):
         finally:
             b.unsubscribe(sub_q)
             b.note_client(-1)
-            if b.clients == 0:
-                try:
-                    await b.bridge.call("setBrowserUser", user_id=None)
-                except BrowserError:
-                    pass
+            # Do not call setBrowserUser(None) here. Clearing the partition destroys
+            # every WebContentsView. The frontend WS flaps on bridge mode changes
+            # (useBrowserSocket deps), which left React showing a stale standIn while
+            # the agent got NOT_RUNNING / empty tabs. Keep the session for the agent;
+            # setBrowserUser already swaps partitions when the user id changes.
         return
     width, height, dpr = _query_viewport(websocket)
     try:
