@@ -104,6 +104,9 @@ export function SettingsModal() {
   // that verifying a key here also updates ChatPanel's inline model picker
   // immediately, without needing a page reload.
   const { availableModels: models, refreshModels } = useAppStore()
+  const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({})
+  const [budgetError, setBudgetError] = useState('')
+  useEffect(() => { setBudgetDrafts({}); setBudgetError('') }, [settingsOpen])
   const [browsingDir, setBrowsingDir] = useState(false)
   const [ollamaCatalog, setOllamaCatalog] = useState<{
     reachable: boolean
@@ -482,6 +485,22 @@ export function SettingsModal() {
   }
 
   const handleSave = async () => {
+    setBudgetError('')
+    const budgetUpdates: Record<string, number | null> = {}
+    for (const [id, text] of Object.entries(budgetDrafts)) {
+      const value = text === '' ? null : Number(text)
+      if (value === (settings?.context_budgets?.[id] ?? null)) continue
+      const model = models.find((m) => m.id === id)
+      const bounds = model?.context_budget
+      if (!bounds || (value !== null && (!/^\d+$/.test(text) || value < bounds.app_minimum || value > bounds.model_maximum))) {
+        setTab('models')
+        setBudgetError(bounds
+          ? `${model?.name ?? id}: enter ${bounds.app_minimum.toLocaleString()}–${bounds.model_maximum.toLocaleString()} whole tokens, or use the model maximum.`
+          : `Context budget is unavailable for ${id}.`)
+        return
+      }
+      budgetUpdates[id] = value
+    }
     try {
       if (apiKey.trim()) {
         setVerifying(true)
@@ -509,7 +528,9 @@ export function SettingsModal() {
           return
         }
       }
-      await api.settings.update(form)
+      await api.settings.update(Object.keys(budgetUpdates).length
+        ? { ...form, context_budget_updates: budgetUpdates }
+        : form)
       const updated = await api.settings.get()
       setSettings(updated)
       if (apiKey.trim() || anthropicKey.trim()) {
@@ -519,6 +540,10 @@ export function SettingsModal() {
       setSettingsOpen(false)
       toast.success('Settings saved')
     } catch (e: any) {
+      if (Object.keys(budgetUpdates).length) {
+        setTab('models')
+        setBudgetError(e?.message || 'Please try saving your settings again.')
+      }
       toast.error('Save failed', e.message)
     }
   }
@@ -829,15 +854,34 @@ export function SettingsModal() {
                         </div>
                       )
                     })()}
-                    <div role="group" aria-disabled="true" aria-labelledby="settings-context-label" aria-describedby="settings-context-help" className="min-w-0">
-                      <div id="settings-context-label" className="mb-1.5 flex min-h-5 flex-wrap items-center gap-1.5 text-xs font-semibold text-ink">
-                        Context window <span className="rounded border border-accent/30 bg-accent/10 px-1.5 py-px text-[9px] font-bold uppercase tracking-wide text-accent">Next phase</span>
-                      </div>
-                      <div className="flex min-h-[38px] items-center justify-between gap-2 rounded-lg border border-dashed border-accent/35 bg-base/60 px-3 py-2 text-sm text-muted">
-                        Managed by model <Lock aria-hidden="true" sx={{ fontSize: 13 }} />
-                      </div>
-                      <p id="settings-context-help" className="mt-1.5 text-xs leading-relaxed text-muted">Reserved for a future per-model setting.</p>
-                    </div>
+                    {(() => {
+                      const id = form.architect_model
+                      const bounds = form.ollama_enabled ? undefined : models.find((m) => m.id === id)?.context_budget
+                      const saved = settings?.context_budgets?.[id]
+                      const value = budgetDrafts[id] ?? (saved === undefined ? '' : String(saved))
+                      const setValue = (text: string) => {
+                        setBudgetError('')
+                        setBudgetDrafts((drafts) => ({ ...drafts, [id]: text }))
+                      }
+                      const invalid = !!bounds && value !== '' && (!/^\d+$/.test(value) || Number(value) < bounds.app_minimum || Number(value) > bounds.model_maximum)
+                      return (
+                        <div className="min-w-0">
+                          <label htmlFor="settings-context-budget" className="mb-1.5 flex min-h-5 items-center text-xs font-semibold text-ink">Context budget</label>
+                          <input id="settings-context-budget" className="input min-w-0 w-full tabular-nums" type="text" inputMode="numeric"
+                            disabled={!bounds} aria-invalid={invalid} aria-describedby="settings-context-help"
+                            placeholder={bounds ? `Model maximum (${bounds.model_maximum.toLocaleString()})` : 'Managed by model'}
+                            value={bounds ? value : ''} onChange={(e) => setValue(e.target.value)} />
+                          <div id="settings-context-help" className="mt-1.5 space-y-1 text-xs leading-relaxed text-muted">
+                            {bounds ? <>
+                              <p className={invalid ? 'text-danger' : undefined}>App minimum: {bounds.app_minimum.toLocaleString()} · Model maximum: {bounds.model_maximum.toLocaleString()} tokens.</p>
+                              <p>A lower budget helps SurgicalAI trim older tool output sooner. It does not resize the model’s window. Leave blank to use the maximum.</p>
+                              {value !== '' && <button type="button" className="font-semibold text-accent hover:underline" onClick={() => setValue('')}>Use model maximum</button>}
+                            </> : <p>{form.ollama_enabled ? 'Offline models manage context separately.' : 'No configurable budget is available for this model.'}</p>}
+                            {budgetError && <p className="text-danger" role="alert">{budgetError}</p>}
+                          </div>
+                        </div>
+                      )
+                    })()}
                   </div>
 
                   {!form.architect_model.startsWith('claude-') && !form.architect_model.startsWith('gpt-5') && !form.architect_model.startsWith('gpt-6') && (

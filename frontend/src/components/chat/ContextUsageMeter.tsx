@@ -20,6 +20,7 @@ interface Props {
   browserShots: BrowserShot[]
   mode: ChatMode
   model: string
+  configuredBudget?: number
   enableWebResearch: boolean
   filesCount: number
   refreshKey: number
@@ -34,6 +35,7 @@ export function ContextUsageMeter({
   browserShots,
   mode,
   model,
+  configuredBudget,
   enableWebResearch,
   filesCount,
   refreshKey,
@@ -94,6 +96,7 @@ export function ContextUsageMeter({
     browserShots,
     mode,
     model,
+    configuredBudget,
     enableWebResearch,
     filesCount,
     refreshKey,
@@ -144,6 +147,9 @@ export function ContextUsageMeter({
             {report.label ? (
               <p className="text-[10px] text-muted mb-2">{report.label}</p>
             ) : null}
+            {report.model_maximum !== undefined && report.window < report.model_maximum && (
+              <p className="text-[10px] text-muted mb-2">App context budget: {report.window.toLocaleString()} tokens · Model maximum: {report.model_maximum.toLocaleString()}</p>
+            )}
             {report.available && report.input_tokens != null ? (
               <>
                 <p className="text-lg font-mono mb-1">

@@ -1,5 +1,5 @@
 """Pydantic schemas for all API requests and responses."""
-from pydantic import BaseModel, Field, computed_field, validator
+from pydantic import BaseModel, Field, StrictInt, computed_field, validator
 from typing import Optional, List, Any
 from enum import Enum
 
@@ -32,6 +32,8 @@ class SettingsUpdate(BaseModel):
     # "" means the app default for the model in use. Any other value must be an
     # effort level; the request path clamps it to what that model accepts.
     reasoning_effort: Optional[str] = None
+    # Patch only models the user edited; null resets one model to its maximum.
+    context_budget_updates: dict[str, StrictInt | None] | None = None
 
     @validator("reasoning_effort")
     def _reasoning_effort(cls, value):
@@ -70,6 +72,7 @@ class SettingsResponse(BaseModel):
     qa_auto_fix_rounds: int = 1
     qa_diff_first: bool = True
     reasoning_effort: str = ""
+    context_budgets: dict[str, int] = Field(default_factory=dict)
 
 
 class LocalAllowlistUpdate(BaseModel):

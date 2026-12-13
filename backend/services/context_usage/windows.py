@@ -13,16 +13,18 @@ class WindowInfo:
     known: bool
     reserved_reply: int
     usable: int
+    model_maximum: int
 
 
-def window_info(model: str) -> WindowInfo:
-    lim = _limits(model)
+def window_info(model: str, *, budget: int | None = None) -> WindowInfo:
+    lim = _limits(model, budget=budget)
     reserved = lim.window - lim.usable
     return WindowInfo(
         window=lim.window,
         known=lim.known,
         reserved_reply=max(0, reserved),
         usable=lim.usable,
+        model_maximum=context_window(model)[0],
     )
 
 

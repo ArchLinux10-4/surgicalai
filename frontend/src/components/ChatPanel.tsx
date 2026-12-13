@@ -3804,6 +3804,7 @@ export function ChatPanel() {
                   browserShots={browserShots}
                   mode={effectiveMode}
                   model={settings?.architect_model || ''}
+                  configuredBudget={settings?.context_budgets?.[settings.architect_model]}
                   enableWebResearch={webResearchAvailable && webResearchEnabled}
                   filesCount={sessionFiles.length}
                   refreshKey={costRefreshKey}

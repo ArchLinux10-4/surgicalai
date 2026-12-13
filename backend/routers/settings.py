@@ -103,8 +103,12 @@ def _saved_effort(raw) -> str:
     return text if is_valid_effort(text) else ""
 
 
+def _context_picker_ids() -> set[str]:
+    return {row["id"] for row in CLAUDE_MODELS + OPENAI_MODELS + GROK_MODELS}
+
+
 def _with_effort(models: list) -> list:
-    """Copy catalog rows and attach the levels the Effort select may offer.
+    """Copy catalog rows and attach model-specific settings metadata.
 
     The module-level CLAUDE_MODELS / OPENAI_MODELS / GROK_MODELS lists are shared
     with tests, so this never mutates them.
@@ -112,12 +116,16 @@ def _with_effort(models: list) -> list:
     from services.model_capabilities import (
         app_default_effort, effort_levels, vendor_default_effort,
     )
+    from services.context_guard import context_budget_bounds
     out = []
     for model in models:
         row = dict(model)
         row["effort_levels"] = effort_levels(model["id"])
         row["effort_default"] = app_default_effort(model["id"])
         row["effort_vendor_default"] = vendor_default_effort(model["id"])
+        bounds = context_budget_bounds(model["id"])
+        if bounds is not None:
+            row["context_budget"] = {"app_minimum": bounds[0], "model_maximum": bounds[1]}
         out.append(row)
     return out
 
@@ -155,6 +163,7 @@ def get_settings(request: Request):
     has_openai = bool(_resolve_api_key(user_id, "openai"))
     has_anthropic = bool(_resolve_api_key(user_id, "anthropic"))
     from services.model_capabilities import resolve_legacy_picker_id
+    from services.context_guard import saved_context_budget
 
     return SettingsResponse(
         openai_api_key_set=has_openai,
@@ -179,12 +188,17 @@ def get_settings(request: Request):
         qa_diff_first=str(s.get("qa_diff_first", "1")).strip().lower() in ("1", "true", "yes", "on"),
         is_hosted=USE_POSTGRES,
         reasoning_effort=_saved_effort(s.get("reasoning_effort", "")),
+        context_budgets={
+            model: budget for model in sorted(_context_picker_ids())
+            if (budget := saved_context_budget(model, user_id, settings=s)) is not None
+        },
     )
 
 
 @router.post("")
 def update_settings(req: SettingsUpdate, request: Request):
     updates = req.model_dump(exclude_none=True)
+    budget_updates = updates.pop("context_budget_updates", {})
     user_id = _get_user_id(request)
     is_admin = getattr(request.state, "is_admin", False)
 
@@ -207,6 +221,17 @@ def update_settings(req: SettingsUpdate, request: Request):
             # Value unchanged — silently drop it so we don't re-write
             del updates[admin_key]
 
+    from services.context_guard import context_budget_bounds, context_budget_setting_key
+    picker_ids = _context_picker_ids()
+    if budget_updates and not user_id:
+        raise HTTPException(status_code=401, detail="Sign in to save context budgets.")
+    for model, budget in budget_updates.items():
+        bounds = context_budget_bounds(model) if model in picker_ids else None
+        if bounds is None:
+            raise HTTPException(status_code=422, detail="Context budget is not available for the selected model.")
+        if budget is not None and not bounds[0] <= budget <= bounds[1]:
+            raise HTTPException(status_code=422, detail=f"{model} context budget must be between {bounds[0]:,} and {bounds[1]:,} tokens.")
+
     from services.model_capabilities import resolve_legacy_picker_id
     for _k in ("architect_model", "surgeon_model"):
         if _k in updates:
@@ -220,8 +245,12 @@ def update_settings(req: SettingsUpdate, request: Request):
             _dlog("settings_workspace_path_changed", user_id=user_id, old_value=old_val, new_value=str(val))
         set_setting(key, str(val))
 
-    _dlog("settings_updated", user_id=user_id, keys=list(updates.keys()))
-    return {"ok": True, "updated": list(updates.keys())}
+    for model, budget in budget_updates.items():
+        set_setting(context_budget_setting_key(user_id, model), "" if budget is None else str(budget))
+
+    keys = list(updates.keys()) + (["context_budget_updates"] if budget_updates else [])
+    _dlog("settings_updated", user_id=user_id, keys=keys)
+    return {"ok": True, "updated": keys}
 
 
 def _open_directory_dialog(result: dict) -> None:

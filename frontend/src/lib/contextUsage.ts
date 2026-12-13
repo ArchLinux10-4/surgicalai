@@ -1,6 +1,7 @@
 export type ContextUsageReport = {
   model: string
   window: number
+  model_maximum?: number
   window_known: boolean
   reserved_reply: number
   usable?: number
