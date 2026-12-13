@@ -83,11 +83,31 @@ function ElapsedBadge({ startedAt }: { startedAt: number }) {
 
 export function DeployWatcher({ targets, vercelProjectId, railwayProjectId, onDismiss }: DeployWatcherProps) {
   const setPendingChatInput = useAppStore(s => s.setPendingChatInput)
+  const setDeployRail = useAppStore(s => s.setDeployRail)
+  const clearDeployRail = useAppStore(s => s.clearDeployRail)
 
   const [statuses, setStatuses] = useState<Record<string, TargetStatus>>(
     () => Object.fromEntries(targets.map(t => [t, initStatus()]))
   )
   const [copied, setCopied] = useState<string | null>(null)
+
+  // Mirror phases onto the sidebar rail. Cleanup clears only this watcher's
+  // targets. Depend on a joined key: callers pass a fresh array each render.
+  const ownedTargets = targets.join(',')
+  useEffect(() => {
+    const owned = ownedTargets.split(',').filter(Boolean) as WatchTarget[]
+    for (const t of owned) {
+      const phase = statuses[t]?.phase ?? 'waiting'
+      if (phase === 'waiting' || phase === 'building') setDeployRail(t, 'building')
+      else if (phase === 'error' || phase === 'stuck') setDeployRail(t, 'error')
+      else setDeployRail(t, null)
+    }
+  }, [statuses, ownedTargets, setDeployRail])
+
+  useEffect(() => {
+    const owned = ownedTargets.split(',').filter(Boolean) as WatchTarget[]
+    return () => clearDeployRail(owned)
+  }, [ownedTargets, clearDeployRail])
 
   const activeRef = useRef<Record<string, boolean>>({})
   const timersRef  = useRef<Record<string, ReturnType<typeof setInterval>>>({})

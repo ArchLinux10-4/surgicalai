@@ -226,3 +226,28 @@
     flex: 1 1 100%;
   }
 }
+
+.deploy-rail-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  pointer-events: none;
+  box-shadow: 0 0 0 1px rgb(var(--c-surface));
+}
+.deploy-rail-dot-building {
+  background: rgb(var(--c-success));
+  animation: deployRailFade 1.8s ease-in-out infinite;
+}
+.deploy-rail-dot-error {
+  background: rgb(var(--c-danger));
+}
+@keyframes deployRailFade {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .deploy-rail-dot-building { animation: none; opacity: 1; }
+}
