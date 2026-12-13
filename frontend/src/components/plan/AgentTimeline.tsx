@@ -4,8 +4,9 @@ import { api } from '../../api/client'
 import { BuildFileCard, ShimmerText, useBuildRun } from '../../buildux'
 import { isTerminalStatus } from '../../buildux/types'
 import { LiveEditCard } from '../LiveEditCard'
+import { PlanLinkCards } from './PlanLinkCards'
 import { AssistantMarkdown } from '../AssistantMarkdown'
-import { formatDuration } from '../../lib/toolActivity'
+import { formatDuration, planHitsFromRows } from '../../lib/toolActivity'
 import { processStatusLabel, selectSessionRows } from '../../lib/processes'
 import { textRange, type TimelineSegment } from '../../lib/streamTimeline'
 import { stripAnsi } from '../../lib/ansi'
@@ -177,6 +178,7 @@ export function AgentTimeline({ sessionId, content }: { sessionId: string; conte
         return <AssistantMarkdown key={seg.id} text={slice} streaming={lastText} />
       })}
       {segments.length === 0 && working ? <ShimmerText text={run?.thinking ? 'Thinking' : (run?.detail || 'Working')} /> : null}
+      <PlanLinkCards hits={planHitsFromRows(rows, content)} />
     </div>
   )
 }

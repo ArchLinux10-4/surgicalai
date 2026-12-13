@@ -2312,9 +2312,21 @@ async def smart_stream(req: dict, request: Request):
                                             yield "data: " + _json.dumps(_plan_event) + "\n\n"
                                     elif parse_implementation_plan(_early) is None:
                                         from services.plan_search import is_plan_lookup_reply
-                                        if is_plan_lookup_reply(_early):
+                                        from services.plan_hits import plans_lookup_done
+                                        # A reply that names a plan without a link is still an
+                                        # answer: the app shows the Open plan cards from the row.
+                                        _lookup_via = (
+                                            "link" if is_plan_lookup_reply(_early)
+                                            else "tool_row" if (
+                                                plans_lookup_done(_mode_trail.rows())
+                                                and "```plan_questions" not in _early
+                                            )
+                                            else ""
+                                        )
+                                        if _lookup_via:
                                             _dlog("plan_lookup_reply_skip_fence",
-                                                  session_id=session_id, user_id=current_user_id)
+                                                  session_id=session_id, user_id=current_user_id,
+                                                  via=_lookup_via)
                                         else:
                                             from services.plan_questions import parse_plan_questions
                                             _pq = parse_plan_questions(_early)

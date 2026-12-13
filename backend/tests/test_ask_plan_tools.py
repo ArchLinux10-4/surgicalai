@@ -241,3 +241,43 @@ async def test_ask_plan_ollama_unchanged(monkeypatch):
     assert "search_request" not in system_msg
     assert "Session Files (index only)" not in system_msg
     assert any(e.get("type") == "token" and "plain ollama answer" in e.get("content", "") for e in events)
+
+
+_PLAN_ID = "11111111-2222-4333-8444-555555555555"
+_PLAN_LINE = f'- [Billing retries](#plan/{_PLAN_ID}) · chat "Billing" · updated today · 1/3 steps done'
+
+
+def _enable_plans(monkeypatch):
+    monkeypatch.setattr("services.plan_search.user_has_plans", lambda user_id: True)
+    monkeypatch.setattr("services.plan_search.execute_plans_request", lambda user_id, req: _PLAN_LINE)
+
+
+@pytest.mark.asyncio
+async def test_ask_plan_claude_plans_request_records_a_row_with_hits(monkeypatch):
+    """Proven gap: Ask and Plan ran the lookup but never recorded a plans row, so
+    the app had nothing to draw an Open plan card from."""
+    _enable_plans(monkeypatch)
+    fake_client = _FakeClient([
+        _text_events('<plans_request>{"action":"search","query":"billing"}</plans_request>'),
+        _text_events("It is the Billing retries plan."),
+    ])
+    monkeypatch.setattr(pipeline, "_is_claude_model", lambda m: True)
+    monkeypatch.setattr(pipeline, "_is_gemini_model", lambda m: False)
+    monkeypatch.setattr(pipeline, "_should_use_ollama", lambda m: False)
+    monkeypatch.setattr(pipeline, "_get_anthropic_key", lambda user_id="": "fake-key")
+    monkeypatch.setattr(pipeline, "AsyncAnthropic", lambda api_key: fake_client)
+    monkeypatch.setattr(pipeline, "_max_output_tokens", lambda m: 4096)
+    monkeypatch.setattr(pipeline, "_get_thinking_kwargs", lambda m, budget: {})
+    monkeypatch.setattr(pipeline, "_get_effort_kwargs", lambda m: {})
+
+    events = await _collect(pipeline.run_chat_stream(
+        messages=[{"role": "user", "content": "find my billing plan"}],
+        model="claude-fake-model", user_id="u1", session_id="s1", session_files=[],
+    ))
+
+    assert _PLAN_ID in json.dumps(fake_client.messages.calls[1]["messages"])
+    starts = [e for e in events if e.get("type") == "tool_activity" and e.get("phase") == "start"]
+    ends = [e for e in events if e.get("type") == "tool_activity" and e.get("phase") == "end"]
+    assert len(starts) == 1 and starts[0]["kind"] == "plans"
+    assert len(ends) == 1 and ends[0]["id"] == starts[0]["id"]
+    assert ends[0]["plans"][0]["id"] == _PLAN_ID

@@ -2282,6 +2282,10 @@ async def run_natural_pipeline_stream(
         _consecutive_text_only_turns = 0
         _ran_terminal_tool = False
         _ran_sheet_tool = False
+        # A plans search or list answers the user's "find my plan" turn. Without
+        # this flag an edit-intent turn is nudged to write code and ends with a
+        # false "no changes" notice (seen with real gpt-6.2-sol, 2026-12-12).
+        _ran_plans_lookup = False
         _sheet_run_id = uuid.uuid4().hex
         _preflight_rounds = 0
 
@@ -4942,7 +4946,10 @@ async def run_natural_pipeline_stream(
                             )},
                         ]
                         continue
-                    _plans_body = _exec_plans(user_id or "", _data if isinstance(_data, dict) else {})
+                    _plans_req = _data if isinstance(_data, dict) else {}
+                    if str(_plans_req.get("action") or "search").lower() in ("search", "list"):
+                        _ran_plans_lookup = True
+                    _plans_body = _exec_plans(user_id or "", _plans_req)
                     current_messages = current_messages + [
                         {"role": "assistant", "content": _assistant_echo},
                         {"role": "user", "content": _tool_footer("plans", _plans_body)},
@@ -5164,10 +5171,12 @@ async def run_natural_pipeline_stream(
                     not _wants_edit
                     or (_ran_terminal_tool and _stop_after_command)
                     or (_ran_sheet_tool and not _has_edits_or_plan)
+                    or (_ran_plans_lookup and not _has_edits_or_plan)
                 ):
                     _dlog(
                         "agent_loop_terminal_answer_exit" if _ran_terminal_tool
                         else "agent_loop_sheet_answer_exit" if _ran_sheet_tool
+                        else "agent_loop_plans_answer_exit" if _ran_plans_lookup
                         else "agent_loop_question_answer_exit",
                         session_id=session_id, user_id=user_id, turn=_turn,
                         response_len=len(full_response))
@@ -6907,10 +6916,12 @@ async def run_natural_pipeline_stream(
                     not _wants_edit
                     or (_ran_terminal_tool and _stop_after_command)
                     or (_ran_sheet_tool and not skipped_changes_struct)
+                    or (_ran_plans_lookup and not skipped_changes_struct)
                 ):
                     _dlog(
                         "no_edits_terminal_silent" if _ran_terminal_tool
                         else "no_edits_sheet_silent" if _ran_sheet_tool
+                        else "no_edits_plans_silent" if _ran_plans_lookup
                         else "no_edits_question_silent",
                         session_id=session_id, user_id=user_id,
                         response_len=len(full_response),

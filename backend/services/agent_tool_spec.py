@@ -306,9 +306,12 @@ def plans_text(form="tag") -> str:
     n = _names(form)
     body = (
         f"{n['plans']} finds plans this user saved, including plans whose chat was deleted. "
-        "Use it when the user asks to find, show, or open a plan. "
+        "When the user asks to find, show, open, or link a plan, call it first. Do not answer from memory. "
         "action is search, list, or read. query is the words to match. plan_id is required for read. "
-        "When you answer, copy the returned markdown link exactly. Never invent a plan id."
+        "Use search or list to find a plan. Use read only to look inside a plan you already found. "
+        "The app shows an Open plan button under your reply for each plan found, "
+        "so name the plan in plain words and do not write the link or the id yourself. "
+        "If several plans match, name them and let the user pick. Never invent a plan id."
     )
     if form == "tag":
         examples = (

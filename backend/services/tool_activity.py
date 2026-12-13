@@ -8,6 +8,8 @@ import json
 import re
 import time
 
+from services.plan_hits import clean_hits, plan_hits_from_text
+
 EVENT_TYPE = "tool_activity"
 MAX_ROWS = 40
 MAX_TARGET = 160
@@ -273,6 +275,14 @@ def _describe(kind, data):
         label, done = "Searching the web", "Searched the web"
         query = parsed.get("query", "") if isinstance(parsed, dict) else parsed
         target = _clip(query, MAX_TARGET)
+    elif ck == "plans":
+        action = str(parsed.get("action") or "search").strip().lower() if isinstance(parsed, dict) else "search"
+        if action == "read":
+            label, done = "Opening a plan", "Opened a plan"
+        else:
+            label, done = "Searching your plans", "Searched your plans"
+        if isinstance(parsed, dict):
+            target = _clip(parsed.get("query") or "", MAX_TARGET)
     elif ck == "mcp":
         server = parsed.get("server", "") if isinstance(parsed, dict) else ""
         tool = parsed.get("tool", "") if isinstance(parsed, dict) else ""
@@ -348,6 +358,12 @@ def _summarize(kind, note):
             noun = "file" if len(counts) == 1 else "files"
             return True, _clip(f"Loaded {len(counts)} {noun} ({total} lines)", MAX_SUMMARY), ""
         return ok, (_first_line(text) or ("Read files" if ok else "Could not read files")), ""
+    if ck == "plans" and ok:
+        hits = plan_hits_from_text(text)
+        if hits:
+            noun = "plan" if len(hits) == 1 else "plans"
+            names = ", ".join(h["title"] for h in hits[:3])
+            return True, _clip(f"Found {len(hits)} {noun}", MAX_SUMMARY), _clip(names, MAX_PREVIEW)
     summary = _first_line(text)
     preview = _preview_lines(text) if ok else ""
     return ok, summary, preview
@@ -377,7 +393,11 @@ def note_at(messages, idx):
 def _cap(rows: list) -> list:
     if len(rows) <= MAX_ROWS:
         return rows
-    hidden = len(rows) - 5 - 34
+    # A plan lookup row carries the Open plan cards, so a long run must not drop
+    # it. Kept rows take slots from the tail so the total stays at MAX_ROWS.
+    kept = [r for r in rows[5:-34] if r.get("plans")][-5:]
+    tail = rows[len(rows) - (34 - len(kept)):]
+    hidden = len(rows) - 5 - len(kept) - len(tail)
     placeholder = {
         "id": "more",
         "kind": "step",
@@ -390,7 +410,7 @@ def _cap(rows: list) -> list:
         "summary": "",
         "preview": "",
     }
-    return rows[:5] + [placeholder] + rows[-34:]
+    return rows[:5] + [placeholder] + kept + tail
 
 
 class ToolTracker:
@@ -534,7 +554,7 @@ class ToolTracker:
             success = False
         elif ok is True:
             success = True
-        return {
+        event = {
             "type": EVENT_TYPE,
             "id": rid,
             "phase": "end",
@@ -543,6 +563,11 @@ class ToolTracker:
             "summary": summary,
             "preview": preview,
         }
+        if info["kind"] == "plans" and success:
+            hits = plan_hits_from_text(note or "")
+            if hits:
+                event["plans"] = hits
+        return event
 
     def close_all(self, status: str = "stopped"):
         def go():
@@ -568,12 +593,12 @@ class ToolTracker:
             return out
         return self._guard(go) or []
 
-    def begin_tags(self, sr=None, fr=None, gr=None, hr=None, rr=None, sh=None):
-        """Start one row per tag match, in search/file/github/history/repo/sheet order."""
+    def begin_tags(self, sr=None, fr=None, gr=None, hr=None, rr=None, sh=None, pl=None):
+        """Start one row per tag match, in search/file/github/history/repo/sheet/plans order."""
         events = []
         for kind, match in (
             ("search", sr), ("file", fr), ("github", gr), ("history", hr),
-            ("repo", rr), ("sheet", sh),
+            ("repo", rr), ("sheet", sh), ("plans", pl),
         ):
             if match is None:
                 continue
@@ -676,6 +701,10 @@ class ToolTrail:
                 row["summary"] = ev["summary"]
             if ev.get("preview"):
                 row["preview"] = ev["preview"]
+            if row.get("kind") == "plans":
+                hits = clean_hits(ev.get("plans"))
+                if hits:
+                    row["plans"] = hits
 
     def rows(self):
         out = []

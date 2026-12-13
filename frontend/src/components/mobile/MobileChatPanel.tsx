@@ -60,8 +60,9 @@ import type { SessionFile, SmartResult } from '../../types'
 import { validateFileSize } from '../../utils/fileValidation'
 import { clientLog } from '../../lib/clientLog'
 import { ToolActivityFeed } from '../ToolActivityFeed'
+import { PlanLinkCards } from '../plan/PlanLinkCards'
 import { phaseLabel, phaseRank } from '../../api/streamEvents'
-import { finalizeTrail, modelFamily } from '../../lib/toolActivity'
+import { finalizeTrail, modelFamily, planHitsFromRows } from '../../lib/toolActivity'
 import type { ToolRow } from '../../types'
 import { thinkingPreview } from '../../lib/thinkingPreview'
 import { useStickToBottom } from '../../lib/useStickToBottom'
@@ -217,6 +218,7 @@ function StreamingBubble({ text, progress, isBuildingEdit, thinkingText, isThink
         {text && (
           <AssistantMarkdown text={text} streaming />
         )}
+        <PlanLinkCards hits={planHitsFromRows(rows, text)} />
         {quiet && (
           <div className="flex gap-1">
             {[0, 1, 2].map(i => (
@@ -418,6 +420,8 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
             )}
           </>
         )}
+
+        <PlanLinkCards hits={planHitsFromRows(msg._tools, msg.content || '')} />
       </div>
     </div>
   )

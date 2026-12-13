@@ -1,5 +1,12 @@
-export type ToolKind = 'file' | 'search' | 'repo' | 'github' | 'history' | 'preview' | 'web' | 'git' | 'aws' | 'mcp' | 'edit' | 'qa' | 'step' | 'local' | 'process'
+export type ToolKind = 'file' | 'search' | 'repo' | 'github' | 'history' | 'preview' | 'web' | 'git' | 'aws' | 'mcp' | 'edit' | 'qa' | 'step' | 'local' | 'process' | 'plans'
 export type ToolStatus = 'running' | 'waiting' | 'done' | 'failed' | 'stopped'
+
+/** One plan a plans lookup found. The app draws an Open plan card for it. */
+export interface PlanHit {
+  id: string
+  title: string
+  meta?: string
+}
 
 export interface ToolActivityEvent {
   type: 'tool_activity'
@@ -18,6 +25,7 @@ export interface ToolActivityEvent {
   summary?: string
   preview?: string
   task_id?: string
+  plans?: PlanHit[]
 }
 
 export interface ToolRow {
@@ -34,6 +42,7 @@ export interface ToolRow {
   preview?: string
   taskId?: string
   agent?: string
+  plans?: PlanHit[]
 }
 
 export interface ChatMessage {

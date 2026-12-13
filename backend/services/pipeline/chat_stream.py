@@ -1542,7 +1542,7 @@ async def run_chat_stream(
                 if _tool_parts is None:
                     for _ev in _ask_tracker.begin_tags(
                         sr=_sr_match, fr=_fr_match, gr=_gr_match,
-                        hr=_hr_match, rr=_rr_match, sh=_sheet_match,
+                        hr=_hr_match, rr=_rr_match, sh=_sheet_match, pl=_plans_match,
                     ):
                         yield sse(_ev)
                     _tool_parts = await asyncio.to_thread(
@@ -2140,7 +2140,7 @@ async def run_chat_stream(
                 if _tool_parts is None:
                     for _ev in _ask_tracker.begin_tags(
                         sr=_sr_match, fr=_fr_match, gr=_gr_match,
-                        hr=_hr_match, rr=_rr_match, sh=_sheet_match,
+                        hr=_hr_match, rr=_rr_match, sh=_sheet_match, pl=_plans_match,
                     ):
                         yield sse(_ev)
                     _tool_parts = await asyncio.to_thread(

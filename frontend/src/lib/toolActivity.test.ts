@@ -3,7 +3,10 @@
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { applyToolEvent, deriveStage, stopRunning, summarizeTrail, turnWallMs } from './toolActivity.ts'
+import {
+  applyToolEvent, deriveStage, finalizeTrail, hydrateToolRows, planHitsFromRows,
+  stopRunning, summarizeTrail, turnWallMs,
+} from './toolActivity.ts'
 import type { ToolActivityEvent, ToolRow } from '../types/index.ts'
 
 function row(partial: Partial<ToolRow> & Pick<ToolRow, 'id'>): ToolRow {
@@ -88,5 +91,64 @@ describe('summarizeTrail', () => {
     assert.equal(summarizeTrail([short]), 'Used 1 tool · 0.5s')
     assert.equal(summarizeTrail([short], 99_000), 'Used 1 tool · 1m 39s')
     assert.equal(turnWallMs('1970-01-01T00:01:40.000Z', [{ startedAt: 1_000 }]), 99_000)
+  })
+})
+
+const P1 = '11111111-2222-4333-8444-555555555555'
+const P2 = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+
+describe('plan hits', () => {
+  it('an end event stores clean hits and drops forged ones', () => {
+    const started = applyToolEvent([], event({ id: 'p1', phase: 'start', kind: 'plans', label: 'Searching your plans' }), 1_000)
+    assert.equal(started[0].kind, 'plans')
+    const ended = applyToolEvent(started, event({
+      id: 'p1', phase: 'end', ok: true,
+      plans: [
+        { id: P1, title: 'Billing\nretries', meta: 'chat "Billing"' },
+        { id: '../etc/passwd', title: 'bad' },
+        { id: P1, title: 'dup' },
+      ],
+    }), 2_000)
+    assert.deepEqual(ended[0].plans, [{ id: P1, title: 'Billing retries', meta: 'chat "Billing"' }])
+  })
+
+  it('an end event without plans keeps what the row had', () => {
+    const rows = [row({ id: 'p1', kind: 'plans', plans: [{ id: P1, title: 'T' }] })]
+    const ended = applyToolEvent(rows, event({ id: 'p1', phase: 'end', ok: true }), 2_000)
+    assert.deepEqual(ended[0].plans, [{ id: P1, title: 'T' }])
+  })
+
+  it('finalizeTrail and hydrateToolRows keep hits through save and reload', () => {
+    const live = [row({ id: 'p1', kind: 'plans', status: 'done', plans: [{ id: P1, title: 'T', meta: 'm' }] })]
+    const saved = finalizeTrail(live)
+    assert.deepEqual(saved[0].plans, [{ id: P1, title: 'T', meta: 'm' }])
+    const back = hydrateToolRows(JSON.parse(JSON.stringify(saved)))
+    assert.deepEqual(back[0].plans, [{ id: P1, title: 'T', meta: 'm' }])
+    assert.equal(back[0].kind, 'plans')
+    const forged = hydrateToolRows([{ id: 'x', kind: 'plans', plans: [{ id: 'nope', title: 'x' }] }])
+    assert.equal(forged[0].plans, undefined)
+  })
+
+  it('planHitsFromRows is newest first, deduped, skips failed rows and ids the reply already links', () => {
+    const rows = [
+      row({ id: 'a', kind: 'plans', status: 'done', plans: [{ id: P1, title: 'Old' }] }),
+      row({ id: 'b', kind: 'plans', status: 'done', plans: [{ id: P2, title: 'New' }, { id: P1, title: 'Old again' }] }),
+      row({ id: 'c', kind: 'plans', status: 'failed', plans: [{ id: 'cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee', title: 'Failed' }] }),
+      row({ id: 'd', kind: 'search', status: 'done' }),
+    ]
+    assert.deepEqual(planHitsFromRows(rows).map(h => h.title), ['New', 'Old again'])
+    assert.deepEqual(planHitsFromRows(rows, `See [New](#plan/${P2.toUpperCase()})`).map(h => h.id), [P1])
+    assert.deepEqual(planHitsFromRows(undefined), [])
+  })
+
+  it('a long run keeps a plans row from the hidden middle and stays bounded', () => {
+    let rows: ToolRow[] = []
+    for (let i = 0; i < 60; i += 1) {
+      rows = applyToolEvent(rows, event({ id: `r${i}`, phase: 'start', kind: i === 20 ? 'plans' : 'search', label: 'x' }), 1_000 + i)
+      rows = applyToolEvent(rows, event({ id: `r${i}`, phase: 'end', ok: true, plans: i === 20 ? [{ id: P1, title: 'T' }] : undefined }), 2_000 + i)
+    }
+    assert.ok(rows.length <= 41)
+    assert.ok(rows.some(r => r.plans?.length))
+    assert.ok(rows.some(r => r.id === '__omitted__'))
   })
 })

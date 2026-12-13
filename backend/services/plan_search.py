@@ -11,6 +11,7 @@ import os
 import re
 
 from database import get_db_ctx
+from services.plan_hits import link_title, one_line
 from services.plan_artifact import (
     display_title,
     latest_plan_run,
@@ -236,17 +237,16 @@ def execute_plans_request(user_id: str, payload: dict) -> str:
         if not plan:
             return "No such plan."
         md = plan.get("markdown") or ""
-        title = plan.get("title") or "Plan"
-        return f"[{title}](#plan/{plan['id']})\n\n{md}"
+        return f"[{link_title(plan.get('title'))}](#plan/{plan['id']})\n\n{md}"
     query = "" if action == "list" else str((payload or {}).get("query") or "")
     rows = list_user_plans(user_id, query, limit=10)
     if not rows:
         return "No plans matched."
     lines = []
     for row in rows[:10]:
-        chat = "chat deleted" if row.get("orphaned") else f'chat "{row.get("chat_title") or "Chat"}"'
+        chat = "chat deleted" if row.get("orphaned") else f'chat "{one_line(row.get("chat_title"), "Chat")}"'
         lines.append(
-            f"- [{row.get('title') or 'Plan'}](#plan/{row['id']}) · {chat} · "
+            f"- [{link_title(row.get('title'))}](#plan/{row['id']}) · {chat} · "
             f"updated {row.get('updated_at') or ''} · {row.get('task_done') or 0}/{row.get('task_total') or 0} steps done"
         )
     return "\n".join(lines)
