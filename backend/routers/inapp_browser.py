@@ -520,14 +520,19 @@ async def browser_ws(websocket: WebSocket):
     from auth_utils import decode_token
     token = websocket.query_params.get("token", "") or ""
     try:
-        decode_token(token)
+        payload = decode_token(token)
     except Exception:
+        await _reject(websocket)
+        return
+    user_id = str(payload.get("sub") or "").strip()
+    if not user_id:
         await _reject(websocket)
         return
     await websocket.accept()
     b = active()
     if b is native_backend:
         try:
+            await b.bridge.call("setBrowserUser", user_id=user_id)
             await b.ensure_started()
         except BrowserError as exc:
             await websocket.send_text(json.dumps({"type": "error", "message": str(exc)}))
@@ -546,6 +551,11 @@ async def browser_ws(websocket: WebSocket):
         finally:
             b.unsubscribe(sub_q)
             b.note_client(-1)
+            if b.clients == 0:
+                try:
+                    await b.bridge.call("setBrowserUser", user_id=None)
+                except BrowserError:
+                    pass
         return
     width, height, dpr = _query_viewport(websocket)
     try:
