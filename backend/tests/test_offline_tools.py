@@ -15,7 +15,10 @@ if str(_BACKEND) not in sys.path:
 
 from services.offline import offline_tools as ot
 from services.offline.offline_tools import (
+    QWEN_LOCAL_SAMPLING,
+    _answer_if_content_empty,
     _offline_git_refusal,
+    _plain_ollama_answer,
     build_local_tools,
     merge_system_messages,
     ollama_stream_chunks,
@@ -226,6 +229,105 @@ def test_run_local_tool_loop_file_then_answer(monkeypatch):
     text = "".join(lines)
     assert '"type": "token"' in text
     assert "done" in text or "file" in text.lower()
+
+
+def test_qwen_local_sampling_is_instruct_preset():
+    assert QWEN_LOCAL_SAMPLING == {
+        "temperature": 0.7,
+        "top_p": 0.8,
+        "top_k": 20,
+        "min_p": 0,
+        "presence_penalty": 1.5,
+        "repeat_penalty": 1.0,
+    }
+
+
+def test_answer_if_content_empty():
+    assert _answer_if_content_empty("hi", "reason") == ""
+    assert _answer_if_content_empty("", "The sky is blue.") == "The sky is blue."
+    assert _answer_if_content_empty("  ", "") == ""
+
+
+def test_tool_loop_payload_think_false_and_instruct_sampling(monkeypatch):
+    srv, base = _start_fake_ollama([
+        [{"message": {"content": "ok"}, "done": True, "done_reason": "stop"}],
+    ])
+    _settings(
+        monkeypatch,
+        architect_model="ollama:qwen3.8:27b",
+        ollama_model="qwen3.8:27b",
+        ollama_base_url=base,
+        ollama_num_ctx="16384",
+    )
+    monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
+    monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
+    asyncio.run(_collect(run_local_tool_loop(
+        mode="ask",
+        messages=[{"role": "user", "content": "hi"}],
+        session_files=[],
+        session_id="s1",
+        user_id="u1",
+    )))
+    payload = srv.last_payload
+    srv.shutdown()
+    assert payload.get("think") is False
+    assert "think" not in payload.get("options", {})
+    opts = payload["options"]
+    for key, val in QWEN_LOCAL_SAMPLING.items():
+        assert opts[key] == val
+
+
+def test_tool_loop_empty_content_uses_thinking(monkeypatch):
+    srv, base = _start_fake_ollama([
+        [{
+            "message": {"content": "", "thinking": "The sky is blue."},
+            "done": True,
+            "done_reason": "stop",
+        }],
+    ])
+    _settings(
+        monkeypatch,
+        architect_model="ollama:qwen3.8:27b",
+        ollama_model="qwen3.8:27b",
+        ollama_base_url=base,
+        ollama_num_ctx="16384",
+    )
+    monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
+    monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
+    lines = asyncio.run(_collect(run_local_tool_loop(
+        mode="ask",
+        messages=[{"role": "user", "content": "why is the sky blue?"}],
+        session_files=[],
+        session_id="s1",
+        user_id="u1",
+    )))
+    srv.shutdown()
+    token_lines = [ln for ln in lines if '"type": "token"' in ln]
+    assert any("The sky is blue." in ln for ln in token_lines)
+
+
+def test_plain_ollama_empty_content_uses_thinking(monkeypatch):
+    srv, base = _start_fake_ollama([
+        [{
+            "message": {"content": "", "thinking": "Answer in thinking."},
+            "done": True,
+            "done_reason": "stop",
+        }],
+    ])
+    _settings(
+        monkeypatch,
+        architect_model="ollama:qwen3.8:27b",
+        ollama_model="qwen3.8:27b",
+        ollama_base_url=base,
+        ollama_num_ctx="16384",
+    )
+    lines = asyncio.run(_collect(_plain_ollama_answer(
+        [{"role": "user", "content": "hi"}],
+        "qwen3.8:27b",
+        base,
+    )))
+    srv.shutdown()
+    assert any("Answer in thinking." in ln and '"type": "token"' in ln for ln in lines)
 
 
 def test_run_local_tool_loop_fail_soft_round_one(monkeypatch):

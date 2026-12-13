@@ -57,7 +57,16 @@ _OFFLINE_GIT_READ = frozenset(
     {"status", "diff", "log", "show", "blame", "ls-files", "rev-parse"}
 )
 
-QWEN_LOCAL_SAMPLING = {"temperature": 0.7, "top_p": 0.8, "top_k": 20}
+# Qwen3.8 instruct (think-off) recipe. Ollama keeps thinking-mode defaults
+# unless the client sends these (HF Qwen3.8-27B card).
+QWEN_LOCAL_SAMPLING = {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0,
+    "presence_penalty": 1.5,
+    "repeat_penalty": 1.0,
+}
 
 _TOOL_ORDER_EDIT = (
     TOOL_GIT_CLI,
@@ -456,6 +465,13 @@ def ollama_stream_chunks(payload: dict, base_url: str, timeout: float = 180) -> 
         ) from e
 
 
+def _answer_if_content_empty(content: str, thinking: str) -> str:
+    """When content is empty, use thinking (ollama#17911 empty-content routing)."""
+    if (content or "").strip():
+        return ""
+    return (thinking or "").strip()
+
+
 def _tool_text_nudge(text: str, tool_names: set[str]) -> bool:
     t = (text or "").strip()
     if not t:
@@ -835,13 +851,21 @@ async def _plain_ollama_answer(
         **ollama_request_options(model, {**QWEN_LOCAL_SAMPLING, "num_predict": 8192}),
     }
     round_text = ""
+    thinking_text = ""
     async for chunk in aiter_sync(ollama_stream_chunks(payload, base_url)):
         delta = chunk.choices[0].delta
+        rc = getattr(delta, "reasoning_content", None)
+        if rc:
+            thinking_text += rc
         if getattr(delta, "content", None):
             round_text += delta.content
             yield _sse({"type": "token", "content": delta.content})
     if not round_text.strip():
-        yield _sse({"type": "token", "content": "The local model returned no text."})
+        fallback = _answer_if_content_empty(round_text, thinking_text)
+        yield _sse({
+            "type": "token",
+            "content": fallback or "The local model returned no text.",
+        })
 
 
 async def run_local_tool_loop(
@@ -971,6 +995,7 @@ async def run_local_tool_loop(
                 payload["tools"] = tools
 
             round_text = ""
+            thinking_text = ""
             acc = StreamedToolCallAccumulator(dlog=dlog, session_id=session_id, user_id=user_id)
             prompt_eval = 0
             last_chunk = None
@@ -984,6 +1009,7 @@ async def run_local_tool_loop(
                     delta = choice.delta
                     rc = getattr(delta, "reasoning_content", None)
                     if rc:
+                        thinking_text += rc
                         yield _sse({"type": "thinking", "content": rc})
                     if getattr(delta, "content", None):
                         round_text += delta.content
@@ -1019,6 +1045,15 @@ async def run_local_tool_loop(
                     })
                     tool_round += 1
                     continue
+                fallback = _answer_if_content_empty(round_text, thinking_text)
+                if fallback:
+                    round_text = fallback
+                    yield _sse({"type": "token", "content": fallback})
+                elif not round_text.strip():
+                    yield _sse({
+                        "type": "token",
+                        "content": "The local model returned no text.",
+                    })
                 final_text = round_text.strip()
                 break
 
