@@ -225,6 +225,49 @@ def _convert_tools_to_responses(tools, dlog):
     return converted
 
 
+def _convert_content_parts_for_responses(content, dlog):
+    """Map Chat Completions multimodal parts to Responses input_* types.
+
+    Chat Completions uses type=text / type=image_url. Responses rejects those
+    with 400 ("Invalid value: 'text'") and wants input_text / input_image.
+    Proven after screenshot_app injects a vision user message for gpt-6.2-sol.
+    Returns None if a part cannot be mapped safely.
+    """
+    if not isinstance(content, list):
+        return content
+    out = []
+    for part in content:
+        if not isinstance(part, dict):
+            dlog("gpt_responses_unmapped_content_part", part=str(part)[:200])
+            return None
+        ptype = part.get("type")
+        if ptype in ("input_text", "output_text", "refusal", "input_audio", "input_file"):
+            out.append(part)
+            continue
+        if ptype == "input_image":
+            out.append(part)
+            continue
+        if ptype == "text":
+            out.append({"type": "input_text", "text": part.get("text") or ""})
+            continue
+        if ptype == "image_url":
+            raw = part.get("image_url")
+            if isinstance(raw, dict):
+                url = raw.get("url") or ""
+            elif isinstance(raw, str):
+                url = raw
+            else:
+                url = ""
+            if not url:
+                dlog("gpt_responses_unmapped_image_url", part=str(part)[:200])
+                return None
+            out.append({"type": "input_image", "image_url": url})
+            continue
+        dlog("gpt_responses_unmapped_content_part", part_type=str(ptype)[:80])
+        return None
+    return out
+
+
 def _convert_messages_to_responses_input(messages, dlog):
     """Flatten chat-completions-shaped history into Responses API input
     items. Handles the two shapes Chat Completions uses for tool turns that
@@ -234,6 +277,7 @@ def _convert_messages_to_responses_input(messages, dlog):
         with any reasoning items captured by _adapt_response replayed first
         (docs: reasoning items must be passed back alongside the matching
         tool call/output on the next turn).
+      - multimodal content parts type=text / image_url → input_text / input_image
     Returns None if a message shape can't be mapped safely (caller falls back
     to Chat Completions rather than guessing)."""
     input_items = []
@@ -262,6 +306,10 @@ def _convert_messages_to_responses_input(messages, dlog):
 
             content = msg.get("content") if is_dict else getattr(msg, "content", None)
             if content:
+                if isinstance(content, list):
+                    content = _convert_content_parts_for_responses(content, dlog)
+                    if content is None:
+                        return None
                 input_items.append({"role": "assistant", "content": content})
 
             for tc in tool_calls:
@@ -280,6 +328,15 @@ def _convert_messages_to_responses_input(messages, dlog):
                     "name": fn_name,
                     "arguments": fn_args or "{}",
                 })
+            continue
+
+        if is_dict and isinstance(msg.get("content"), list):
+            converted = _convert_content_parts_for_responses(msg["content"], dlog)
+            if converted is None:
+                return None
+            remapped = dict(msg)
+            remapped["content"] = converted
+            input_items.append(remapped)
             continue
 
         input_items.append(msg)
