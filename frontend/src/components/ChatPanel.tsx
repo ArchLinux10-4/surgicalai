@@ -1153,11 +1153,10 @@ export function ChatPanel() {
       : 'chat'
   const activeSession = sessions.find((s) => s.id === activeSessions)
   const activeRepoId = activeSession?.repository_id
-  const sessionFolder = repositories.find((r) => r.id === activeRepoId)
-  const activeRepoRow = sessionFolder?.removed ? undefined : sessionFolder
+  const activeRepoRow = repositories.find((r) => r.id === activeRepoId && !r.removed)
   const repoMode = localInstall && !!activeRepoRow
   const chatLocation = !activeRepoId ? 'Unfiled chats'
-    : localInstall && sessionFolder ? sessionFolder.name : 'Folder removed'
+    : localInstall ? repositories.find((r) => r.id === activeRepoId)?.name || 'Folder removed' : 'Workspace'
 
   useEffect(() => {
     if (!localInstall) return

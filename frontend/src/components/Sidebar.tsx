@@ -258,7 +258,7 @@ function SessionGroups({
   searching: boolean
 }) {
   const groupId = useId()
-  const activeRepos = repositories.filter(r => !r.removed && (!searching || sessions.some(s => s.repository_id === r.id)))
+  const activeRepos = repositories.filter(r => !r.removed)
   const removedRepos = repositories.filter(r => r.removed && sessions.some(s => s.repository_id === r.id))
   const known = new Set(repositories.map(r => r.id))
   const loose = sessions.filter(s => !s.repository_id || !known.has(s.repository_id))
@@ -348,7 +348,7 @@ function SessionGroups({
               </div>
             )}
             <FolderChats id={bodyId} hidden={closed} name={repo.name}>
-              {items.length ? items.map(renderSession) : <li className="flex min-h-11 items-center px-2 text-[12px] text-muted">No chats in this folder yet</li>}
+              {items.length ? items.map(renderSession) : <li className="flex min-h-11 items-center px-2 text-[12px] text-muted">{searching ? 'No matching chats' : 'No chats in this folder yet'}</li>}
             </FolderChats>
           </li>
         )
@@ -417,7 +417,6 @@ function SessionGroups({
 function SessionList() {
   const { sessions, setSessions, activeSessions, setActiveSession, setMessages, streamingSessions, setSidebarPinned, settings, repositories, setRepositories, setOpenFolderOpen, setSettingsOpen, setSettingsInitialTab } = useAppStore()
   const [collapsedRepos, setCollapsedRepos] = useState<Set<string>>(new Set())
-  const [searchCollapsedRepos, setSearchCollapsedRepos] = useState<Set<string>>(new Set())
   const [menuRepoId, setMenuRepoId] = useState<string | null>(null)
   const localInstall = isLocalInstall(settings)
   const [searchQuery, setSearchQuery] = useState('')
@@ -672,11 +671,6 @@ function SessionList() {
   const filteredSessions = searching
     ? sessions.filter(s => (s.title || '').toLowerCase().includes(searchQuery.toLowerCase()))
     : sessions
-  const updateSearch = (value: string) => {
-    setSearchQuery(value)
-    setSearchCollapsedRepos(new Set())
-    setMenuRepoId(null)
-  }
 
   const deleteModal = pendingDeleteId ? createPortal(
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm">
@@ -797,7 +791,7 @@ function SessionList() {
             aria-label="Search chats"
             placeholder="Search chats…"
             value={searchQuery}
-            onChange={e => updateSearch(e.target.value)}
+            onChange={e => setSearchQuery(e.target.value)}
             className="min-w-0 flex-1 bg-transparent py-1 text-[13px] text-ink outline-none placeholder:text-muted"
           />
           {searchQuery && (
@@ -805,7 +799,7 @@ function SessionList() {
               type="button"
               aria-label="Clear chat search"
               className={`btn-icon -mr-1 h-6 w-6 shrink-0 ${chatFocus}`}
-              onClick={() => { updateSearch(''); searchRef.current?.focus() }}
+              onClick={() => { setSearchQuery(''); searchRef.current?.focus() }}
             ><Close sx={{ fontSize: 14 }} /></button>
           )}
         </div>
@@ -851,10 +845,10 @@ function SessionList() {
             repositories={localInstall ? repositories : []}
             searching={searching}
             activeSessionId={activeSessions}
-            collapsed={searching ? searchCollapsedRepos : collapsedRepos}
+            collapsed={collapsedRepos}
             menuRepoId={menuRepoId}
             setMenuRepoId={setMenuRepoId}
-            toggleCollapsed={(id) => (searching ? setSearchCollapsedRepos : setCollapsedRepos)(prev => {
+            toggleCollapsed={(id) => setCollapsedRepos(prev => {
               const next = new Set(prev)
               if (next.has(id)) next.delete(id)
               else next.add(id)
