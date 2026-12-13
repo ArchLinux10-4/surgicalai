@@ -397,7 +397,7 @@
  },
  "_build_natural_file_context": {
   "type": "function",
-  "signature": "(session_files: list, symbol_maps_by_name: dict, user_request: str, project_memory: str = None, session_summary: str = '', full_context_limit: int = 8, session_id: str = '', user_id: str = '', file_statuses: dict = None) -> str"
+  "signature": "(session_files: list, symbol_maps_by_name: dict, user_request: str, project_memory: str = None, session_summary: str = '', full_context_limit: int = 8, session_id: str = '', user_id: str = '', file_statuses: dict = None, mark_shown: bool = True) -> str"
  },
  "_build_symbol_correction": {
   "type": "function",
@@ -417,7 +417,7 @@
  },
  "_classify_session_files": {
   "type": "function",
-  "signature": "(session_id: str, session_files: list, conversation_history: list) -> dict"
+  "signature": "(session_id: str, session_files: list, conversation_history: list, persist: bool = True) -> dict"
  },
  "_claude_tool_choice_kwargs": {
   "type": "function",

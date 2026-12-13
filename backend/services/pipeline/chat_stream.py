@@ -895,161 +895,57 @@ async def run_chat_stream(
     _ASK_PLAN_DEADLINE_S = 480  # 8 min max for the whole search/file/github loop
     _ask_plan_t0 = time.time()
 
-    system_parts = [CHAT_PERSONA]
-    if not _local_tools:
-        system_parts.append(
-            "You cannot run commands in this mode. If the user needs tests run, tell them to switch to Edit."
-        )
-
-    # Inject project memory
-    if project_memory:
-        system_parts.append(f"\n## Project Conventions & Memory\n{project_memory}")
-
-    # Compacted turns are not in the message window. Empty summary adds nothing,
-    # so a fresh session's prompt stays byte-identical.
-    if session_summary and session_summary.strip():
-        system_parts.append(
-            "\n## EARLIER CONVERSATION (compacted)\n" + session_summary.strip()
-        )
-
-    # Inject pinned context
-    if pinned_context:
-        for pin in pinned_context:
-            system_parts.append(f"\n## Pinned Context: {pin.get('label', pin.get('file_path', ''))}\n```\n{pin.get('content', '')}\n```")
-
-    symbol_maps_by_name: dict = {}
-    file_content_lookup: dict = {}
-    if (_ask_plan_has_files and _ask_plan_tools_enabled) or (
-        _local_tool_turn and _ask_plan_has_files
-    ):
-        # Note: _ask_plan_tools_enabled is always True here when
-        # _ask_plan_has_files is True, UNLESS Ollama is the resolved model
-        # (Ollama has its own fully separate offline path below that never
-        # reaches this tag protocol) — so this guard exists purely to keep
-        # the Ollama exclusion airtight even if that invariant ever
-        # changes upstream.
-        for sf in session_files:
-            fname = sf.get("filename", "") or ""
-            content = sf.get("content", "") or ""
-            if not fname:
-                continue
-            file_content_lookup[fname] = content
-            try:
-                symbol_maps_by_name[fname] = (parser.parse(content, fname), sf)
-            except Exception:
-                symbol_maps_by_name[fname] = (None, sf)
-        _idx_lines = [
-            f"- {fn} ({len((c or '').splitlines())} lines)"
-            for fn, c in file_content_lookup.items()
-        ]
-        system_parts.append(
-            "\n## Session Files (index only)\n" + "\n".join(_idx_lines)
-        )
-    elif not _other_tools and file_content and not _local_tool_turn:
-        # Legacy single-file preview — only used when the tool loop is off
-        # entirely (no session_files AND no GitHub access), so plain
-        # /api/chat/stream callers with a lone active file keep seeing the
-        # exact byte-identical behavior they had before this fix.
-        lines = file_content.splitlines()
-        preview = "\n".join(lines[:300])
-        if len(lines) > 300:
-            preview += f"\n... [{len(lines) - 300} more lines not shown]"
-        system_parts.append(f"\nActive file content (first 300 lines):\n```\n{preview}\n```")
-
+    # Shared Ask/Plan system+message assembly (also used by the context-usage meter).
+    from services.context_usage.compose_ask_plan import build_ask_plan_system_and_messages
+    from services.pipeline.model_caps import _is_gpt_model as _is_gpt_model_cu
+    _ask_plan_gates = {
+        "ask_plan_has_files": _ask_plan_has_files,
+        "ask_plan_is_ollama": _ask_plan_is_ollama,
+        "local_tool_turn": _local_tool_turn,
+        "gh_nat_enabled": _gh_nat_enabled,
+        "gh_known_repos": _gh_known_repos,
+        "gh_session_target": _gh_session_target,
+        "aws_connected": _aws_connected,
+        "oa_search_enabled": _oa_search_enabled,
+        "ask_plan_websearch": _ask_plan_websearch,
+        "ask_plan_mcp": _ask_plan_mcp,
+        "ask_plan_mcp_guidance": _ask_plan_mcp_guidance,
+        "repo_tools": _repo_tools,
+        "git_tools": _git_tools,
+        "local_tools": _local_tools,
+        "browser_agent_tools": _browser_agent_tools,
+        "process_tools": _process_tools,
+        "ask_plan_sheet_enabled": _ask_plan_sheet_enabled,
+        "plans_tools": _plans_tools,
+        "ask_plan_tools_enabled": _ask_plan_tools_enabled,
+        "claude_web_search": False,  # unused by system assembly
+        "is_claude": _is_claude_model(chat_model),
+        "is_gpt": _is_gpt_model_cu(chat_model),
+        "is_grok": _is_grok_model(chat_model),
+        "max_rounds": _ASK_PLAN_MAX_ROUNDS,
+    }
+    _ask_plan_built = build_ask_plan_system_and_messages(
+        messages=messages,
+        chat_model=chat_model,
+        session_files=session_files,
+        project_memory=project_memory,
+        session_summary=session_summary or "",
+        pinned_context=pinned_context,
+        symbol_context=symbol_context,
+        file_content=file_content,
+        web_search_enabled=web_search_enabled,
+        user_id=user_id,
+        session_id=session_id,
+        gates=_ask_plan_gates,
+    )
+    system_prompt = _ask_plan_built["system_prompt"]
+    all_messages = _ask_plan_built["all_messages"]
+    symbol_maps_by_name = _ask_plan_built["symbol_maps_by_name"]
+    file_content_lookup = _ask_plan_built["file_content_lookup"]
     if _ask_plan_tools_enabled:
-        # Reached whenever session_files were attached OR GitHub is
-        # connected (see gate above) — describes only the tags that are
-        # actually usable this turn (see _ask_plan_build_tool_instructions
-        # docstring for why this must be composed dynamically rather than
-        # a single fixed string).
-        system_parts.append(_ask_plan_build_tool_instructions(
-            has_files=_ask_plan_has_files, gh_enabled=_gh_nat_enabled,
-            gh_known_repos=_gh_known_repos, max_rounds=_ASK_PLAN_MAX_ROUNDS,
-            aws_enabled=_aws_connected, websearch_enabled=_ask_plan_websearch,
-            mcp_guidance=_ask_plan_mcp_guidance,
-            working_branch=_gh_session_target,
-            repo_enabled=_repo_tools,
-            git_enabled=_git_tools,
-            local_enabled=_local_tools,
-            process_enabled=_process_tools,
-            sheet_enabled=_ask_plan_sheet_enabled,
-            browser_agent_enabled=_browser_agent_tools,
-            plans_enabled=_plans_tools))
         _dlog("ask_plan_tools_enabled", session_id=session_id, user_id=user_id,
               model=chat_model, num_files=len(file_content_lookup),
               github_enabled=_gh_nat_enabled, known_repos=_gh_known_repos)
-
-    # Research is off, but the user clearly asked for a web search. Tell the
-    # model to say so. Appended here, not inside the tool-instruction builder,
-    # so a turn with no hint is unchanged. Ask/Plan also honors the legacy
-    # global web_search_enabled toggle, so that counts as "on".
-    try:
-        from services.research_intent import (
-            message_requests_web_research as _asks_research,
-            research_off_hint as _research_off_hint,
-        )
-        _ask_plan_research_on = bool(web_search_enabled) or (
-            str(get_setting("web_search_enabled", "false")).lower() == "true"
-        )
-        _ask_user_text = ""
-        for _um in reversed(messages or []):
-            if isinstance(_um, dict) and _um.get("role") == "user":
-                _uc = _um.get("content")
-                if isinstance(_uc, str):
-                    _ask_user_text = _uc
-                elif isinstance(_uc, list):
-                    _ask_user_text = " ".join(
-                        p.get("text", "") for p in _uc
-                        if isinstance(p, dict) and isinstance(p.get("text"), str)
-                    )
-                break
-        _research_hint = ""
-        # Key lookup only when a hint is possible. Ordinary messages skip it.
-        if not _ask_plan_research_on and _asks_research(_ask_user_text):
-            from services.openai_web_search import research_offered as _research_offered
-            _research_hint = _research_off_hint(
-                _ask_user_text,
-                flag_on=False,
-                offered=_research_offered(chat_model, user_id),
-                is_agent_task=False,
-            )
-    except Exception as _hint_err:
-        _research_hint = ""
-        _dlog("research_off_hint_error", session_id=session_id, user_id=user_id,
-              error=str(_hint_err)[:200])
-    if _research_hint:
-        system_parts.append("\n" + _research_hint)
-
-    # Live web search is on for this turn. Say so in plain language. Off,
-    # Gemini, and Ollama add nothing, so those prompts stay unchanged.
-    _ws_on_block = ""
-    try:
-        from services.openai_web_search import web_search_on_block as _ws_on_block_fn
-        _legacy_ws = str(get_setting("web_search_enabled", "false")).lower() == "true"
-        if _is_claude_model(chat_model) and (bool(web_search_enabled) or _legacy_ws):
-            _ws_provider = "claude"
-        elif _is_grok_model(chat_model) and _oa_search_enabled:
-            _ws_provider = "grok"
-        elif _ask_plan_websearch:
-            _ws_provider = "gpt"
-        else:
-            _ws_provider = ""
-        _ws_on_block = _ws_on_block_fn(_ws_provider)
-        if _ws_on_block:
-            _dlog("web_search_block_added", session_id=session_id, user_id=user_id,
-                  provider=_ws_provider, mode="ask_plan")
-    except Exception as _ws_on_err:
-        _ws_on_block = ""
-        _dlog("web_search_block_error", session_id=session_id, user_id=user_id,
-              error=str(_ws_on_err)[:200])
-    if _ws_on_block:
-        system_parts.append("\n" + _ws_on_block)
-
-    if symbol_context:
-        system_parts.append(f"\nFocused symbol context:\n```\n{symbol_context}\n```")
-
-    system_prompt = "\n".join(system_parts)
-    all_messages = [{"role": "system", "content": system_prompt}] + messages
 
     try:
         def sse(obj):

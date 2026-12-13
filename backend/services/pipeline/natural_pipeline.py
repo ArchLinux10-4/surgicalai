@@ -51,7 +51,6 @@ from services.prompt_cache import claude_cache_control
 from services.prose_break import separate_turn_prose
 from .common import (
     AsyncAnthropic,
-    HISTORY_WINDOW,
     LARGE_FILE_WINDOW,
     _DEFAULT_ARCH_MODEL,
     _dlog,
@@ -61,20 +60,14 @@ from .common import (
 )
 from .file_context import (
     _build_codebase_context_for_creator,
-    _build_natural_file_context,
     _build_symbol_correction,
     _fetch_requested_files_context,
     _fuzzy_find_symbol,
     _resolve_search_multifile,
 )
-from .file_manifest import (
-    _classify_session_files,
-    _file_status_badge,
-)
 from .file_requests import (
     CLAUDE_CONTEXT_TAG_KINDS,
     CONTEXT_TAG_KINDS,
-    _clean_history_content,
     _eos_recover_blocks,
     _extract_edit_blocks,
     _looks_like_edit_block,
@@ -1244,18 +1237,24 @@ async def run_natural_pipeline_stream(
             except Exception:
                 symbol_maps_by_name[fname] = (None, sf)
 
-        # ── Classify files: new vs unchanged vs modified ─────────────────
-        _file_statuses = _classify_session_files(
-            session_id or "", session_files, conversation_history,
+        # ── Classify files + build file context (shared with context-usage meter) ──
+        from services.context_usage.compose_edit import build_edit_file_context
+        _edit_ctx = build_edit_file_context(
+            session_files=session_files,
+            user_request=user_request,
+            conversation_history=conversation_history,
+            project_memory=project_memory,
+            session_summary=session_summary,
+            session_id=session_id or "",
+            user_id=user_id,
+            persist=True,
+            mark_shown=True,
+            symbol_maps_by_name=symbol_maps_by_name,
         )
-
-        # ── Build file context ────────────────────────────────────────────
-        file_context, _tier1_names, _tier1_excerpt_only = _build_natural_file_context(
-            session_files, symbol_maps_by_name, user_request,
-            project_memory=project_memory, session_summary=session_summary,
-            session_id=session_id, user_id=user_id,
-            file_statuses=_file_statuses,
-        )
+        _file_statuses = _edit_ctx["file_statuses"]
+        file_context = _edit_ctx["file_context"]
+        _tier1_names = _edit_ctx["tier1_names"]
+        _tier1_excerpt_only = _edit_ctx["tier1_excerpt_only"]
         _dlog("file_context_built",
               session_id=session_id,
               num_files=len(session_files),
@@ -1718,104 +1717,15 @@ async def run_natural_pipeline_stream(
                       session_id=session_id, user_id=user_id,
                       model=arch_model, suffix_chars=len(_grok_sys_suffix))
 
-        # ── Clean conversation history — strip JSON artifacts ─────────────
-        clean_history = []
-        for msg in conversation_history[-HISTORY_WINDOW:]:
-            role = msg.get("role", "user")
-            if role not in ("user", "assistant"):
-                continue
-            content = str(msg.get("content", "")).strip()
-            if not content:
-                continue
-            if role == "assistant":
-                content = _clean_history_content(content)
-            if content:
-                clean_history.append({"role": role, "content": content[:4000]})
-
-        # ── Build user message — text + optional image vision blocks ──────
-        # Collect image files to attach as base64 vision blocks
-        image_files = [
-            sf for sf in session_files
-            if sf.get("file_type") == "image"
-        ]
-
-        # Claude vision only supports these media types. HEIC/HEIF is NOT supported.
-        CLAUDE_VISION_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
-
-        if image_files:
-            # Multipart content: text first, then each image block
-            user_content: list = [{"type": "text", "text": user_request}]
-            for img_sf in image_files:
-                img_data = img_sf.get("content", "")
-                fname = img_sf.get("filename", "unknown")
-                if not img_data:
-                    logger.warning(f"[pipeline:natural] No content for image file {fname!r} — skipping vision block")
-                    continue
-                if img_data.startswith("data:"):
-                    # data URL: "data:image/png;base64,<data>"
-                    header, b64 = img_data.split(",", 1)
-                    media_type = header.split(":")[1].split(";")[0]
-                else:
-                    # raw base64 — infer media type from extension
-                    ext = img_sf["filename"].rsplit(".", 1)[-1].lower()
-                    mime_map = {
-                        "jpg": "image/jpeg", "jpeg": "image/jpeg",
-                        "png": "image/png",  "webp": "image/webp",
-                        "gif": "image/gif",
-                    }
-                    media_type = mime_map.get(ext, "image/png")
-                    b64 = img_data
-
-                logger.info(
-                    f"[pipeline:natural] Vision block: file={fname!r} media_type={media_type!r} "
-                    f"b64_len={len(b64)} data_url_valid={img_data.startswith('data:')}"
-                )
-
-                if media_type not in CLAUDE_VISION_TYPES:
-                    logger.warning(
-                        f"[pipeline:natural] Unsupported media type {media_type!r} for {fname!r}. "
-                        f"Claude supports: {CLAUDE_VISION_TYPES}. Skipping vision block — "
-                        f"user should re-upload as JPEG or PNG."
-                    )
-                    # Append a text note so Claude knows the image exists but can't be seen
-                    user_content[0]["text"] += (
-                        f"\n\n[Image '{fname}' was uploaded as {media_type} which Claude cannot process visually. "
-                        f"Please ask the user to re-upload as JPEG or PNG.]"
-                    )
-                    continue
-
-                # Annotate image with new/unchanged/modified status
-                _img_fs = _file_statuses.get(fname, {})
-                _img_badge = _file_status_badge(_img_fs.get("status", ""), _img_fs.get("elapsed", "")) if _img_fs else ""
-                if _img_badge:
-                    user_content.append({
-                        "type": "text",
-                        "text": f"[Image: {fname} — {_img_badge}]",
-                    })
-
-                user_content.append({
-                    "type": "image",
-                    "source": {"type": "base64", "media_type": media_type, "data": b64},
-                })
-            messages = clean_history + [{"role": "user", "content": user_content}]
-        else:
-            messages = clean_history + [{"role": "user", "content": user_request}]
-
-        # ── GPT image format conversion (R25) ────────────────────────────
-        # Claude uses {"type":"image","source":{"type":"base64",...}}
-        # OpenAI uses {"type":"image_url","image_url":{"url":"data:...;base64,..."}}
-        if not _natural_use_claude and image_files and isinstance(messages[-1].get("content"), list):
-            _gpt_vis = []
-            for _vitem in messages[-1]["content"]:
-                if _vitem.get("type") == "image":
-                    _src = _vitem["source"]
-                    _gpt_vis.append({
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{_src['media_type']};base64,{_src['data']}"}
-                    })
-                else:
-                    _gpt_vis.append(_vitem)
-            messages[-1] = {"role": messages[-1]["role"], "content": _gpt_vis}
+        # ── Clean history + user message (shared with context-usage meter) ──
+        from services.context_usage.compose_edit import build_edit_messages
+        messages = build_edit_messages(
+            conversation_history=conversation_history,
+            user_request=user_request,
+            session_files=session_files,
+            file_statuses=_file_statuses,
+            for_claude=_natural_use_claude,
+        )
 
         # ── Stream model's response ───────────────────────────────────────
         yield sse({"type": "progress", "content": "Thinking..."})

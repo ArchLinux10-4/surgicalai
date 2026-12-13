@@ -484,6 +484,20 @@ export const api = {
     createSession: (data: any) => request<any>('/chat/sessions', { method: 'POST', body: JSON.stringify(data) }),
     getSessions: () => request<any[]>('/chat/sessions'),
     getCost: (sessionId: string) => request<import('../lib/chatCost').SessionCost>(`/chat/sessions/${sessionId}/cost`),
+    contextUsage: (
+      data: {
+        session_id: string
+        message: string
+        mode?: 'edit' | 'ask' | 'plan' | 'agent'
+        enable_web_research?: boolean
+      },
+      signal?: AbortSignal,
+    ) =>
+      request<import('../lib/contextUsage').ContextUsageReport>('/chat/context-usage', {
+        method: 'POST',
+        body: JSON.stringify(data),
+        signal,
+      }),
     getMessages: async (sessionId: string) => {
       const msgs = await request<any[]>(`/chat/sessions/${sessionId}/messages`)
       return msgs.map((message) => (

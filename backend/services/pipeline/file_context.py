@@ -880,6 +880,7 @@ def _build_natural_file_context(
     session_id: str = "",
     user_id: str = "",
     file_statuses: dict = None,
+    mark_shown: bool = True,
 ) -> str:
     """
     Build the file context string for the natural pipeline.
@@ -1147,7 +1148,7 @@ def _build_natural_file_context(
     # `ever_full_shown` means and what the bug-fix block above reads on
     # future turns. Bug fix, session 71737af0.
     _genuinely_full_this_turn = tier1_names - tier1_excerpt_only
-    if _genuinely_full_this_turn:
+    if mark_shown and _genuinely_full_this_turn:
         _mark_files_full_shown(session_id, sorted(_genuinely_full_this_turn))
 
     # ── Render Tier 2: lean index ─────────────────────────────────────────

@@ -22,6 +22,12 @@ import CloseFullscreen from '@mui/icons-material/CloseFullscreen'
 import KeyboardArrowDown from '@mui/icons-material/KeyboardArrowDown'
 import OpenInFull from '@mui/icons-material/OpenInFull'
 import { messageTitle, newPastedId, parsePastedBlocks, serializePastedBlocks, shouldPillPaste, stripPastedMarkers, pastedTotalChars, PASTE_WARN_CHARS, type PastedBlock } from '../lib/pastedBlocks'
+import {
+  appendPickedElementsContext,
+  PICKED_CTX_START,
+  PICKED_CTX_END,
+} from '../lib/pickedElementsContext'
+import { ContextUsageMeter } from './chat/ContextUsageMeter'
 import type { SteerQueueItem } from '../stores/appStore'
 
 const NO_PASTED: PastedBlock[] = []
@@ -882,54 +888,6 @@ function FileChip({ file, onRemove }: { file: SessionFile; onRemove: () => void 
       </button>
     </div>
   )
-}
-
-/** Fold picked-element chips into the outgoing message text at send time
- *  only — the chips themselves never touch the textarea's visible value.
- *
- *  The appended context is still full text sent to the model (unchanged
- *  behavior), but it's wrapped in an unambiguous marker pair so the chat
- *  transcript can find it again — including after a page reload, since
- *  parsing reads straight from the persisted `msg.content` string rather
- *  than any client-only state. That lets the bubble show the same compact
- *  pill the user saw in the composer instead of a wall of raw HTML,
- *  with an explicit expand toggle to see the underlying snippet(s). */
-const PICKED_CTX_START = '\n\n<!--PICKED_ELEMENTS_CONTEXT-->\n'
-const PICKED_CTX_END = '\n<!--/PICKED_ELEMENTS_CONTEXT-->'
-
-function appendPickedElementsContext(text: string, elements: PickedElementRef[], shots: BrowserShot[] = []): string {
-  if (elements.length === 0 && shots.length === 0) return text
-  const blocks = elements.map((el, i) => {
-    const snippet = el.outerHTML.length > 800 ? el.outerHTML.slice(0, 800) + '…' : el.outerHTML
-    const label = el.elId ? ` id="${el.elId}"` : ''
-    const computed = el.computed
-      ? `Computed: ${Object.entries(el.computed).slice(0, 12).map(([k, v]) => `${k}: ${v}`).join('; ')}`
-      : null
-    const react = el.react?.component
-      ? `React component: ${el.react.component}${el.react.file ? ` (${el.react.file}${el.react.line ? ':' + el.react.line : ''})` : ''}`
-      : null
-    const source = el.source?.length
-      ? `Source candidates: ${el.source.slice(0, 3).map((hit) => `${hit.file}:${hit.line}`).join(', ')}`
-      : null
-    const edits = el.styleEdits && Object.keys(el.styleEdits).length
-      ? `Style edits: ${Object.entries(el.styleEdits).map(([k, v]) => `${k}: ${v}`).join('; ')}`
-      : null
-    return [
-      `Element ${i + 1}${el.pageUrl ? ` (from ${el.pageUrl})` : ''}: <${el.tag}${label}>`,
-      el.cssPath ? `CSS path: ${el.cssPath}` : null,
-      react,
-      computed,
-      source,
-      edits,
-      '```html',
-      snippet,
-      '```',
-      el.text ? `Visible text: "${el.text.slice(0, 200)}"` : null,
-    ].filter(Boolean).join('\n')
-  })
-  const shotLines = shots.map((shot) => `Browser screenshot attached: ${shot.filename} (${shot.pageUrl})`)
-  const body = [blocks.join('\n\n'), shotLines.join('\n')].filter(Boolean).join('\n\n')
-  return `${text}${PICKED_CTX_START}${body}${PICKED_CTX_END}`
 }
 
 interface ParsedPickedElementCtx { tag: string; idLabel: string; text?: string; snippet: string }
@@ -3827,6 +3785,21 @@ export function ChatPanel() {
               </span>
             </div>
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {activeSessions ? (
+                <ContextUsageMeter
+                  sessionId={activeSessions}
+                  draftText={input}
+                  pastedBlocks={pastedBlocks}
+                  pickedElements={pickedElements}
+                  browserShots={browserShots}
+                  mode={effectiveMode}
+                  model={settings?.architect_model || ''}
+                  enableWebResearch={webResearchAvailable && webResearchEnabled}
+                  filesCount={sessionFiles.length}
+                  refreshKey={costRefreshKey}
+                  offline={isOffline}
+                />
+              ) : null}
               <span className="mr-1 hidden select-none text-[11px] text-muted md:inline">⌘↵</span>
               {isStreaming && (
                 <button
