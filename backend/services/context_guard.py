@@ -1,8 +1,8 @@
 """Client-side context window guard.
 
 Clears old, re-fetchable tool results before a multi-turn loop overflows.
-Pure aside from the optional model-cap lookup and the steering intro. Every
-public function fails open: a bug here returns the caller's messages unchanged.
+Provider capacities are packaged; optional user budgets come from settings.
+The fitter fails open: a bug here returns the caller's messages unchanged.
 """
 
 from __future__ import annotations
@@ -64,21 +64,22 @@ def _load() -> dict:
     return doc
 
 
+def _documented_model_id(model: str, models: dict) -> str:
+    mid = (model or "").strip()
+    if mid in models:
+        return mid
+    return max((key for key in models if key and mid.startswith(key + "-")), key=len, default="")
+
+
 def context_window(model: str) -> tuple[int, bool]:
-    """Return ``(tokens, known)``. Unknown models use the conservative default."""
+    """Return provider capacity, or the conservative default for an unknown model."""
     doc = _load()
     models = doc.get("models") or {}
     defaults = doc.get("default_tokens") or {}
-    mid = (model or "").strip()
-    if mid in models:
+    mid = _documented_model_id(model, models)
+    if mid:
         return int(models[mid]), True
-    best = ""
-    for key in models:
-        if key and mid.startswith(key + "-") and len(key) > len(best):
-            best = key
-    if best:
-        return int(models[best]), True
-    if mid.lower().startswith("claude"):
+    if (model or "").strip().lower().startswith("claude"):
         return int(defaults.get("claude", 200000)), False
     return int(defaults.get("other", 128000)), False
 
@@ -96,10 +97,53 @@ def _reserve_output(model: str, max_output: int | None) -> int:
         return _FALLBACK_RESERVE
 
 
-def limits(model: str, max_output: int | None = None) -> Limits:
-    """Usable input is the window minus the reserved completion."""
+def _budget_floor(reserved_output: int) -> int:
+    # SurgicalAI policy, not a provider spec. Leave at least one minimum
+    # useful trim's worth of input before the usual 50% trim threshold.
+    return reserved_output + 2 * _MIN_FREE_TOKENS
+
+
+@lru_cache(maxsize=128)
+def context_budget_bounds(model: str) -> tuple[int, int] | None:
+    """(App minimum, provider maximum), for exact documented IDs only."""
+    maximum = (_load().get("models") or {}).get(model)
+    if maximum is None:
+        return None
+    floor = _budget_floor(_reserve_output(model, None))
+    return (floor, int(maximum)) if floor < int(maximum) else None
+
+
+def context_budget_setting_key(user_id: str, model: str) -> str:
+    return f"context_budget:{user_id}:{model}"
+
+
+def saved_context_budget(model: str, user_id: str, settings: dict | None = None) -> int | None:
+    """Read a user's budget without rewriting it if limits change in an update."""
+    if not user_id:
+        return None
+    mid = _documented_model_id(model, _load().get("models") or {})
+    if not mid:
+        return None
+    key = context_budget_setting_key(user_id, mid)
+    from database import get_setting
+    raw = settings.get(key) if settings is not None else get_setting(key)
+    try:
+        tokens = int(raw)
+    except (TypeError, ValueError):
+        return None
+    bounds = context_budget_bounds(mid)
+    if tokens <= 0 or bounds is None:
+        return None
+    return max(bounds[0], min(tokens, bounds[1]))
+
+
+def limits(model: str, max_output: int | None = None, *, budget: int | None = None) -> Limits:
+    """Usable input is the effective window minus the reserved completion."""
     window, known = context_window(model)
-    usable = max(1, window - _reserve_output(model, max_output))
+    reserve = _reserve_output(model, max_output)
+    if known and budget is not None:
+        window = min(window, max(_budget_floor(reserve), budget))
+    usable = max(1, window - reserve)
     override = (os.environ.get("CONTEXT_TRIGGER_TOKENS") or "").strip()
     if override:
         try:
@@ -308,7 +352,12 @@ def fit_messages(
     original = messages if isinstance(messages, list) else list(messages or [])
     try:
         mode = guard_mode()
-        lim = limits(model, max_output)
+        budget = saved_context_budget(model, user_id) if mode != "0" else None
+        if budget is not None:
+            from database import get_setting
+            if get_setting("ollama_enabled", "false") == "true":
+                budget = None
+        lim = limits(model, max_output, budget=budget)
         if mode == "0":
             return _unchanged(original, lim, 0)
         est_before = estimate_tokens(original, extra_chars)

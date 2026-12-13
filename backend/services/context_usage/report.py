@@ -6,7 +6,7 @@ import hashlib
 import time
 from typing import Any
 
-from .windows import percent_full, window_info
+from .windows import WindowInfo, percent_full, window_info
 from .load_session import load_session_readonly
 from .last_usage import last_usage_for_session
 from .providers import count_from_payload
@@ -55,11 +55,13 @@ def _research_flag(session_id: str, enable_web_research: bool | None) -> bool:
         return False
 
 
-def _base_report(model: str, **extra) -> dict[str, Any]:
-    win = window_info(model)
+def _base_report(model: str, *, win: WindowInfo | None = None, **extra) -> dict[str, Any]:
+    if win is None:
+        win = window_info(model)
     out = {
         "model": model,
         "window": win.window,
+        "model_maximum": win.model_maximum,
         "window_known": win.known,
         "reserved_reply": win.reserved_reply,
         "usable": win.usable,
@@ -88,6 +90,7 @@ async def build_context_usage_report(
 ) -> dict[str, Any]:
     """Return the meter report. Read-only; never inserts messages or settings."""
     from database import get_setting
+    from services.context_guard import guard_mode, saved_context_budget
     from services.pipeline.llm_calls import _should_use_ollama
     from services.pipeline.model_caps import _is_claude_model, _is_gpt_model
     from services.grok_provider import _is_grok_model
@@ -106,6 +109,7 @@ async def build_context_usage_report(
             label="",
         )
 
+    budget = saved_context_budget(model, user_id) if guard_mode() != "0" else None
     loaded = load_session_readonly(session_id, user_id=user_id)
     last = last_usage_for_session(session_id, model=model)
 
@@ -113,6 +117,7 @@ async def build_context_usage_report(
         user_id or "",
         session_id or "",
         model,
+        str(budget or ""),
         mode,
         "1" if research else "0",
         hashlib.sha256(draft.encode("utf-8", errors="replace")).hexdigest()[:24],
@@ -126,6 +131,7 @@ async def build_context_usage_report(
 
     report = _base_report(
         model,
+        win=window_info(model, budget=budget),
         will_compact=bool(loaded.get("will_compact")),
         last_usage=last,
     )

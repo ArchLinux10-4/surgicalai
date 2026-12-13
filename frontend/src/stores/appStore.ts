@@ -61,6 +61,7 @@ export interface AvailableModel {
   effort_levels?: string[]
   effort_default?: string | null
   effort_vendor_default?: string | null
+  context_budget?: { app_minimum: number; model_maximum: number }
 }
 
 export interface PreviewBundlePayload {

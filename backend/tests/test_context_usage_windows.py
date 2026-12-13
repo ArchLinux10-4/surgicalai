@@ -14,8 +14,7 @@ class ContextWindowCoverageTests(unittest.TestCase):
         for name in ("CLAUDE_MODELS", "OPENAI_MODELS", "GROK_MODELS"):
             for entry in getattr(s, name):
                 mid = entry["id"] if isinstance(entry, dict) else entry
-                _window, known = cg.context_window(mid)
-                if not known:
+                if mid not in cg._load()["models"]:
                     missing.append(f"{name}:{mid}")
         self.assertEqual(
             missing,
