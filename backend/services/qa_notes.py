@@ -8,6 +8,7 @@ def merge_qa_notes(result: dict, notes: list | None, risks: list | None = None) 
     notes = list(notes or [])
     by_id = {}
     by_file = {}
+    healed_by_id = {}
     for note in notes:
         if not isinstance(note, dict):
             continue
@@ -23,6 +24,8 @@ def merge_qa_notes(result: dict, notes: list | None, risks: list | None = None) 
             by_file[change_id[5:]] = qa
         elif change_id:
             by_id[change_id] = qa
+            if isinstance(note.get("healed_change"), dict):
+                healed_by_id[change_id] = note["healed_change"]
     seen = 0
     applied = 0
     for file_data in (result.get("changes_by_file") or {}).values():
@@ -36,6 +39,10 @@ def merge_qa_notes(result: dict, notes: list | None, risks: list | None = None) 
             if qa is None:
                 continue
             change["qa_result"] = qa
+            healed = healed_by_id.get(change["id"])
+            if healed:
+                # QA healed this change after the early diff-first card was sent.
+                change.update({k: v for k, v in healed.items() if k != "qa_result"})
             applied += 1
     for new_file in result.get("new_files") or []:
         if not isinstance(new_file, dict):

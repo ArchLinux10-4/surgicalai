@@ -9369,7 +9369,13 @@ async def run_natural_pipeline_stream(
                 "1", "true", "yes", "on",
             )
         _qa_enabled = _qa_flag("qa_enabled", "1")
-        _qa_diff_first = _qa_flag("qa_diff_first", "1") and _qa_enabled and not _plan_build
+        # Agent tasks never show the early "pending" diff card: the card is only
+        # created once the task ends, and execute_task keeps just the early
+        # smart_result, so a QA heal (delivered later) would be lost.
+        _qa_diff_first = (
+            _qa_flag("qa_diff_first", "1") and _qa_enabled
+            and not _plan_build and not is_agent_task
+        )
         try:
             _qa_auto_fix_rounds = int(get_setting("qa_auto_fix_rounds", "1") or 1)
         except (TypeError, ValueError):
@@ -9380,6 +9386,7 @@ async def run_natural_pipeline_stream(
             if not cs.get("change_id"):
                 cs["change_id"] = str(uuid.uuid4())
         _diff_first_sent = False
+        _early_card_code: dict = {}  # change_id -> (new_code, diff) shown on the early card
         if _qa_diff_first and change_shells and not new_file_blocks_raw:
             _pending_files: dict = {}
             for cs in change_shells:
@@ -9426,6 +9433,8 @@ async def run_natural_pipeline_stream(
             yield sse({"type": "smart_result", "model": _model_used,
                        "content": json.dumps(_pending_result)})
             _diff_first_sent = True
+            for _cs in change_shells:
+                _early_card_code[_cs["change_id"]] = (_cs.get("new_code") or "", _cs.get("diff") or "")
             for _cs in change_shells:
                 yield sse({"type": "qa_progress", "change_id": _cs["change_id"],
                            "phase": "running", "model": model_for("qa"),
@@ -11707,7 +11716,17 @@ async def run_natural_pipeline_stream(
                                 # and ship via _extra_ops only. Do NOT run
                                 # wrong_symbol_reason on a deliberately-unchanged
                                 # symbol (that is the whole point of this path).
-                                if corrected_code and change_shells[idx]["symbol"].name in corrected_code:
+                                # Use the same guards as Path 3 instead of a bare
+                                # `name in code` test: synthetic symbol names such as
+                                # `_text_region_L96_150` never appear in real source,
+                                # which silently dropped the real fix (missing await)
+                                # and kept only the import insertion.
+                                if (corrected_code
+                                        and corrected_code.strip() != (_sym_code or "").strip()
+                                        and wrong_symbol_reason(
+                                            change_shells[idx]["symbol"].name,
+                                            corrected_code, _sym_code) is None
+                                        and _fragment_reason(_sym_code, corrected_code) is None):
                                     accepted = corrected_code
                             else:
                                 # anchor missing / ambiguous — never guess a position.
@@ -13720,6 +13739,18 @@ async def run_natural_pipeline_stream(
                     "machine_verified": bool(_qa.get("machine_verified")),
                     "qa_result": _qa,
                 }
+                # The early diff-first card was sent before QA healed anything.
+                # Ship the final code with the note so clients and the persisted
+                # message do not keep the pre-heal version.
+                _early = _early_card_code.get(_qa_change.get("id") or "")
+                if _diff_first_sent and _early is not None and (
+                        (_qa_change.get("new_code") or "", _qa_change.get("diff") or "") != _early):
+                    _note["healed_change"] = {
+                        k: _qa_change.get(k)
+                        for k in ("new_code", "diff", "operations", "target_element",
+                                  "replacement", "confidence")
+                        if k in _qa_change
+                    }
                 _qa_notes_out.append(_note)
                 yield sse(_note)
         if _qa_notes_out or _diff_first_sent:

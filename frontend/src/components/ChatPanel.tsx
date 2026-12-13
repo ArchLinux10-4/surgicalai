@@ -73,6 +73,7 @@ import { thinkingPreview } from '../lib/thinkingPreview'
 import { useStickToBottom } from '../lib/useStickToBottom'
 import { ScrollToLatestButton } from './ScrollToLatestButton'
 import { filterModels } from '../lib/modelSearch'
+import { pickHeal } from '../api/qaHeal'
 import {
   applyHidden,
   hideModel,
@@ -2442,6 +2443,8 @@ export function ChatPanel() {
         useAppStore.getState().setQaNote(sessionId, id, note.qa_result || {
           verdict: note.level, summary: note.message, machine_verified: !!note.machine_verified,
         })
+        const heal = pickHeal(note)
+        if (heal) useAppStore.getState().setQaHeal(sessionId, id, heal)
       },
       (event) => {
         const id = String(event?.change_id || '')

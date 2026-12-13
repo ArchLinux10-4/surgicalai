@@ -2564,9 +2564,31 @@ async def smart_stream(req: dict, request: Request):
             _dlog("sse_planning_start", session_id=session_id, user_id=current_user_id)
             yield _sse({"type": "planning_started"})
             yield _sse({"type": "progress", "content": "Planning tasks..."})
+            # "Build the plan we just made": hand the planner the saved Plan-mode
+            # plan. Without it the planner only sees this one message and has
+            # nothing to decompose.
+            _plan_context = ""
+            _saved_plan = None
+            try:
+                from services.plan_artifact import (
+                    message_requests_plan_build as _mrpb,
+                    build_saved_plan as _bsp,
+                )
+                if _mrpb(message):
+                    _saved_plan = _bsp(session_id)
+                    if _saved_plan:
+                        _plan_context = _saved_plan["user_request"]
+                _dlog("sse_planning_plan_context", session_id=session_id,
+                      user_id=current_user_id, plan_build=_mrpb(message),
+                      has_saved_plan=bool(_saved_plan),
+                      plan_context_len=len(_plan_context),
+                      plan_steps=len(_saved_plan["steps"]) if _saved_plan else 0)
+            except Exception as _pcx:
+                _dlog("sse_planning_plan_context_error", session_id=session_id,
+                      error=str(_pcx)[:200])
             try:
                 _plan_task = asyncio.create_task(
-                    plan_tasks(message, session_files, current_user_id)
+                    plan_tasks(message, session_files, current_user_id, plan_context=_plan_context)
                 )
                 while not _plan_task.done():
                     done, _ = await asyncio.wait({_plan_task}, timeout=5)
@@ -2600,7 +2622,7 @@ async def smart_stream(req: dict, request: Request):
             # When only 1 task, pass the original user message as the detail
             # so the agent gets the full request, not a lossy planner summary.
             if len(_planned) == 1:
-                _planned[0]["detail"] = message
+                _planned[0]["detail"] = _plan_context or message
             if len(_planned) >= 1:
                 run_id = str(uuid.uuid4())
                 tasks = create_tasks(session_id, run_id, _planned)
@@ -3077,6 +3099,20 @@ async def smart_stream(req: dict, request: Request):
 _VERDICT_ORDER = {"safe": 0, "skipped": 0, "verified_safe": 0, "warning": 1, "blocked": 2}
 
 
+def _parsed_has_edits(parsed) -> bool:
+    """True when a task result carries applyable work: edits or new files.
+
+    Shared by the client-driven path (execute_task) and the server runner so a
+    task that only creates files is not recorded as ``no_edits``.
+    """
+    if not isinstance(parsed, dict):
+        return False
+    for fd in (parsed.get("changes_by_file") or {}).values():
+        if isinstance(fd, dict) and fd.get("changes"):
+            return True
+    return bool(parsed.get("new_files"))
+
+
 def _eval_task_result(parsed):
     """Return (min_qa_score, worst_verdict) across all changes in a result."""
     scores, worst = [], "safe"
@@ -3089,6 +3125,16 @@ def _eval_task_result(parsed):
             _v = _qr.get("verdict", "")
             if _VERDICT_ORDER.get(_v, 0) > _VERDICT_ORDER.get(worst, 0):
                 worst = _v
+    # New files carry their own QA result; a task that only creates files must
+    # still get a score and verdict instead of reading as "no edits".
+    for _nf in (parsed or {}).get("new_files", []) or []:
+        _qr = (_nf.get("qa_result") or {}) if isinstance(_nf, dict) else {}
+        _s = _qr.get("qa_score")
+        if isinstance(_s, (int, float)):
+            scores.append(int(_s))
+        _v = _qr.get("verdict", "")
+        if _VERDICT_ORDER.get(_v, 0) > _VERDICT_ORDER.get(worst, 0):
+            worst = _v
     return (min(scores) if scores else None, worst)
 
 
@@ -3110,6 +3156,9 @@ def _extract_edit_summary(parsed):
             parts.append(f"  {fname}: {', '.join(symbols)}")
         else:
             parts.append(f"  {fname}")
+    for nf in parsed.get("new_files") or []:
+        if isinstance(nf, dict) and nf.get("filename"):
+            parts.append(f"  {nf['filename']} (new file)")
     return "\n".join(parts) if parts else ""
 
 
@@ -3791,12 +3840,7 @@ async def execute_task(req: dict, request: Request):
 
         # Honest QA status: a code-kind task that produced zero edits never
         # went through the QA gate, so it must not surface as a "safe" pass.
-        _has_edits = False
-        if parsed:
-            for _fd in (parsed.get("changes_by_file") or {}).values():
-                if isinstance(_fd, dict) and _fd.get("changes"):
-                    _has_edits = True
-                    break
+        _has_edits = _parsed_has_edits(parsed)
         if _is_answer:
             _verdict = "skipped"
         elif not _has_edits:

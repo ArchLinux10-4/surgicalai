@@ -27,6 +27,7 @@ import {
   skippedStorageKey,
 } from '../lib/diffChange';
 import { applyChanges, applyFailureCopy, notifyApplied } from '../hooks/useApplyChange'
+import { applyQaHeal } from '../api/qaHeal'
 interface Props {
   result: SmartResult
   sessionId: string
@@ -633,7 +634,8 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   qaStatus?: string
 }) {
   // Filter ghost diffs first — do this before any state so IDs are stable
-  const realChanges = fileData.changes.filter(isRealDiffChange)
+  const liveHeals = useAppStore(s => s.qaHeals?.[sessionId] ?? EMPTY_QA_NOTES)
+  const realChanges = fileData.changes.filter(isRealDiffChange).map((c: any) => applyQaHeal(c, liveHeals[c.id]))
   const liveNotes = useAppStore(s => s.qaNotes[sessionId] ?? EMPTY_QA_NOTES)
   const liveProgress = useAppStore(s => s.qaProgress?.[sessionId] ?? EMPTY_QA_NOTES)
   const [now, setNow] = useState(Date.now())
