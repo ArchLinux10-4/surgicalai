@@ -135,6 +135,8 @@ gh release create mac-vX.Y.Z desktop/dist/SurgicalAI-X.Y.Z-arm64.dmg \
   --title "SurgicalAI X.Y.Z" --notes "What changed"
 ```
 
+The build caches its slow, rarely changing inputs in `~/Library/Caches/SurgicalAI-build` (the Python runtime and its pip dependencies, the Ollama app, the pinned downloads, `node_modules`, and the built frontend). Each entry is keyed by a hash of what produced it, so a changed input always rebuilds and an unchanged one is reused: a Python-only change skips the frontend build, and a frontend-only change skips the Python and Ollama setup. The Python dependency entry also expires after 7 days (`SURGICALAI_DEPS_TTL_DAYS`) because `requirements.txt` uses `>=`. `./scripts/build-mac-app.sh --fresh` ignores the cache and `--clean-cache` deletes it. The build prints time per stage and which cache entries hit at the end. Packaging, signing and the dmg smoke test always run.
+
 Developers who use `./desktop.sh` against Docker on port 8000 are unaffected.
 
 ## Run

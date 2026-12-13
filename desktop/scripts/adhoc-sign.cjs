@@ -1,6 +1,7 @@
 const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
+const { isMachO } = require('./macho.cjs')
 
 module.exports = async function adhocSign(context) {
   const appPath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`)
@@ -29,13 +30,4 @@ function walkFiles(dir) {
     else if (st.isFile()) out.push(full)
   }
   return out
-}
-
-function isMachO(file) {
-  try {
-  const out = execFileSync('file', ['-b', file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-    return /Mach-O/.test(out)
-  } catch {
-    return false
-  }
 }
