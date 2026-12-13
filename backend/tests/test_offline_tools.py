@@ -26,7 +26,7 @@ from services.grok_agent_tools import TOOL_LOCAL, TOOL_REQUEST_FILE, TOOL_WRITE_
 
 _OFFLINE_ALLOWED = {
     "request_file", "request_search", "request_repo", TOOL_LOCAL,
-    "git_cli", TOOL_WRITE_NEW_FILE,
+    "git_cli", TOOL_WRITE_NEW_FILE, ot.TOOL_WRITE_FILE, ot.TOOL_EDIT_FILE,
 }
 _FORBIDDEN_OFFLINE = {
     "write_surgical_edit", "write_edit_plan", "aws_cli", "request_github",
@@ -111,6 +111,8 @@ def test_build_local_tools_order_and_sanitized():
         "git_cli",
         TOOL_LOCAL,
         "request_repo",
+        ot.TOOL_WRITE_FILE,
+        ot.TOOL_EDIT_FILE,
         TOOL_WRITE_NEW_FILE,
         "request_search",
         TOOL_REQUEST_FILE,
@@ -356,6 +358,8 @@ def test_offline_tool_names_by_flags():
             assert (TOOL_LOCAL in names) == local_enabled
             assert ("git_cli" in names) == git_enabled
             assert (TOOL_WRITE_NEW_FILE in names) == (mode == "edit")
+            assert (ot.TOOL_WRITE_FILE in names) == (mode == "edit")
+            assert (ot.TOOL_EDIT_FILE in names) == (mode == "edit")
             assert not names & _FORBIDDEN_OFFLINE
             if TOOL_LOCAL in names:
                 local = next(t for t in tools if t["function"]["name"] == TOOL_LOCAL)

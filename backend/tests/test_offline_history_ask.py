@@ -168,7 +168,11 @@ def test_ask_tool_instructions_are_non_coding():
     )
     assert "Ask mode" in ask
     assert "write_new_file" not in ask
+    assert "write_file" not in ask
+    assert "edit_file" not in ask
     assert "write_new_file" in edit
+    assert "write_file" in edit
+    assert "edit_file" in edit
     assert "offline local mode" in edit
 
 
