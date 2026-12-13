@@ -354,6 +354,13 @@ interface AppState {
   // Pending chat input — set from sidebar components (e.g. deploy watcher)
   pendingChatInput: string | null
   setPendingChatInput: (msg: string | null) => void
+  // Deploy Watch → sidebar rail dots (vercel / railway icons).
+  deployRail: { vercel?: 'building' | 'error'; railway?: 'building' | 'error' }
+  setDeployRail: (
+    target: 'vercel' | 'railway',
+    phase: 'building' | 'error' | null,
+  ) => void
+  clearDeployRail: (targets?: Array<'vercel' | 'railway'>) => void
   composerAppend: { id: string; text: string } | null
   appendToComposer: (text: string) => void
 
@@ -912,6 +919,19 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   pendingChatInput: null,
   setPendingChatInput: (pendingChatInput) => set({ pendingChatInput }),
+  deployRail: {},
+  setDeployRail: (target, phase) => set((s) => {
+    const next = { ...s.deployRail }
+    if (phase === null) delete next[target]
+    else next[target] = phase
+    return { deployRail: next }
+  }),
+  clearDeployRail: (targets) => set((s) => {
+    if (!targets || targets.length === 0) return { deployRail: {} }
+    const next = { ...s.deployRail }
+    for (const t of targets) delete next[t]
+    return { deployRail: next }
+  }),
   composerAppend: null,
   appendToComposer: (text) => set({ composerAppend: { id: `${Date.now()}-${Math.random()}`, text } }),
 

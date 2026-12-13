@@ -1392,6 +1392,7 @@ export function Sidebar() {
     imageStudioOpen, setImageStudioOpen, sidebarPinned: pinned, setSidebarPinned: persistPinned,
     settings, setBrowserOpen, browserOpen,
   } = useAppStore()
+  const deployRail = useAppStore(s => s.deployRail)
   const { theme, toggleTheme } = useThemeStore()
   const { user, logout } = useAuthStore()
 
@@ -1540,12 +1541,21 @@ export function Sidebar() {
           const isActive = sidebarTab === id && panelVisible
           const badge = id === 'files' && fileCount > 0 ? fileCount : null
           const disabledOffline = offlineModeActive && CLOUD_ONLY_TABS.includes(id)
+          const railPhase =
+            (id === 'vercel' || id === 'railway') ? deployRail[id] : undefined
+          const title = disabledOffline
+            ? `${tooltip} — unavailable in Offline Mode`
+            : railPhase === 'building'
+            ? `${tooltip} — deploy in progress`
+            : railPhase === 'error'
+            ? `${tooltip} — deploy failed`
+            : tooltip
           return (
             <button
               key={id}
               onClick={() => handleRailClick(id)}
               disabled={disabledOffline}
-              title={disabledOffline ? `${tooltip} — unavailable in Offline Mode` : tooltip}
+              title={title}
               className={`relative flex items-center justify-center w-8 h-8 rounded-lg transition-all ${
                 disabledOffline
                   ? 'text-muted/40 cursor-not-allowed'
@@ -1555,6 +1565,16 @@ export function Sidebar() {
               }`}
             >
               <Icon sx={{ fontSize: 17 }} />
+              {railPhase && (
+                <span
+                  aria-hidden
+                  className={
+                    railPhase === 'error'
+                      ? 'deploy-rail-dot deploy-rail-dot-error'
+                      : 'deploy-rail-dot deploy-rail-dot-building'
+                  }
+                />
+              )}
               {badge !== null && (
                 <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] flex items-center justify-center rounded-full bg-accent text-white text-[9px] font-bold px-0.5 leading-none">
                   {badge > 99 ? '99+' : badge}
