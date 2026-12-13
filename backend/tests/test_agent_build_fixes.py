@@ -245,3 +245,41 @@ def test_server_runner_uses_the_shared_has_edits_check():
     import services.task_runner as tr
     src = inspect.getsource(tr)
     assert "has_edits = _parsed_has_edits(parsed)\n        if is_answer:\n            verdict = \"skipped\"" in src
+
+
+# ── The agent is told which edited/created files are really on disk ─────────
+def test_environment_block_reports_applied_staged_and_changed_files(env):
+    from services.environment_context import environment_block
+    from services.repo_apply import apply_files
+    client, folder, sid = _open_session(env, "statusrepo")
+    assert "File status" not in environment_block(None, sid)  # nothing edited yet: prompt unchanged
+
+    def make(name):
+        r = client.post(f"/api/chat/{sid}/files", json={"filename": name, "content": "X = 1\n", "origin": "created"})
+        assert r.status_code == 200, r.text
+
+    make("pkg/saved.py")
+    make("pkg/changed.py")
+    apply_files(sid, "user-a", None, force=False)
+    make("pkg/staged.py")
+    (folder / "pkg" / "changed.py").write_text("X = 2\n", encoding="utf-8")  # edited on disk afterwards
+
+    lines = {l.split(":", 1)[0]: l.split(":", 1)[1] for l in environment_block(None, sid).splitlines() if ": " in l}
+    applied = next(v for k, v in lines.items() if k.startswith("Applied to disk"))
+    staged = next(v for k, v in lines.items() if k.startswith("Staged in the chat, not applied"))
+    changed = next(v for k, v in lines.items() if k.startswith("Changed on disk since"))
+    assert "pkg/saved.py" in applied and "pkg/staged.py" not in applied
+    assert "pkg/staged.py" in staged and "pkg/saved.py" not in staged
+    assert "pkg/changed.py" in changed
+
+
+def test_environment_block_status_is_hosted_safe_and_capped(env, monkeypatch):
+    import services.environment_context as ec
+    monkeypatch.setattr(ec, "_STATUS_FILE_CAP", 2)
+    client, _folder, sid = _open_session(env, "caprepo")
+    for n in ("a.py", "b.py", "c.py"):
+        client.post(f"/api/chat/{sid}/files", json={"filename": n, "content": "x\n", "origin": "created"})
+    text = ec.environment_block(None, sid)
+    assert "a.py, b.py and 1 more" in text
+    monkeypatch.setattr(db, "USE_POSTGRES", True)
+    assert ec.environment_block(None, sid) == ""
