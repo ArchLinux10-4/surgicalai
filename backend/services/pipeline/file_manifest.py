@@ -159,7 +159,8 @@ def _humanize_elapsed(timestamp_val) -> str:
 
 
 def _classify_session_files(session_id: str, session_files: list,
-                            conversation_history: list) -> dict:
+                            conversation_history: list,
+                            persist: bool = True) -> dict:
     """
     Compare current session_files against the DB manifest.
 
@@ -167,6 +168,7 @@ def _classify_session_files(session_id: str, session_files: list,
                         "first_seen_turn": int, "detail": str}}
 
     Updates the manifest in-place so the next turn sees current state.
+    Pass persist=False to classify without writing (context-usage meter).
     """
     if not session_id:
         # No session tracking possible — treat everything as unknown
@@ -232,42 +234,44 @@ def _classify_session_files(session_id: str, session_files: list,
                               "elapsed": _elapsed, "ever_full_shown": False}
 
     # ── Persist updated manifest ──
-    try:
-        from database import get_db_connection
-        conn = get_db_connection()
+    if persist:
         try:
-            for row in upserts:
-                # Upsert: INSERT OR REPLACE for SQLite, ON CONFLICT for Postgres.
-                # ever_full_shown (row[5]) is carried forward explicitly on both
-                # paths — it must NOT be reset to 0 on every turn, only ever
-                # advanced to 1 by `_mark_files_full_shown` when Tier 1 actually
-                # renders the file's full content.
-                try:
-                    conn.execute(
-                        """INSERT INTO session_file_manifest
-                           (session_id, filename, content_hash, first_seen_turn, last_seen_turn, ever_full_shown)
-                           VALUES (?, ?, ?, ?, ?, ?)
-                           ON CONFLICT (session_id, filename)
-                           DO UPDATE SET content_hash = ?, last_seen_turn = ?, ever_full_shown = ?""",
-                        (row[0], row[1], row[2], row[3], row[4], row[5], row[2], row[4], row[5])
-                    )
-                except Exception:
-                    # Fallback: try INSERT OR REPLACE (SQLite)
-                    conn.execute(
-                        """INSERT OR REPLACE INTO session_file_manifest
-                           (session_id, filename, content_hash, first_seen_turn, last_seen_turn, ever_full_shown)
-                           VALUES (?, ?, ?, ?, ?, ?)""",
-                        row
-                    )
-            conn.commit()
-        finally:
-            conn.close()
-    except Exception as e:
-        _dlog("file_manifest_write_error", session_id=session_id, error=str(e))
+            from database import get_db_connection
+            conn = get_db_connection()
+            try:
+                for row in upserts:
+                    # Upsert: INSERT OR REPLACE for SQLite, ON CONFLICT for Postgres.
+                    # ever_full_shown (row[5]) is carried forward explicitly on both
+                    # paths — it must NOT be reset to 0 on every turn, only ever
+                    # advanced to 1 by `_mark_files_full_shown` when Tier 1 actually
+                    # renders the file's full content.
+                    try:
+                        conn.execute(
+                            """INSERT INTO session_file_manifest
+                               (session_id, filename, content_hash, first_seen_turn, last_seen_turn, ever_full_shown)
+                               VALUES (?, ?, ?, ?, ?, ?)
+                               ON CONFLICT (session_id, filename)
+                               DO UPDATE SET content_hash = ?, last_seen_turn = ?, ever_full_shown = ?""",
+                            (row[0], row[1], row[2], row[3], row[4], row[5], row[2], row[4], row[5])
+                        )
+                    except Exception:
+                        # Fallback: try INSERT OR REPLACE (SQLite)
+                        conn.execute(
+                            """INSERT OR REPLACE INTO session_file_manifest
+                               (session_id, filename, content_hash, first_seen_turn, last_seen_turn, ever_full_shown)
+                               VALUES (?, ?, ?, ?, ?, ?)""",
+                            row
+                        )
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as e:
+            _dlog("file_manifest_write_error", session_id=session_id, error=str(e))
 
     _dlog("file_manifest_classified",
           session_id=session_id,
           current_turn=current_turn,
+          persist=persist,
           classifications={fn: cl["status"] for fn, cl in result.items()},
           # Bug fix, session 71737af0: surfaces which UNCHANGED/MODIFIED
           # files never actually had their full content shown to the model
