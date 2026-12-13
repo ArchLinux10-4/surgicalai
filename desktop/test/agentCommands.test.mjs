@@ -86,3 +86,11 @@ test('the command handler delegates agent commands and still rejects unknown one
   await assert.rejects(() => run('constructor', {}), /Unknown command/)
   await assert.rejects(() => run('nope', {}), /Unknown command/)
 })
+
+test('zero tabs throws NOT_RUNNING (agent sees this after session tear-down)', async () => {
+  const tabs = { active: 0, tabs: [] }
+  await assert.rejects(
+    () => createAgentCommands(tabs).get('agentEval')({ expression: '1' }),
+    /NOT_RUNNING/,
+  )
+})
