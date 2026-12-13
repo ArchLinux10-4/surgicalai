@@ -252,6 +252,7 @@ def pick_no_edits_notice(
 CONTEXT_TAG_KINDS = (
     "search", "filereq", "github", "history", "aws", "git",
     "websearch", "mcp", "local", "process", "repo", "preview", "sheet", "browser_agent",
+    "plans",
 )
 
 
