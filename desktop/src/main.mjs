@@ -147,7 +147,9 @@ function createWindow({ deferLoad = false } = {}) {
     onOpen: () => tabs?.pushState(),
   })
   installDownloadPolicy(win.webContents.session, () => win?.webContents, { dialog })
-  tabs = new TabManager(win, bridge, app.getName())
+  tabs = new TabManager(win, bridge, app.getName(), {
+    onBrowserSession: (sess) => installDownloadPolicy(sess, () => win?.webContents, { dialog }),
+  })
   const handler = createCommandHandler(tabs)
   bridge.handlers.onCommand = async (msg) => {
     try {

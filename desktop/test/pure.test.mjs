@@ -5,15 +5,19 @@ import {
   clampBounds,
   cleanUserAgent,
   isAllowedUrl,
+  isGoogleAuthHost,
   normalizeRect,
   nextBackoff,
   nextPhase,
+  partitionNameForUser,
   pickExpression,
   rectsIntersect,
   resolveMicAccess,
+  shouldAllowAuthPopup,
   shouldShowFirstTab,
   splashPage,
   toViewBounds,
+  userAgentForUrl,
 } from '../src/pure.mjs'
 
 test('splashPage uses utf-8 and the system font', () => {
@@ -52,6 +56,37 @@ test('cleanUserAgent strips Electron and app name', () => {
   assert.match(out, /Chrome/)
   assert.doesNotMatch(out, /Electron/)
   assert.doesNotMatch(out, /surgicalai-desktop/)
+})
+
+test('isGoogleAuthHost only matches measured Google sign-in hosts', () => {
+  assert.equal(isGoogleAuthHost('https://accounts.google.com/signin'), true)
+  assert.equal(isGoogleAuthHost('https://accounts.youtube.com/?hl=en'), true)
+  assert.equal(isGoogleAuthHost('https://www.google.com/'), false)
+  assert.equal(isGoogleAuthHost('https://evil.com/accounts.google.com'), false)
+  assert.equal(isGoogleAuthHost(''), false)
+})
+
+test('shouldAllowAuthPopup requires allowed URL and Google auth host', () => {
+  assert.equal(shouldAllowAuthPopup('https://accounts.google.com/gsi/select'), true)
+  assert.equal(shouldAllowAuthPopup('https://example.com'), false)
+  assert.equal(shouldAllowAuthPopup('javascript:alert(1)'), false)
+})
+
+test('partitionNameForUser builds persist partition or rejects unsafe ids', () => {
+  assert.equal(
+    partitionNameForUser('a1b2c3d4-e5f6-7890-abcd-ef1234567890'),
+    'persist:surgical-browser-a1b2c3d4-e5f6-7890-abcd-ef1234567890',
+  )
+  assert.equal(partitionNameForUser(''), null)
+  assert.equal(partitionNameForUser('../etc'), null)
+  assert.equal(partitionNameForUser('a/b'), null)
+})
+
+test('userAgentForUrl picks native on Google auth hosts only', () => {
+  const native = 'Mozilla/5.0 Electron/45.6.1'
+  const cleaned = 'Mozilla/5.0'
+  assert.equal(userAgentForUrl('https://accounts.google.com/', native, cleaned), native)
+  assert.equal(userAgentForUrl('https://example.com/', native, cleaned), cleaned)
 })
 
 test('shouldShowFirstTab and rectsIntersect', () => {

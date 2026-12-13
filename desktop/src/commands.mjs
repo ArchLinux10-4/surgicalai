@@ -7,6 +7,9 @@ export function createCommandHandler(tabs) {
       case 'configure':
         tabs.configure(args)
         return {}
+      case 'setBrowserUser':
+        tabs.setBrowserUser(args.user_id ?? null)
+        return {}
       case 'navigate':
         tabs.navigate(args.url)
         return {}

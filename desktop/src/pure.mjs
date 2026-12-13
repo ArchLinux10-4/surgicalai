@@ -34,6 +34,31 @@ export function cleanUserAgent(ua, appName = '') {
   return out.replace(/\s+/g, ' ').trim()
 }
 
+/** Exact hosts from Orca/opencode measurements — do not invent others. */
+export function isGoogleAuthHost(url) {
+  try {
+    const host = new URL(String(url || '')).hostname
+    return host === 'accounts.google.com' || host === 'accounts.youtube.com'
+  } catch {
+    return false
+  }
+}
+
+export function shouldAllowAuthPopup(url) {
+  return isAllowedUrl(url) && isGoogleAuthHost(url)
+}
+
+/** Persistent Electron partition for one SurgicalAI user. Null if id is unsafe. */
+export function partitionNameForUser(userId) {
+  const id = String(userId ?? '').trim()
+  if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) return null
+  return `persist:surgical-browser-${id}`
+}
+
+export function userAgentForUrl(url, nativeUa, cleanedUa) {
+  return isGoogleAuthHost(url) ? nativeUa : cleanedUa
+}
+
 export function nextBackoff(ms) {
   return Math.min(5000, Math.max(500, (ms || 500) * 1.5))
 }

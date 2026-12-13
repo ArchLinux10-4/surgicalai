@@ -1,4 +1,4 @@
-import { WebContentsView, nativeImage } from 'electron'
+import { WebContentsView, nativeImage, session } from 'electron'
 import {
   buildTabsPayload,
   captureCssWidth,
@@ -6,18 +6,22 @@ import {
   cleanUserAgent,
   isAllowedUrl,
   normalizeRect,
+  partitionNameForUser,
   pickExpression,
+  shouldAllowAuthPopup,
   shouldShowFirstTab,
+  userAgentForUrl,
 } from './pure.mjs'
 import { attachCdp, captureView, evaluateOn, injectScripts } from './cdp.mjs'
 
 const FAV_SIZE = 16
 
 export class TabManager {
-  constructor(win, bridge, appName = '') {
+  constructor(win, bridge, appName = '', { onBrowserSession } = {}) {
     this.win = win
     this.bridge = bridge
     this.appName = appName
+    this.onBrowserSession = onBrowserSession
     this.tabs = []
     this.active = 0
     this.bounds = null
@@ -26,8 +30,58 @@ export class TabManager {
     this.pickOn = false
     this.pickScript = ''
     this.nudgeTimer = null
-    const sess = win.webContents.session
-    sess.setUserAgent(cleanUserAgent(sess.getUserAgent(), appName))
+    this.browserUserId = null
+    this.browserSession = null
+    this.nativeUa = null
+    this.cleanedUa = null
+  }
+
+  setBrowserUser(userId) {
+    const next = userId == null || userId === '' ? null : String(userId)
+    if (next === this.browserUserId) return
+    this.destroyAllTabs()
+    this.browserUserId = next
+    this.browserSession = null
+    if (!next) {
+      this.emitTabs()
+      return
+    }
+    const name = partitionNameForUser(next)
+    if (!name) throw new Error('Invalid browser user id')
+    const sess = session.fromPartition(name)
+    if (!this.nativeUa) {
+      this.nativeUa = sess.getUserAgent()
+      this.cleanedUa = cleanUserAgent(this.nativeUa, this.appName)
+    }
+    sess.setUserAgent(this.cleanedUa)
+    this.onBrowserSession?.(sess)
+    this.browserSession = sess
+    this.createTab('about:blank')
+    this.pushState()
+  }
+
+  destroyAllTabs() {
+    for (const tab of this.tabs) {
+      try {
+        this.win.contentView.removeChildView(tab.view)
+      } catch { /* already gone */ }
+      try {
+        tab.view.webContents.destroy()
+      } catch { /* already gone */ }
+    }
+    this.tabs = []
+    this.active = 0
+  }
+
+  applyUa(wc, url) {
+    if (!wc || !this.nativeUa || !this.cleanedUa) return
+    wc.setUserAgent(userAgentForUrl(url, this.nativeUa, this.cleanedUa))
+  }
+
+  loadTabUrl(tab, url) {
+    if (!tab) return
+    this.applyUa(tab.view.webContents, url)
+    tab.view.webContents.loadURL(url)
   }
 
   configure({ pick_script: pickScript } = {}) {
@@ -59,11 +113,16 @@ export class TabManager {
   }
 
   ensureActiveTab() {
+    if (!this.browserSession) return null
     if (!this.tabs.length) this.createTab('about:blank')
     return this.activeTab()
   }
 
   pushState() {
+    if (!this.browserSession) {
+      this.emitTabs()
+      return
+    }
     if (!this.tabs.length) this.createTab('about:blank')
     const tab = this.activeTab()
     if (!tab) return
@@ -83,9 +142,12 @@ export class TabManager {
   }
 
   createTab(url = 'about:blank') {
+    if (!this.browserSession) {
+      throw new Error('Browser session not ready')
+    }
     const view = new WebContentsView({
       webPreferences: {
-        session: this.win.webContents.session,
+        session: this.browserSession,
         sandbox: true,
         javascript: true,
         nodeIntegration: false,
@@ -125,8 +187,10 @@ export class TabManager {
     })
     tab.cdpReady.then(() => injectScripts(tab, this.pickScript, this)).catch(() => {})
     if (url && url !== 'about:blank') {
-      if (isAllowedUrl(url)) view.webContents.loadURL(url)
-      else view.webContents.loadURL(this.errorPage('Navigation blocked', `Blocked URL: ${url}`))
+      if (isAllowedUrl(url)) this.loadTabUrl(tab, url)
+      else this.loadTabUrl(tab, this.errorPage('Navigation blocked', `Blocked URL: ${url}`))
+    } else {
+      this.applyUa(view.webContents, 'about:blank')
     }
     this.emitTabs()
     return tab
@@ -142,20 +206,66 @@ export class TabManager {
     this.emitState(kind, { ...body, tab: i })
   }
 
+  wireAuthPopup(wc, initialUrl) {
+    this.applyUa(wc, initialUrl)
+    wc.on('will-navigate', (e, target) => {
+      if (!isAllowedUrl(target)) {
+        e.preventDefault()
+        return
+      }
+      this.applyUa(wc, target)
+    })
+    wc.on('will-redirect', (e, target) => {
+      if (!isAllowedUrl(target)) {
+        e.preventDefault()
+        return
+      }
+      this.applyUa(wc, target)
+    })
+  }
+
   wireTab(tab) {
     const wc = tab.view.webContents
     wc.setWindowOpenHandler(({ url }) => {
+      if (shouldAllowAuthPopup(url) && this.browserSession) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 520,
+            height: 720,
+            webPreferences: {
+              session: this.browserSession,
+              sandbox: true,
+              javascript: true,
+              nodeIntegration: false,
+              contextIsolation: true,
+              webSecurity: true,
+            },
+          },
+        }
+      }
       if (isAllowedUrl(url)) {
         this.newTab(url)
         return { action: 'deny' }
       }
       return { action: 'deny' }
     })
+    wc.on('did-create-window', (child, details) => {
+      this.wireAuthPopup(child.webContents, details.url || '')
+    })
     wc.on('will-navigate', (e, target) => {
-      if (!isAllowedUrl(target)) e.preventDefault()
+      if (!isAllowedUrl(target)) {
+        e.preventDefault()
+        return
+      }
+      this.applyUa(wc, target)
     })
     wc.on('will-redirect', (e, target) => {
-      if (!isAllowedUrl(target)) e.preventDefault()
+      if (!isAllowedUrl(target)) {
+        e.preventDefault()
+        return
+      }
+      this.applyUa(wc, target)
     })
     wc.on('page-title-updated', (_e, title) => {
       tab.title = title
@@ -183,11 +293,13 @@ export class TabManager {
     wc.on('did-navigate', (_e, url) => {
       if (url.startsWith('data:')) return
       tab.url = url
+      this.applyUa(wc, url)
       this.emitStateForTab(tab, 'url', { url })
     })
     wc.on('did-navigate-in-page', (_e, url) => {
       if (url.startsWith('data:')) return
       tab.url = url
+      this.applyUa(wc, url)
       this.emitStateForTab(tab, 'url', { url })
     })
     wc.on('cursor-changed', (_e, cursor) => {
@@ -199,7 +311,7 @@ export class TabManager {
     })
     wc.on('did-fail-load', (_e, code, desc, _v, failedUrl) => {
       if (code === -3) return
-      wc.loadURL(this.errorPage(desc || 'Load failed', failedUrl))
+      this.loadTabUrl(tab, this.errorPage(desc || 'Load failed', failedUrl))
     })
   }
 
@@ -213,9 +325,9 @@ export class TabManager {
     )}`
   }
 
-  async fetchFavicon(session, url) {
+  async fetchFavicon(sess, url) {
     if (!url) return ''
-    const bytes = await session.fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null))
+    const bytes = await sess.fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null))
     if (!bytes) return ''
     const img = nativeImage.createFromBuffer(Buffer.from(bytes))
     const sized = img.resize({ width: FAV_SIZE, height: FAV_SIZE })
@@ -230,10 +342,10 @@ export class TabManager {
     const tab = this.ensureActiveTab()
     if (!tab) return
     if (!isAllowedUrl(url)) {
-      tab.view.webContents.loadURL(this.errorPage('Navigation blocked', url))
+      this.loadTabUrl(tab, this.errorPage('Navigation blocked', url))
       return
     }
-    tab.view.webContents.loadURL(url)
+    this.loadTabUrl(tab, url)
   }
 
   back() {
@@ -258,6 +370,7 @@ export class TabManager {
   }
 
   newTab(url) {
+    if (!this.browserSession) return null
     const tab = this.createTab(url || 'about:blank')
     this.switchTab(this.tabs.length - 1)
     return tab
