@@ -172,7 +172,7 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
         update_task, cancel_requested_for_run, mark_pending_cancelled,
     )
     from routers.chat import (
-        _eval_task_result, _extract_edit_summary, _build_prior_work_context,
+        _eval_task_result, _extract_edit_summary, _build_prior_work_context, _parsed_has_edits,
         _save_task_message, _load_effective_memory,
     )
     from database import get_db_ctx
@@ -415,12 +415,7 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
                   duration_s=round(time.time() - t0, 1))
             return "blocked"
 
-        has_edits = False
-        if parsed:
-            for fd in (parsed.get("changes_by_file") or {}).values():
-                if isinstance(fd, dict) and fd.get("changes"):
-                    has_edits = True
-                    break
+        has_edits = _parsed_has_edits(parsed)
         if is_answer:
             verdict = "skipped"
         elif not has_edits:

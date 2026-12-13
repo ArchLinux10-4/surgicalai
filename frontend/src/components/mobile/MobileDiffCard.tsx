@@ -14,6 +14,7 @@ import { getApplyGate, provenanceEvidence } from '../../lib/qaApplyPolicy'
 import { applyChanges as runApply, applyFailureCopy, notifyApplied } from '../../hooks/useApplyChange'
 import type { SmartResult, SessionFile } from '../../types'
 import { useAppStore } from '../../stores/appStore'
+import { applyQaHeal } from '../../api/qaHeal'
 
 const EMPTY_QA_NOTES: Record<string, any> = {}
 
@@ -83,7 +84,8 @@ function FileCard({
   // LLM-only QA ack (Option A) — machine hard-stops never ack-apply on mobile.
   const [llmAck, setLlmAck] = useState<Record<string, boolean>>({})
 
-  const changes    = fileData.changes || []
+  const liveHeals  = useAppStore(s => s.qaHeals?.[sessionId] ?? EMPTY_QA_NOTES)
+  const changes    = (fileData.changes || []).map((c: any) => applyQaHeal(c, liveHeals[c?.id]))
   // file_id recovery net — see InlineDiffCard for the proven failure this
   // closes (empty file_id => `/chat/{sid}/files/` => 307 to the list route =>
   // apply silently does nothing).

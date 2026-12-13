@@ -18,6 +18,8 @@ RECALL_LIMIT = 5
 RECENT_FALLBACK = 3
 CANDIDATE_CAP = 30
 _TURN_CAP = 2000
+# 800 cut every rewrite mid-list (11 of 11 calls in the stress test). A full rewrite was seen at ~1,900 tokens.
+_MEMORY_MAX_TOKENS = 3000
 
 _SECRET_MARKERS = ("sk-", "ghp_", "xox")
 _WORD_RE = re.compile(r"[^a-z]+")
@@ -166,10 +168,15 @@ async def _extract_and_save(user_id: str, session_id: str, user_text: str, assis
             client = AsyncAnthropic(api_key=anthropic_key)
             resp = await client.messages.create(
                 model=model_for("memory"),
-                max_tokens=800,
+                max_tokens=_MEMORY_MAX_TOKENS,
                 system=_EXTRACT_SYSTEM,
                 messages=[{"role": "user", "content": turn}],
             )
+            if getattr(resp, "stop_reason", None) == "max_tokens":
+                # A truncated rewrite would replace the stored list and silently drop
+                # every bullet after the cut. Keep the previous memory instead.
+                _dlog("user_memory_extract_truncated", user_id=user_id, session_id=session_id)
+                return
             new_text = _extract_claude_text(resp)
         elif openai_key:
             import openai
@@ -181,8 +188,11 @@ async def _extract_and_save(user_id: str, session_id: str, user_text: str, assis
                     {"role": "system", "content": _EXTRACT_SYSTEM},
                     {"role": "user", "content": turn},
                 ],
-                **rename_openai_max_tokens({"max_tokens": 800}, model_for("memory_openai")),
+                **rename_openai_max_tokens({"max_tokens": _MEMORY_MAX_TOKENS}, model_for("memory_openai")),
             )
+            if resp.choices[0].finish_reason == "length":
+                _dlog("user_memory_extract_truncated", user_id=user_id, session_id=session_id)
+                return
             new_text = resp.choices[0].message.content or ""
         else:
             return

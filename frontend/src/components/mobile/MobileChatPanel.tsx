@@ -68,6 +68,7 @@ import type { ToolRow } from '../../types'
 import { thinkingPreview } from '../../lib/thinkingPreview'
 import { useStickToBottom } from '../../lib/useStickToBottom'
 import { ScrollToLatestButton } from '../ScrollToLatestButton'
+import { pickHeal } from '../../api/qaHeal'
 
 function snapshotTools(sessionId: string): ToolRow[] | undefined {
   const rows = finalizeTrail(useAppStore.getState().toolActivity[sessionId]?.rows ?? [])
@@ -1620,6 +1621,8 @@ export function MobileChatPanel() {
         useAppStore.getState().setQaNote(sessionId, id, note.qa_result || {
           verdict: note.level, summary: note.message, machine_verified: !!note.machine_verified,
         })
+        const heal = pickHeal(note)
+        if (heal) useAppStore.getState().setQaHeal(sessionId, id, heal)
       },
       (event) => {
         const id = String(event?.change_id || '')

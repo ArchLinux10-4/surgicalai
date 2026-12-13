@@ -101,8 +101,17 @@ Rules:
 Respond with ONLY a JSON object, no prose, in exactly this shape:
 {"preamble": "one short sentence to the user about the plan", "tasks": [{"title": "...", "detail": "...", "kind": "code"}]}"""
 
+# Appended to the system prompt only when a saved Plan-mode plan is attached.
+_PLAN_BUILD_RULES = """
 
-async def plan_tasks(message: str, session_files: list, user_id: str = "") -> dict:
+A saved implementation plan is attached after the user request. It is the authoritative spec for this request:
+- Decompose THAT plan. Do not invent work that is not in it and do not ask the user for the plan.
+- Every step in the plan's checklist must be covered by exactly one task. Use the plan's exact file paths and symbol names.
+- Files the plan says to create are "code" tasks.
+- The coding agent that executes a task will NOT see this plan, so each task's "detail" must be fully self-contained: copy the relevant requirements, names, signatures, limits and file paths from the plan into it."""
+
+
+async def plan_tasks(message: str, session_files: list, user_id: str = "", plan_context: str = "") -> dict:
     """
     Call Claude to decompose `message` into an ordered task list.
 
@@ -129,11 +138,16 @@ async def plan_tasks(message: str, session_files: list, user_id: str = "") -> di
         if names:
             file_hint = "\n\nFiles available in this session: " + ", ".join(names)
 
-    user_block = f"User request:\n{message}{file_hint}"
+    user_block = f"User request:\n{message}"
+    system_prompt = _PLANNER_SYSTEM
+    if (plan_context or "").strip():
+        user_block += f"\n\nSaved plan:\n{plan_context.strip()}"
+        system_prompt = _PLANNER_SYSTEM + _PLAN_BUILD_RULES
+    user_block += file_hint
 
     _dlog("task_planner_call_start", model=model, num_files=len(session_files),
           files=[sf.get("filename", "") for sf in session_files][:10],
-          msg_len=len(message))
+          msg_len=len(message), plan_context_len=len(plan_context or ""))
 
     try:
         from services.usage_context import set_usage_context
@@ -146,7 +160,7 @@ async def plan_tasks(message: str, session_files: list, user_id: str = "") -> di
             # block and return ZERO text blocks, which here would silently
             # yield an empty plan and disable Agent Mode for the request.
             max_tokens=6000,
-            system=_PLANNER_SYSTEM,
+            system=system_prompt,
             messages=[{"role": "user", "content": user_block}],
         )
         raw = "".join(

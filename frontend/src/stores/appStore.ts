@@ -296,6 +296,8 @@ interface AppState {
   stopToolActivity: (sessionId: string) => void
   qaNotes: Record<string, Record<string, any>>
   qaProgress: Record<string, Record<string, any>>
+  qaHeals: Record<string, Record<string, any>>
+  setQaHeal: (sessionId: string, changeId: string, heal: any) => void
   setQaNote: (sessionId: string, changeId: string, qa: any) => void
   setQaProgress: (sessionId: string, changeId: string, progress: any) => void
 
@@ -632,11 +634,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { [sessionId]: _tools, ...toolRest } = state.toolActivity || {}
     const { [sessionId]: _notes, ...noteRest } = state.qaNotes || {}
     const { [sessionId]: _prog, ...progRest } = state.qaProgress || {}
+    const { [sessionId]: _heals, ...healRest } = state.qaHeals || {}
     const { [sessionId]: _timeline, ...timelineRest } = state.sessionTimeline || {}
     const display = state.activeSessions === sessionId
       ? { isStreaming: false, streamingMessage: '', streamProgress: '' }
       : {}
-    return { streamingSessions: rest, liveEdits: liveRest, liveEditOrder: orderRest, toolActivity: toolRest, qaNotes: noteRest, qaProgress: progRest, sessionTimeline: timelineRest, ...display }
+    return { streamingSessions: rest, liveEdits: liveRest, liveEditOrder: orderRest, toolActivity: toolRest, qaNotes: noteRest, qaProgress: progRest, qaHeals: healRest, sessionTimeline: timelineRest, ...display }
   }),
 
   liveEdits: {},
@@ -666,12 +669,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   toolActivity: {},
   qaNotes: {},
   qaProgress: {},
+  qaHeals: {},
   beginToolActivity: (sessionId) => set((state) => {
     const { [sessionId]: _old, ...rest } = state.qaNotes || {}
     const { [sessionId]: _prog, ...progRest } = state.qaProgress || {}
+    const { [sessionId]: _heals, ...healRest } = state.qaHeals || {}
     return {
       qaNotes: rest,
       qaProgress: progRest,
+      qaHeals: healRest,
       toolActivity: {
         ...state.toolActivity,
         [sessionId]: { startedAt: Date.now(), rows: [] },
@@ -690,6 +696,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
     }
   }),
+  setQaHeal: (sessionId, changeId, heal) => set((state) => ({
+    qaHeals: {
+      ...state.qaHeals,
+      [sessionId]: { ...(state.qaHeals[sessionId] || {}), [changeId]: heal },
+    },
+  })),
   setQaNote: (sessionId, changeId, qa) => set((state) => ({
     qaNotes: {
       ...state.qaNotes,

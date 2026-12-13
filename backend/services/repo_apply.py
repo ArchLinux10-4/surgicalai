@@ -303,6 +303,43 @@ def apply_files(session_id: str, user_id: str, file_ids, force: bool = False) ->
     return {"applied": applied, "conflicts": conflicts, "skipped": skipped}
 
 
+def bind_created_file(session_id: str, file_id: str, filename: str) -> str | None:
+    """Give an AI-created file a repo_path so Apply writes it to the open folder.
+
+    New-file cards upload with origin "created". Without a repo_path, apply_files
+    skips the row as not_in_repo and the file never reaches disk. Returns the
+    relative path, or None when the chat has no open folder or the path is unsafe.
+    An existing repo_path (a staged file) is never overwritten.
+    """
+    repo = repository_for_session(session_id)
+    if not repo or repo.get("missing"):
+        return None
+    root = repo["root_path"]
+    rel = (filename or "").replace("\\", "/").strip()
+    # Relative names only: an absolute name is never silently re-rooted into the folder.
+    if not rel or rel.startswith("/") or os.path.isabs(rel) or any(part == ".." for part in rel.split("/")):
+        return None
+    try:
+        target = resolve_inside(root, rel)
+    except HTTPException:
+        return None
+    if target.exists() and not target.is_file():
+        return None
+    rel = str(target.relative_to(os.path.realpath(root))).replace(os.sep, "/")
+    # base_sha stays empty for a path that does not exist yet (disk_state_for
+    # reports "pending"); an existing file is pinned so Apply still detects drift.
+    base_sha = content_sha(_read_text(target)) if target.exists() else ""
+    with get_db_ctx() as conn:
+        conn.execute(
+            "UPDATE session_files SET repo_path = ?, base_sha = ? "
+            "WHERE id = ? AND session_id = ? AND (repo_path IS NULL OR repo_path = '')",
+            (rel, base_sha, file_id, session_id),
+        )
+        conn.commit()
+    _dlog("repo_created_file_bound", session_id=session_id, filename=rel, existed=bool(base_sha))
+    return rel
+
+
 def maybe_auto_apply(session_id: str, file_id: str) -> dict:
     """Write one staged file when the repository has auto-apply on. Never raises."""
     try:

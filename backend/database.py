@@ -10,6 +10,7 @@ import hashlib
 import time
 import logging
 import threading
+import sys
 import datetime as _dt
 from pathlib import Path
 
@@ -32,6 +33,19 @@ _DB_DLOG_PATH = "/tmp/surgicalai_db_debug.jsonl"
 _open_conn_count = 0
 _open_conn_lock = threading.Lock()
 _LEAK_WARN_THRESHOLD = 20  # flag in logs if this many connections are open at once
+_live_sites: dict = {}  # id(conn) -> "file:line" of the code that opened it (still open)
+
+
+def _opener_site() -> str:
+    """First stack frame outside database.py / contextlib: who asked for the connection."""
+    f = sys._getframe(2)
+    while f is not None:
+        name = f.f_code.co_filename
+        if not (name.endswith("database.py") or name.endswith("contextlib.py")):
+            return f"{os.path.basename(name)}:{f.f_lineno}"
+        f = f.f_back
+    return "?"
+
 
 
 def _dlog(event: str, **kwargs):
@@ -89,6 +103,19 @@ if USE_POSTGRES:
     print("🐘 Database: PostgreSQL")
 else:
     import sqlite3
+
+    class _TrackedSqliteConn(sqlite3.Connection):
+        """close() always updates the live count, including raw get_db() call sites."""
+        _sai_closed = False
+
+        def close(self):
+            try:
+                super().close()
+            finally:
+                if not self._sai_closed:
+                    self._sai_closed = True
+                    _note_conn_closed(reason="raw_close", conn_id=id(self))
+
     _state = os.environ.get("SURGICALAI_STATE_DIR", "").strip()
     DB_DIR = Path(_state) if _state else Path.home() / ".surgicalai"
     DB_PATH = DB_DIR / "surgicalai.db"
@@ -210,6 +237,9 @@ class CompatConn:
             self._conn.close()
         except Exception:
             pass
+        if not getattr(self, "_sai_closed", False):
+            self._sai_closed = True
+            _note_conn_closed(reason="raw_close", conn_id=id(self))
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +267,7 @@ def get_db():
             conn = CompatConn(DATABASE_URL)
         else:
             DB_DIR.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(DB_PATH))
+            conn = sqlite3.connect(str(DB_PATH), factory=_TrackedSqliteConn)
             conn.row_factory = sqlite3.Row
             # NORMAL is safe with WAL and avoids an fsync on every debug insert.
             # Postgres is unchanged: this pragma is SQLite-only.
@@ -250,16 +280,20 @@ def get_db():
     with _open_conn_lock:
         _open_conn_count += 1
         current_count = _open_conn_count
+        _live_sites[id(conn)] = _opener_site()
 
     _dlog("db_open", driver=("postgres" if USE_POSTGRES else "sqlite"),
           open_connections=current_count, elapsed_ms=round((time.monotonic() - t0) * 1000, 1))
     if current_count >= _LEAK_WARN_THRESHOLD:
+        from collections import Counter
+        with _open_conn_lock:
+            _top = Counter(_live_sites.values()).most_common(5)
         _dlog("db_open_count_high_possible_leak", open_connections=current_count,
-              threshold=_LEAK_WARN_THRESHOLD)
+              threshold=_LEAK_WARN_THRESHOLD, top_open_sites=_top)
     return conn
 
 
-def _note_conn_closed(reason: str, exc: Exception = None):
+def _note_conn_closed(reason: str, exc: Exception = None, conn_id: int = 0):
     """Shared bookkeeping for connection close — decrements the live count
     and logs whether this close happened after an exception in the caller's
     `with` block (that path is exactly what raw get_db()+close() call sites
@@ -268,6 +302,7 @@ def _note_conn_closed(reason: str, exc: Exception = None):
     with _open_conn_lock:
         _open_conn_count = max(0, _open_conn_count - 1)
         current_count = _open_conn_count
+        _live_sites.pop(conn_id, None)
     if exc is not None:
         _dlog("db_close_after_exception", reason=reason, open_connections=current_count,
               exception_type=type(exc).__name__, exception_msg=str(exc))
@@ -300,10 +335,12 @@ def get_db_ctx():
         raise
     finally:
         try:
-            conn.close()
+            conn.close()  # decrements the live count itself (see _TrackedSqliteConn / CompatConn)
         except Exception as close_err:
             _dlog("db_close_failed", error=str(close_err))
-        _note_conn_closed(reason="get_db_ctx", exc=exc_seen)
+        if exc_seen is not None:
+            _dlog("db_close_after_exception", reason="get_db_ctx",
+                  exception_type=type(exc_seen).__name__, exception_msg=str(exc_seen))
 
 
 def _ensure_session_files_indexes(executor):

@@ -506,6 +506,15 @@ def _upload_session_file_impl(session_id: str, body: dict):
 
         conn.commit()
 
+    # AI-created file in an Open Folder chat: bind it to the folder so Apply writes it.
+    if origin == "created":
+        try:
+            from services.repo_apply import bind_created_file, maybe_auto_apply
+            if bind_created_file(session_id, file_id, filename):
+                maybe_auto_apply(session_id, file_id)
+        except Exception as _bind_exc:  # noqa: BLE001
+            logger.warning(f"[upload-json] created-file bind skipped: {_bind_exc}")
+
     # DataLab fork (flag-gated, best-effort): keep the original spreadsheet bytes.
     if file_type in ("csv", "excel"):
         try:
