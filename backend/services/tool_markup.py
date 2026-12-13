@@ -18,6 +18,7 @@ import re
 TOOL_TAG_NAMES = (
     "search_request", "file_request", "github_request", "history_request",
     "aws_cli", "git_cli", "local_cli", "process_cli", "browser_cli",
+    "screenshot_app",
     "web_search_request", "mcp_request", "repo_request", "sheet_request",
     "plans_request",
 )

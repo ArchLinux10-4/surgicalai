@@ -123,6 +123,7 @@ TOOL_REQUEST_MCP = "request_mcp"
 TOOL_REQUEST_REPO = "request_repo"
 TOOL_READ_BROWSER = "read_browser"
 TOOL_USE_BROWSER = "use_browser"
+TOOL_SCREENSHOT_APP = "screenshot_app"
 TOOL_REPORT_BLOCKED = "report_blocked"
 TOOL_SHOW_DIAGRAM = "show_diagram"
 
@@ -133,6 +134,7 @@ CONTEXT_TOOLS = frozenset({
     TOOL_REQUEST_FILE, TOOL_REQUEST_SEARCH, TOOL_REQUEST_GITHUB,
     TOOL_REQUEST_HISTORY, TOOL_REQUEST_SHEET, TOOL_REQUEST_PLANS, TOOL_REQUEST_PREVIEW, TOOL_REQUEST_WEB_SEARCH,
     TOOL_REQUEST_MCP, TOOL_REQUEST_REPO, TOOL_READ_BROWSER, TOOL_USE_BROWSER,
+    TOOL_SCREENSHOT_APP,
 })
 
 _EDIT_MODES = frozenset({"edit", "agent"})
@@ -813,7 +815,8 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
                            plans_enabled=False,
                            browser_enabled=False, diagram_enabled=False,
                            dlog=None, session_id="", user_id="",
-                           browser_agent_enabled=False):
+                           browser_agent_enabled=False,
+                           screenshot_app_enabled=False):
     """Return the OpenAI-style tool schemas Grok should be offered for ``mode``.
 
     * ``edit`` / ``agent`` — full write + read toolset + report_blocked.
@@ -867,6 +870,9 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
     if browser_agent_enabled:
         from services.browser_agent.spec import function_schema as _ba_schema
         tools.append(_ba_schema(m))
+    if screenshot_app_enabled:
+        from services.app_capture.spec import function_schema as _sa_schema
+        tools.append(_sa_schema(m))
     if diagram_enabled and m != "plan":
         from services.diagram_spec import show_diagram_schema
         tools.append(show_diagram_schema())
@@ -901,6 +907,7 @@ TOOL_PROGRESS_LABELS = {
     TOOL_REQUEST_REPO: "Reading the repository…",
     TOOL_READ_BROWSER: "Reading the browser…",
     TOOL_USE_BROWSER: "Using the browser…",
+    TOOL_SCREENSHOT_APP: "Screenshotting SurgicalAI…",
     TOOL_GIT_CLI: "Running git…",
     TOOL_LOCAL: "Running on this Mac…",
     TOOL_PROCESS: "Managing a process…",
@@ -1605,6 +1612,8 @@ def _context_body(name, args):
         return "browser", _json.dumps({"tab": args.get("tab")})
     if name == TOOL_USE_BROWSER:
         return "browser_agent", _json.dumps(args)
+    if name == TOOL_SCREENSHOT_APP:
+        return "app_capture", "{}"
     # unreachable given the CONTEXT_TOOLS gate
     return name, _json.dumps(args)
 
@@ -1761,7 +1770,8 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
                              git_enabled=False, local_enabled=False,
                              process_enabled=False,
                              browser_enabled=False, browser_note="",
-                             browser_agent_enabled=False):
+                             browser_agent_enabled=False,
+                             screenshot_app_enabled=False):
     """Function-tool contract for Grok. No XML tag names, and no instruction to ignore them.
 
     The main system text Grok receives is the tag-free head plus the code-quality
@@ -1770,8 +1780,7 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
     m = (mode or "edit").strip().lower()
     lines = [
         "\n\n━━━ NATIVE TOOL PROTOCOL (THIS MODEL) ━━━",
-        "You have real FUNCTION TOOLS. Call them. Do not write XML tags.",
-    ]
+        "You have real FUNCTION TOOLS. Call them. Do not write XML tags.",    ]
     scope = _scope_block(
         session_files=True, repo=bool(repo_enabled), github=bool(github_enabled),
         web=bool(websearch_enabled), git=bool(git_enabled),
@@ -1862,6 +1871,11 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
         lines.append("• use_browser — " + _ba_text("function", m))
         if browser_note:
             lines.append(browser_note)
+    if screenshot_app_enabled:
+        from services.app_capture.spec import screenshot_app_text as _sa_text
+        from services.app_capture.constants import SHORT_SUMMARY as _sa_short
+        lines.append(f"• screenshot_app — {_sa_short}")
+        lines.append(_sa_text("function"))
     if preflight_enabled and m in _EDIT_MODES and wants_edit:
         lines.append(
             "A preflight check may reject an edit. If a tool result starts "
@@ -1919,7 +1933,8 @@ def build_grok_agent_instruction(mode="edit", github_enabled=False,
                                  local_enabled=False,
                                  process_enabled=False,
                                  browser_enabled=False, browser_note="",
-                                 browser_agent_enabled=False):
+                                 browser_agent_enabled=False,
+                                 screenshot_app_enabled=False):
     """Native-tool replacement for the pipeline's XML turn suffix.
 
     ``wants_edit`` False is a plain question on an Edit/Agent turn: same
@@ -2021,6 +2036,9 @@ def build_grok_agent_instruction(mode="edit", github_enabled=False,
             "Call use_browser to see or control the user's Browser tab. "
             "Take a snapshot first, then act on a ref."
         )
+    if screenshot_app_enabled:
+        from services.app_capture.constants import SHORT_SUMMARY as _sa_short
+        parts.append(f"Call screenshot_app to {_sa_short}")
     text = "\n".join(parts)
     _log(dlog, "grok_agent_instruction_built", session_id=session_id,
          user_id=user_id, mode=m, length=len(text), wants_edit=bool(wants_edit))

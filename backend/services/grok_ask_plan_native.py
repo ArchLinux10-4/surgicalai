@@ -254,6 +254,7 @@ async def run_grok_ask_plan_native_stream(
     local_enabled: bool = False,
     process_enabled: bool = False,
     browser_agent_enabled: bool = False,
+    screenshot_app_enabled: bool = False,
     sheet_enabled: bool = False,
     plans_enabled: bool = False,
     openai_client=None,
@@ -289,6 +290,7 @@ async def run_grok_ask_plan_native_stream(
         local_enabled=local_enabled,
         process_enabled=process_enabled,
         browser_agent_enabled=browser_agent_enabled,
+        screenshot_app_enabled=screenshot_app_enabled,
         sheet_enabled=sheet_enabled,
         plans_enabled=plans_enabled,
         diagram_enabled=(_eff_mode == "ask"),
@@ -310,6 +312,7 @@ async def run_grok_ask_plan_native_stream(
                 local_enabled=local_enabled,
                 process_enabled=process_enabled,
                 browser_agent_enabled=browser_agent_enabled,
+                screenshot_app_enabled=screenshot_app_enabled,
                 sheet_enabled=sheet_enabled,
                 plans_enabled=plans_enabled,
                 dlog=dlog, session_id=session_id, user_id=user_id,
@@ -354,6 +357,7 @@ async def run_grok_ask_plan_native_stream(
     _git_calls = 0
     _local_calls = 0
     _browser_agent_calls = 0
+    _screenshot_app_calls = 0
     _process_calls = 0
     _mcp_calls = 0
     _promise_nudged = False
@@ -614,6 +618,7 @@ async def run_grok_ask_plan_native_stream(
                 break
 
             context_result = None
+            _pending_vision_b64 = None
             _tool_open = None
             if translated.context_request is not None:
                 tag_kind, body = translated.context_request
@@ -782,6 +787,27 @@ async def run_grok_ask_plan_native_stream(
                             yield _sse(_ba_ev)
                     _browser_agent_calls += 1
                     context_result = _ba_done.get("note") or "Browser call returned nothing."
+                    if _ba_done.get("image_jpeg_b64"):
+                        _pending_vision_b64 = _ba_done["image_jpeg_b64"]
+                elif tag_kind == "app_capture":
+                    from services.app_capture.runner import run_app_capture_call
+                    _sa_done = {"note": ""}
+                    async for _sa_ev in run_app_capture_call(
+                        {}, mode, _screenshot_app_calls, client_inbox,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "",
+                        model=chat_model,
+                    ):
+                        if _sa_ev.get("type") == "app_capture_done":
+                            _sa_done = _sa_ev
+                        else:
+                            _o = _tracker.observe(_sa_ev)
+                            if _o:
+                                yield _sse(_o)
+                            yield _sse(_sa_ev)
+                    _screenshot_app_calls += 1
+                    context_result = _sa_done.get("note") or "Screenshot returned nothing."
+                    if _sa_done.get("image_jpeg_b64"):
+                        _pending_vision_b64 = _sa_done["image_jpeg_b64"]
                 elif tag_kind == "process":
                     from services.process_cli import resolve_process_call
                     _proc_root = ""
@@ -832,6 +858,13 @@ async def run_grok_ask_plan_native_stream(
                 session_id=session_id, user_id=user_id,
             )
             messages.extend(followup)
+            if _pending_vision_b64:
+                messages.append({"role": "user", "content": [
+                    {"type": "text", "text": "Screenshot attached."},
+                    {"type": "image_url", "image_url": {
+                        "url": "data:image/jpeg;base64," + _pending_vision_b64,
+                    }},
+                ]})
             tool_round += 1
     finally:
         dlog("grok_ask_plan_native_end", session_id=session_id, user_id=user_id,

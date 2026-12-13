@@ -19,7 +19,7 @@ MAX_PREVIEW = 400
 _KINDS = {
     "file", "search", "repo", "github", "history", "preview", "web",
     "git", "aws", "mcp", "edit", "qa", "step", "local", "process", "sheet",
-    "browser_agent", "plans",
+    "browser_agent", "app_capture", "plans",
 }
 
 _REDACTIONS = (
@@ -258,6 +258,9 @@ def _describe(kind, data):
             label, done = "Controlling the browser", "Controlled the browser"
         if isinstance(parsed, dict):
             target = _clip(f"{action} {parsed.get('url') or parsed.get('ref') or parsed.get('key') or ''}".strip(), MAX_TARGET)
+    elif ck == "app_capture":
+        label, done = "Screenshotting SurgicalAI", "Screenshotted SurgicalAI"
+        target = "SurgicalAI UI"
     elif ck == "aws":
         label, done = "Running an AWS command", "Ran an AWS command"
         cmd = parsed if isinstance(parsed, str) else ""
@@ -505,6 +508,7 @@ class ToolTracker:
             if kind in (
                 "git_approval_needed", "aws_approval_needed", "mcp_approval_needed",
                 "local_approval_needed", "process_approval_needed", "browser_approval_needed",
+                "app_capture_approval_needed",
             ):
                 return {"type": EVENT_TYPE, "id": rid, "phase": "update", "status": "waiting"}
             if kind in ("git_cli", "aws_cli", "mcp_call", "local_cli", "process_update", "browser_action"):

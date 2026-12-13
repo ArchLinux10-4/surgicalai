@@ -243,6 +243,7 @@ def _ask_plan_build_tool_instructions(
     process_enabled: bool = False,
     sheet_enabled: bool = False,
     browser_agent_enabled: bool = False,
+    screenshot_app_enabled: bool = False,
     plans_enabled: bool = False,
 ) -> str:
     """
@@ -326,6 +327,10 @@ def _ask_plan_build_tool_instructions(
         from services.browser_agent.spec import browser_text as _ba_text
         tag_blocks.append(_ba_text("tag", "ask"))
 
+    if screenshot_app_enabled:
+        from services.app_capture.spec import screenshot_app_text as _sa_text
+        tag_blocks.append(_sa_text("tag"))
+
     if websearch_enabled:
         tag_blocks.append(
             '<web_search_request>{"query": "what to look up", "reason": "why"}'
@@ -381,6 +386,7 @@ def _ask_plan_strip_tool_tags(text: str) -> str:
     text = re.sub(r'<local_cli>.*?</local_cli>', '', text, flags=re.DOTALL)
     text = re.sub(r'<process_cli>.*?</process_cli>', '', text, flags=re.DOTALL)
     text = re.sub(r'<browser_cli>.*?</browser_cli>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<screenshot_app>.*?</screenshot_app>', '', text, flags=re.DOTALL)
     text = re.sub(r'<web_search_request>.*?</web_search_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<mcp_request>.*?</mcp_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<repo_request>.*?</repo_request>', '', text, flags=re.DOTALL)
@@ -833,6 +839,15 @@ async def run_chat_stream(
             _browser_agent_tools = False
             _dlog("ask_plan_browser_agent_gate_error", session_id=session_id, user_id=user_id,
                   error=str(_ba_gate_err)[:200])
+    _screenshot_app_tools = False
+    if not _ask_plan_is_ollama:
+        try:
+            from services.app_capture.gate import screenshot_app_available as _sa_on
+            _screenshot_app_tools = bool(_sa_on(user_id, chat_model))
+        except Exception as _sa_gate_err:
+            _screenshot_app_tools = False
+            _dlog("ask_plan_screenshot_app_gate_error", session_id=session_id, user_id=user_id,
+                  error=str(_sa_gate_err)[:200])
     _process_tools = False
     if _repo_tools and not _ask_plan_is_ollama:
         try:
@@ -851,6 +866,7 @@ async def run_chat_stream(
         _ask_plan_has_files or _gh_nat_enabled or _aws_connected
         or _oa_search_enabled or _ask_plan_mcp or _repo_tools or _local_tools
         or _process_tools or _ask_plan_sheet_enabled or _browser_agent_tools
+        or _screenshot_app_tools
     )
     _plans_tools = False
     if user_id and not _ask_plan_is_ollama:
@@ -914,6 +930,7 @@ async def run_chat_stream(
         "git_tools": _git_tools,
         "local_tools": _local_tools,
         "browser_agent_tools": _browser_agent_tools,
+        "screenshot_app_tools": _screenshot_app_tools,
         "process_tools": _process_tools,
         "ask_plan_sheet_enabled": _ask_plan_sheet_enabled,
         "plans_tools": _plans_tools,
@@ -1012,6 +1029,7 @@ async def run_chat_stream(
                 sheet_enabled=_ask_plan_sheet_enabled,
                 plans_enabled=_plans_tools,
                 browser_agent_enabled=_browser_agent_tools,
+                screenshot_app_enabled=_screenshot_app_tools,
                 openai_client=_oa_search_client,
                 web_search_sources=_web_search_sources_final,
                 client_inbox=client_inbox,
@@ -1043,6 +1061,8 @@ async def run_chat_stream(
             _git_calls = 0
             _local_calls = 0
             _browser_agent_calls = 0
+            _screenshot_app_calls = 0
+            _pending_vision_b64 = None
             _process_calls = 0
             _mcp_calls = 0
             _oa_budget = None
@@ -1130,6 +1150,10 @@ async def run_chat_stream(
                     re.search(r'<browser_cli>\s*(.*?)\s*</browser_cli>', _round_text, re.DOTALL)
                     if _browser_agent_tools else None
                 )
+                _screenshot_match = (
+                    re.search(r'<screenshot_app>\s*(.*?)\s*</screenshot_app>', _round_text, re.DOTALL)
+                    if _screenshot_app_tools else None
+                )
                 _process_match = (
                     re.search(r'<process_cli>\s*(.*?)\s*</process_cli>', _round_text, re.DOTALL)
                     if _process_tools else None
@@ -1161,6 +1185,7 @@ async def run_chat_stream(
                     and not _hr_match and not _aws_match and not _git_match and not _local_match
                     and not _process_match and not _wr_match
                     and not _mcp_match and not _sheet_match and not _plans_match and not _browser_match
+                    and not _screenshot_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
@@ -1182,7 +1207,7 @@ async def run_chat_stream(
                     _oai_msgs.append({"role": "user", "content": _ASK_PLAN_MALFORMED_NUDGE})
                     continue
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match or _screenshot_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = _ask_plan_empty_answer()
                     _clean_text = strip_dangling_markup(_clean_text) or _clean_text
@@ -1198,6 +1223,7 @@ async def run_chat_stream(
                     break
 
                 _tool_parts = None
+                _pending_vision_b64 = None
                 if _git_match:
                     from services.git_cli import resolve_git_call as _resolve_git
                     _git_done = {"note": "", "counted": False, "run": False}
@@ -1313,6 +1339,33 @@ async def run_chat_stream(
                             yield sse(_ba_ev)
                     _browser_agent_calls += 1
                     _tool_parts = [_ba_done.get("note") or "Browser call returned nothing."]
+                    if _ba_done.get("image_jpeg_b64"):
+                        _pending_vision_b64 = _ba_done["image_jpeg_b64"]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                elif _screenshot_match:
+                    from services.app_capture.runner import run_app_capture_call as _run_sa
+                    _sa_done = {"note": ""}
+                    _ev = _ask_tracker.start("app_capture", {}, turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _sa_ev in _run_sa(
+                        {}, mode or "ask", _screenshot_app_calls, client_inbox,
+                        user_id=user_id, dlog=_dlog, session_id=session_id or "",
+                        model=chat_model,
+                    ):
+                        if _sa_ev.get("type") == "app_capture_done":
+                            _sa_done = _sa_ev
+                        else:
+                            _o = _ask_tracker.observe(_sa_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_sa_ev)
+                    _screenshot_app_calls += 1
+                    _tool_parts = [_sa_done.get("note") or "Screenshot returned nothing."]
+                    if _sa_done.get("image_jpeg_b64"):
+                        _pending_vision_b64 = _sa_done["image_jpeg_b64"]
                     _end = _ask_tracker.end(_tool_parts[0])
                     if _end:
                         yield sse(_end)
@@ -1463,7 +1516,17 @@ async def run_chat_stream(
                     break
 
                 _oai_msgs.append({"role": "assistant", "content": _round_text})
-                _oai_msgs.append({"role": "user", "content": "\n\n".join(_tool_parts)})
+                _tool_text = "\n\n".join(_tool_parts)
+                if _pending_vision_b64:
+                    _oai_msgs.append({"role": "user", "content": [
+                        {"type": "text", "text": _tool_text},
+                        {"type": "image_url", "image_url": {
+                            "url": "data:image/jpeg;base64," + _pending_vision_b64,
+                        }},
+                    ]})
+                    _pending_vision_b64 = None
+                else:
+                    _oai_msgs.append({"role": "user", "content": _tool_text})
                 _tool_round += 1
             for _ev in _ask_tracker.close_all():
                 yield sse(_ev)
@@ -1617,6 +1680,8 @@ async def run_chat_stream(
             _git_calls = 0
             _local_calls = 0
             _browser_agent_calls = 0
+            _screenshot_app_calls = 0
+            _pending_vision_b64 = None
             _process_calls = 0
             _mcp_calls = 0
             if steer_inbox is not None:
@@ -1779,6 +1844,10 @@ async def run_chat_stream(
                     re.search(r'<browser_cli>\s*(.*?)\s*</browser_cli>', _round_text, re.DOTALL)
                     if _browser_agent_tools else None
                 )
+                _screenshot_match = (
+                    re.search(r'<screenshot_app>\s*(.*?)\s*</screenshot_app>', _round_text, re.DOTALL)
+                    if _screenshot_app_tools else None
+                )
                 _process_match = (
                     re.search(r'<process_cli>\s*(.*?)\s*</process_cli>', _round_text, re.DOTALL)
                     if _process_tools else None
@@ -1820,6 +1889,7 @@ async def run_chat_stream(
                     and not _hr_match and not _aws_match and not _git_match and not _local_match
                     and not _process_match and not _wr_match
                     and not _mcp_match and not _sheet_match and not _plans_match and not _browser_match
+                    and not _screenshot_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
@@ -1841,7 +1911,7 @@ async def run_chat_stream(
                     _claude_msgs.append({"role": "user", "content": _ASK_PLAN_MALFORMED_NUDGE})
                     continue
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match or _screenshot_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = _ask_plan_empty_answer(_stop_reason)
                     _clean_text = strip_dangling_markup(_clean_text) or _clean_text
@@ -1857,6 +1927,7 @@ async def run_chat_stream(
                     break
 
                 _tool_parts = None
+                _pending_vision_b64 = None
                 if _git_match:
                     from services.git_cli import resolve_git_call as _resolve_git
                     _git_done = {"note": "", "counted": False, "run": False}
@@ -1972,6 +2043,33 @@ async def run_chat_stream(
                             yield sse(_ba_ev)
                     _browser_agent_calls += 1
                     _tool_parts = [_ba_done.get("note") or "Browser call returned nothing."]
+                    if _ba_done.get("image_jpeg_b64"):
+                        _pending_vision_b64 = _ba_done["image_jpeg_b64"]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                elif _screenshot_match:
+                    from services.app_capture.runner import run_app_capture_call as _run_sa
+                    _sa_done = {"note": ""}
+                    _ev = _ask_tracker.start("app_capture", {}, turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _sa_ev in _run_sa(
+                        {}, mode or "ask", _screenshot_app_calls, client_inbox,
+                        user_id=user_id, dlog=_dlog, session_id=session_id or "",
+                        model=chat_model,
+                    ):
+                        if _sa_ev.get("type") == "app_capture_done":
+                            _sa_done = _sa_ev
+                        else:
+                            _o = _ask_tracker.observe(_sa_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_sa_ev)
+                    _screenshot_app_calls += 1
+                    _tool_parts = [_sa_done.get("note") or "Screenshot returned nothing."]
+                    if _sa_done.get("image_jpeg_b64"):
+                        _pending_vision_b64 = _sa_done["image_jpeg_b64"]
                     _end = _ask_tracker.end(_tool_parts[0])
                     if _end:
                         yield sse(_end)
@@ -2061,7 +2159,19 @@ async def run_chat_stream(
                     break
 
                 _claude_msgs.append({"role": "assistant", "content": _round_text})
-                _claude_msgs.append({"role": "user", "content": "\n\n".join(_tool_parts)})
+                _tool_text = "\n\n".join(_tool_parts)
+                if _pending_vision_b64:
+                    _claude_msgs.append({"role": "user", "content": [
+                        {"type": "image", "source": {
+                            "type": "base64",
+                            "media_type": "image/jpeg",
+                            "data": _pending_vision_b64,
+                        }},
+                        {"type": "text", "text": _tool_text},
+                    ]})
+                    _pending_vision_b64 = None
+                else:
+                    _claude_msgs.append({"role": "user", "content": _tool_text})
                 _tool_round += 1
             for _ev in _ask_tracker.close_all():
                 yield sse(_ev)

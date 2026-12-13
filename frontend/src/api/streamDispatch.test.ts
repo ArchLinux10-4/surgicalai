@@ -88,4 +88,22 @@ describe('dispatchStreamChunk', () => {
     assert.equal(seen[1].kind, 'action')
     assert.equal(seen[1].ok, true)
   })
+
+  it('publishes app capture approval and replies with image', async () => {
+    const { subscribeAppCaptureEvents } = await import('../lib/appCaptureEvents.ts')
+    const seen: any[] = []
+    const sent: any[] = []
+    const off = subscribeAppCaptureEvents((ev) => { seen.push(ev) })
+    const h = { ...handlers([]), getSendToServer: () => (msg: unknown) => { sent.push(msg) } }
+    dispatchStreamChunk({
+      type: 'app_capture_approval_needed', session_id: 's1', summary: 'screenshot SurgicalAI',
+    } as any, h)
+    off()
+    assert.equal(seen[0].kind, 'approval')
+    assert.equal(seen[0].summary, 'screenshot SurgicalAI')
+    seen[0].reply({ action: 'approve', image_jpeg_b64: 'abc' })
+    assert.deepEqual(sent, [{
+      type: 'app_capture_cli_response', action: 'approve', image_jpeg_b64: 'abc',
+    }])
+  })
 })

@@ -18,6 +18,7 @@ EVENT_TYPES = frozenset({
     "aws_done",
     "browser_action",
     "browser_approval_needed",
+    "app_capture_approval_needed",
     "chat",
     "checkpoint",
     "compacting",

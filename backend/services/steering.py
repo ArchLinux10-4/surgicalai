@@ -23,6 +23,7 @@ CLIENT_MESSAGE_TYPES = frozenset({
     "preview_check_response",
     "mcp_call_response",
     "browser_cli_response",
+    "app_capture_cli_response",
 })
 
 _INTRO = (

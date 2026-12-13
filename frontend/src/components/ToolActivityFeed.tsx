@@ -52,6 +52,8 @@ const KIND_CLASS: Record<ToolKind, string> = {
   preview: 'text-muted bg-overlay',
   step: 'text-muted bg-overlay',
   plans: 'text-accent bg-accent/10',
+  browser_agent: 'text-accent bg-accent/10',
+  app_capture: 'text-accent bg-accent/10',
 }
 
 const FAMILY_DOT: Record<string, string> = {
@@ -72,7 +74,9 @@ function KindIcon({ kind }: { kind: ToolKind }) {
     case 'repo': return <AccountTree {...props} />
     case 'github': return <GitHub {...props} />
     case 'history': return <History {...props} />
-    case 'preview': return <Visibility {...props} />
+    case 'preview':
+    case 'browser_agent':
+    case 'app_capture': return <Visibility {...props} />
     case 'web': return <Language {...props} />
     case 'git': return <Terminal {...props} />
     case 'aws': return <Cloud {...props} />
