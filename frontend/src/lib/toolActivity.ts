@@ -2,11 +2,11 @@
  * Pure tool-activity reducer. No React. Imported by the store and by
  * node:test (explicit .ts suffix, type-only imports).
  */
-import type { ToolActivityEvent, ToolKind, ToolRow, ToolStatus } from '../types/index.ts'
+import type { PlanHit, ToolActivityEvent, ToolKind, ToolRow, ToolStatus } from '../types/index.ts'
 
 const KINDS = new Set<ToolKind>([
   'file', 'search', 'repo', 'github', 'history', 'preview', 'web',
-  'git', 'aws', 'mcp', 'edit', 'qa', 'step', 'local', 'process',
+  'git', 'aws', 'mcp', 'edit', 'qa', 'step', 'local', 'process', 'plans',
 ])
 const PHASE_KINDS = new Set<ToolKind>(['step', 'edit', 'qa'])
 const MAX_ROWS = 40
@@ -27,12 +27,57 @@ function asStatus(value: unknown, fallback: ToolStatus): ToolStatus {
     : fallback
 }
 
+const PLAN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const MAX_HITS = 5
+
+/** Plan hits safe to render: uuid ids only, short text, no duplicates. */
+export function cleanHits(raw: unknown): PlanHit[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: PlanHit[] = []
+  for (const item of raw) {
+    const record = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+    const id = typeof record.id === 'string' ? record.id : ''
+    if (!PLAN_ID.test(id) || out.some(hit => hit.id === id)) continue
+    const title = clip(record.title, 160).replace(/\s+/g, ' ').trim() || 'Plan'
+    const meta = clip(record.meta, 160).replace(/\s+/g, ' ').trim()
+    out.push({ id, title, meta: meta || undefined })
+    if (out.length >= MAX_HITS) break
+  }
+  return out.length ? out : undefined
+}
+
+const LINKED_PLAN = /#plan\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi
+
+/**
+ * Plans to show as Open plan cards under a reply: the newest lookup first, no
+ * duplicates, and none the reply already links itself.
+ */
+export function planHitsFromRows(rows?: ToolRow[], replyText = ''): PlanHit[] {
+  const linked = new Set<string>()
+  for (const match of replyText.matchAll(LINKED_PLAN)) linked.add(match[1].toLowerCase())
+  const seen = new Set<string>()
+  const out: PlanHit[] = []
+  for (const row of [...(rows || [])].reverse()) {
+    if (row.status === 'failed' || row.status === 'stopped') continue
+    for (const hit of row.plans || []) {
+      const key = hit.id.toLowerCase()
+      if (seen.has(key) || linked.has(key)) continue
+      seen.add(key)
+      out.push(hit)
+    }
+  }
+  return out.slice(0, MAX_HITS)
+}
+
 export function capToolRows(rows: ToolRow[]): ToolRow[] {
   const real = rows.filter(r => r.id !== OMITTED_ID)
   if (real.length <= MAX_ROWS) return rows
   const head = real.slice(0, 5)
-  const tail = real.slice(real.length - 34)
-  const dropped = real.length - head.length - tail.length
+  // A plans row carries the Open plan cards, so a long run must not drop it.
+  // Kept rows take slots from the tail so the total stays at MAX_ROWS.
+  const kept = real.slice(5, real.length - 34).filter(r => r.plans?.length).slice(-MAX_HITS)
+  const tail = real.slice(real.length - (34 - kept.length))
+  const dropped = real.length - head.length - kept.length - tail.length
   const more: ToolRow = {
     id: OMITTED_ID,
     kind: 'step',
@@ -41,7 +86,7 @@ export function capToolRows(rows: ToolRow[]): ToolRow[] {
     status: 'done',
     startedAt: 0,
   }
-  return [...head, more, ...tail]
+  return [...head, more, ...kept, ...tail]
 }
 
 export function applyToolEvent(rows: ToolRow[], ev: ToolActivityEvent, now: number): ToolRow[] {
@@ -96,6 +141,7 @@ export function applyToolEvent(rows: ToolRow[], ev: ToolActivityEvent, now: numb
     summary: ev.summary != null ? clip(ev.summary, 160) : current.summary,
     preview: ev.preview != null ? clip(ev.preview, 400) : current.preview,
     taskId: current.taskId || (ev.task_id ? clip(ev.task_id, 80) : undefined),
+    plans: ev.plans ? cleanHits(ev.plans) : current.plans,
   }
   return next
 }
@@ -124,6 +170,7 @@ export function finalizeTrail(rows: ToolRow[], now = Date.now()): ToolRow[] {
     summary: row.summary,
     preview: row.preview,
     taskId: row.taskId,
+    plans: row.plans,
   }))
 }
 
@@ -255,6 +302,7 @@ export function hydrateToolRows(raw: unknown): ToolRow[] {
       preview: record.preview ? clip(record.preview, 400) : undefined,
       taskId: record.taskId || record.task_id ? clip(record.taskId || record.task_id, 80) : undefined,
       agent: record.agent ? clip(record.agent, 80) : undefined,
+      plans: cleanHits(record.plans),
     })
   }
   return rows

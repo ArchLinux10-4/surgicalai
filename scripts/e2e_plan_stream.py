@@ -66,11 +66,33 @@ def _flatten(value) -> str:
     return ""
 
 
+PLANS_REQUEST = '<plans_request>{"action":"search","query":"billing"}</plans_request>'
+
+
 def reply_for(body: dict) -> str:
     blob = _flatten(body.get("system")) + _flatten(body.get("instructions")) + _flatten(body.get("messages")) + _flatten(body.get("input"))
+    # plans-lookup scenario (scripts/e2e_plan_link_cards.py): first ask for the
+    # tool, then answer in words with no link once the tool result is in view.
+    if "find my billing plan" in blob.lower():
+        return "Found it: Billing retries." if "](#plan/" in blob else PLANS_REQUEST
     if "exactly ONE <surgical_edit>" in blob or "ONE <surgical_edit> block" in blob:
         return EDIT_TEXT
     return "OK"
+
+
+PLANS_ARGS = json.dumps({"action": "search", "query": "billing"})
+
+
+def wants_plans_call(body: dict) -> bool:
+    """GPT and Grok get native function tools in Ask and Plan: call request_plans once."""
+    blob = _flatten(body.get("messages")) + _flatten(body.get("input"))
+    if "find my billing plan" not in blob.lower() or "](#plan/" in blob:
+        return False
+    for tool in body.get("tools") or []:
+        name = tool.get("name") or (tool.get("function") or {}).get("name")
+        if name == "request_plans":
+            return True
+    return False
 
 
 def make_fake() -> FastAPI:
@@ -133,6 +155,17 @@ def make_fake() -> FastAPI:
         log("openai.chat", body)
         text = reply_for(body)
         model = body.get("model") or "gpt"
+        if wants_plans_call(body):
+            async def call_gen():
+                def chunk(delta, finish=None):
+                    return "data: " + json.dumps({"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": model,
+                                                  "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}) + "\n\n"
+                yield chunk({"role": "assistant", "content": ""})
+                yield chunk({"tool_calls": [{"index": 0, "id": "call_plans", "type": "function",
+                                             "function": {"name": "request_plans", "arguments": PLANS_ARGS}}]})
+                yield chunk({}, "tool_calls")
+                yield "data: [DONE]\n\n"
+            return StreamingResponse(call_gen(), media_type="text/event-stream")
         if not body.get("stream"):
             return JSONResponse({
                 "id": "c1", "object": "chat.completion", "created": 0, "model": model,
@@ -160,6 +193,32 @@ def make_fake() -> FastAPI:
         log("openai.responses", body)
         text = reply_for(body)
         model = body.get("model") or "gpt"
+        if wants_plans_call(body):
+            item = {"type": "function_call", "id": "fc_1", "call_id": "call_plans", "name": "request_plans",
+                    "arguments": PLANS_ARGS, "status": "completed"}
+            done = {
+                "id": "resp_1", "object": "response", "created_at": 0, "status": "completed", "model": model,
+                "output": [item],
+                "usage": {"input_tokens": 10, "output_tokens": 10, "total_tokens": 20,
+                          "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 0}},
+            }
+            if not body.get("stream"):
+                return JSONResponse(done)
+
+            async def call_gen():
+                seq = 0
+                def ev(name, data):
+                    nonlocal seq
+                    data = {**data, "type": name, "sequence_number": seq}
+                    seq += 1
+                    return f"event: {name}\ndata: {json.dumps(data)}\n\n"
+                yield ev("response.created", {"response": {**done, "status": "in_progress", "output": []}})
+                yield ev("response.output_item.added", {"output_index": 0, "item": {**item, "arguments": "", "status": "in_progress"}})
+                yield ev("response.function_call_arguments.delta", {"item_id": "fc_1", "output_index": 0, "delta": PLANS_ARGS})
+                yield ev("response.function_call_arguments.done", {"item_id": "fc_1", "output_index": 0, "name": "request_plans", "arguments": PLANS_ARGS})
+                yield ev("response.output_item.done", {"output_index": 0, "item": item})
+                yield ev("response.completed", {"response": done})
+            return StreamingResponse(call_gen(), media_type="text/event-stream")
         full = {
             "id": "resp_1", "object": "response", "created_at": 0, "status": "completed", "model": model,
             "output": [{"type": "message", "id": "msg_1", "status": "completed", "role": "assistant",

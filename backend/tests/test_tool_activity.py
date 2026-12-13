@@ -306,3 +306,117 @@ def test_tracker_start_and_end_for_a_semantic_search_call():
     failed.start("repo", {"tool": "semantic_search", "query": "x"})
     row = failed.end("Semantic search is turned off. The user can turn it on in Settings, Models.")
     assert row["ok"] is False
+
+
+# ── plans lookups carry the plans they found ────────────────────────────────
+
+_P1 = "11111111-2222-4333-8444-555555555555"
+_P2 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+_PLANS_NOTE = (
+    f'- [Billing retries](#plan/{_P1}) · chat "Billing" · updated 2026-12-01 · 1/3 steps done\n'
+    f"- [Other](#plan/{_P2}) · chat deleted · updated 2026-12-02 · 0/0 steps done\nContinue."
+)
+
+
+class _M:
+    def __init__(self, body):
+        self._b = body
+
+    def group(self, _n):
+        return self._b
+
+
+def test_plans_rows_are_described_not_called_working():
+    from services.tool_activity import describe_request
+    d = describe_request("plans", '{"action":"search","query":"billing"}')
+    assert (d["kind"], d["label"], d["target"]) == ("plans", "Searching your plans", "billing")
+    assert describe_request("plans", {"action": "read", "plan_id": _P1})["label"] == "Opening a plan"
+    assert describe_request("plans", "not json")["label"] == "Searching your plans"
+
+
+def test_plans_end_event_carries_hits_and_summary():
+    from services.tool_activity import ToolTracker
+    t = ToolTracker(id_prefix="x")
+    start = t.start("plans", {"action": "search", "query": "billing"})
+    end = t.end(_PLANS_NOTE)
+    assert start["kind"] == "plans"
+    assert [h["id"] for h in end["plans"]] == [_P1, _P2]
+    assert end["summary"] == "Found 2 plans"
+    assert end["ok"] is True
+
+
+def test_plans_no_match_and_failure_carry_no_hits():
+    from services.tool_activity import ToolTracker
+    t = ToolTracker(id_prefix="x")
+    t.start("plans", {"action": "search", "query": "zzz"})
+    end = t.end("No plans matched.\nContinue.")
+    assert "plans" not in end and end["summary"] == "No plans matched."
+    t.start("plans", {"action": "search"})
+    end = t.end(_PLANS_NOTE, ok=False)
+    assert "plans" not in end
+
+
+def test_begin_tags_starts_a_plans_row_and_finish_ends_it():
+    from services.tool_activity import ToolTracker
+    t = ToolTracker(id_prefix="x")
+    events = t.begin_tags(pl=_M('{"action":"list"}'))
+    assert [e["kind"] for e in events] == ["plans"]
+    t.finish("plans", _PLANS_NOTE)
+    ends = t.drain_ends()
+    assert len(ends) == 1 and ends[0]["plans"][0]["id"] == _P1
+
+
+def test_trail_keeps_clean_hits_and_drops_forged_ones():
+    from services.tool_activity import ToolTrail
+    trail = ToolTrail()
+    trail.observe({"type": "tool_activity", "id": "a", "phase": "start", "kind": "plans", "label": "x"})
+    trail.observe({
+        "type": "tool_activity", "id": "a", "phase": "end", "ok": True, "summary": "Found 1 plan",
+        "plans": [{"id": _P1, "title": "T\nx", "meta": "m"}, {"id": "../x", "title": "bad"}],
+    })
+    rows = trail.rows()
+    assert rows[0]["plans"] == [{"id": _P1, "title": "T x", "meta": "m"}]
+    other = ToolTrail()
+    other.observe({"type": "tool_activity", "id": "b", "phase": "start", "kind": "search", "label": "x"})
+    other.observe({"type": "tool_activity", "id": "b", "phase": "end", "ok": True,
+                   "plans": [{"id": _P1, "title": "T"}]})
+    assert "plans" not in other.rows()[0]
+
+
+def test_cap_keeps_a_plans_row_from_the_hidden_middle():
+    from services.tool_activity import ToolTrail
+    trail = ToolTrail()
+    for i in range(60):
+        trail.observe({"type": "tool_activity", "id": f"r{i}", "phase": "start",
+                       "kind": "plans" if i == 20 else "search", "label": "x"})
+        end = {"type": "tool_activity", "id": f"r{i}", "phase": "end", "ok": True}
+        if i == 20:
+            end["plans"] = [{"id": _P1, "title": "T"}]
+        trail.observe(end)
+    rows = trail.rows()
+    assert len(rows) == 40
+    assert any(r.get("plans") for r in rows)
+    assert any("more steps" in r["label"] for r in rows)
+
+
+def test_grok_plans_call_ends_with_hits():
+    args = json.dumps({"action": "search", "query": "billing"})
+    rounds = [
+        [
+            _Chunk(_Delta(tool_calls=[_TCDelta(0, id="call_1", name="request_plans", arguments=args)])),
+            _Chunk(finish_reason="tool_calls"),
+        ],
+        [_Chunk(_Delta(content="That is Billing retries.")), _Chunk(finish_reason="stop")],
+    ]
+
+    def _execute(*, plans_match=None, **_kw):
+        assert plans_match is not None
+        return [_PLANS_NOTE.rsplit("\nContinue.", 1)[0]]
+
+    events = _run(rounds, _execute)
+    activity = [e for e in events if e["type"] == "tool_activity"]
+    starts = [e for e in activity if e["phase"] == "start"]
+    ends = [e for e in activity if e["phase"] == "end"]
+    assert len(starts) == 1 and len(ends) == 1
+    assert starts[0]["kind"] == "plans" and starts[0]["label"] == "Searching your plans"
+    assert [h["id"] for h in ends[0]["plans"]] == [_P1, _P2]

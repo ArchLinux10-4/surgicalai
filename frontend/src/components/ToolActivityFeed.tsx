@@ -51,6 +51,7 @@ const KIND_CLASS: Record<ToolKind, string> = {
   history: 'text-muted bg-overlay',
   preview: 'text-muted bg-overlay',
   step: 'text-muted bg-overlay',
+  plans: 'text-accent bg-accent/10',
 }
 
 const FAMILY_DOT: Record<string, string> = {
@@ -65,7 +66,8 @@ const FAMILY_DOT: Record<string, string> = {
 function KindIcon({ kind }: { kind: ToolKind }) {
   const props = { sx: { fontSize: 13 }, 'aria-hidden': true as const }
   switch (kind) {
-    case 'file': return <DescriptionOutlined {...props} />
+    case 'file':
+    case 'plans': return <DescriptionOutlined {...props} />
     case 'search': return <Search {...props} />
     case 'repo': return <AccountTree {...props} />
     case 'github': return <GitHub {...props} />

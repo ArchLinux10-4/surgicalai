@@ -55,7 +55,8 @@ import type { ApplyProgress } from '../lib/applyProgress'
 import { applyStageLabel } from '../lib/applyProgress'
 import { migrateLocalApplied, splitPendingChanges, supersededKeysByMessage } from '../lib/diffChange'
 import { ToolActivityFeed } from './ToolActivityFeed'
-import { finalizeTrail, modelFamily, turnWallMs } from '../lib/toolActivity'
+import { PlanLinkCards } from './plan/PlanLinkCards'
+import { finalizeTrail, modelFamily, planHitsFromRows, turnWallMs } from '../lib/toolActivity'
 import type { ToolRow } from '../types'
 import { thinkingPreview } from '../lib/thinkingPreview'
 import { useStickToBottom } from '../lib/useStickToBottom'
@@ -433,6 +434,9 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
         ) : (
           <AssistantMarkdown text={stripInternalTags(msg.content)} />
         )}
+
+        {/* Plans the agent found. Drawn from the tool row, so they show even when the reply has no link. */}
+        <PlanLinkCards hits={planHitsFromRows(msg._tools, msg.content || '')} />
 
         {/* Copy button — hover-reveal, bottom-right of AI bubble */}
         {!isUser && msg.content && (
@@ -825,6 +829,7 @@ function StreamingBubble({ content, progress, progressHistory, thinkingText, isT
         ) : (
           <span className="inline-block w-2 h-[1.1em] bg-accent/80 rounded-sm align-text-bottom animate-pulse" />
         )}
+        <PlanLinkCards hits={planHitsFromRows(toolRows, content)} />
       </div>
     </div>
   )
