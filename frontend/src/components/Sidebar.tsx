@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react'
+import React, { useEffect, useId, useState, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -14,6 +14,8 @@ import { RailwayPanel } from './RailwayPanel'
 import { AwsTerminalPanel } from './AwsTerminalPanel'
 import { useThemeStore } from '../stores/themeStore'
 import { Add, Chat, CloudOff, Close, Code, CreateNewFolder, DarkMode, Delete, Description, Download, Edit, FileUpload, FolderOpen, GitHub, KeyboardArrowDown, KeyboardArrowLeft, KeyboardArrowRight, LightMode, Logout, MoreHoriz, Palette, Psychology, Public, PushPin, Search, Settings } from '@mui/icons-material';
+import FolderOutlined from '@mui/icons-material/FolderOutlined'
+import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined'
 import { FileFilterTabs, NewBadge, FileKindGlyph, matchesFileFilter, fileCounts, isCreatedFile, isEditedFile, DiffStatsBadge, isSpreadsheetFile } from '../lib/fileClassify'
 import { fileMetaLabel } from '../lib/fileMeta'
 import { applyStagedToFiles, latestStagedEdits, stagedCountsFor } from '../lib/stagedFiles'
@@ -97,14 +99,18 @@ function relativeTime(iso: string): string {
 }
 
 // ── Session Item ──────────────────────────────────────────────────────────────
+const chatFocus = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent'
+
 function SessionItem({ session, active, isSessionStreaming, onLoad, onDelete, onRename, selectMode, selected, onToggleSelect }: {
-  session: any; active: boolean; isSessionStreaming?: boolean
+  session: ChatSession; active: boolean; isSessionStreaming?: boolean
   onLoad: () => void; onDelete: () => void; onRename: (title: string) => void
   selectMode?: boolean; selected?: boolean; onToggleSelect?: () => void
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(session.title)
   const inputRef = useRef<HTMLInputElement>(null)
+  const rowRef = useRef<HTMLButtonElement>(null)
+  const metaId = useId()
 
   useEffect(() => { if (editing) inputRef.current?.focus() }, [editing])
 
@@ -122,79 +128,126 @@ function SessionItem({ session, active, isSessionStreaming, onLoad, onDelete, on
     onLoad()
   }
 
-  return (
-    <div
-      className={`group relative flex items-start gap-2.5 px-3 py-2.5 cursor-pointer border-l-2 transition-all ${
-        selected
-          ? 'bg-accent/10 border-accent text-ink'
-          : active
-            ? 'bg-overlay border-accent text-ink'
-            : 'border-transparent hover:bg-overlay/60 text-muted hover:text-ink'
-      }`}
-      onClick={handleClick}
-    >
-      {selectMode ? (
-        <div className={`flex-shrink-0 mt-0.5 w-4 h-4 rounded border-2 flex items-center justify-center transition-all ${
+  const title = session.title || 'Untitled Chat'
+  const leading = selectMode ? (
+        <span aria-hidden="true" className={`shrink-0 mt-0.5 w-4 h-4 rounded border flex items-center justify-center ${
           selected
             ? 'bg-accent border-accent'
-            : 'border-faint hover:border-accent/60'
+            : 'border-muted'
         }`}>
           {selected && (
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" className="text-base" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
               <polyline points="20 6 9 17 4 12" />
             </svg>
           )}
-        </div>
+        </span>
       ) : (
-        <Chat sx={{ fontSize: 13 }} className={`flex-shrink-0 mt-0.5 ${active ? 'text-accent' : 'text-faint'}`} />
-      )}
-      <div className="flex-1 min-w-0">
+        <Chat sx={{ fontSize: 15 }} className={`shrink-0 mt-0.5 ${active ? 'text-accent' : 'text-muted'}`} />
+      )
+  const meta = (
+    <span id={metaId} className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-tight text-muted">
+      <span>{session.message_count} {session.message_count === 1 ? 'msg' : 'msgs'}</span>
+      {session.created_at && <><span aria-hidden="true">·</span><span>{relativeTime(session.created_at)}</span></>}
+    </span>
+  )
+
+  return (
+    <li className="min-w-0 py-px">
+      <div className={`group relative flex min-w-0 items-start rounded-lg border transition-colors ${
+        selected || active ? 'border-accent/40 bg-accent/10' : 'border-transparent hover:bg-overlay'
+      } ${active && !selectMode ? 'before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-accent before:pointer-events-none' : ''}`}>
         {editing ? (
-          <input
-            ref={inputRef}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') commitRename(); if (e.key === 'Escape') setEditing(false) }}
-            onBlur={commitRename}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full bg-base border border-accent/50 text-ink text-[13px] rounded px-1.5 py-0.5 outline-none"
-          />
+          <div className="flex min-w-0 flex-1 items-start gap-2 px-2 py-1.5">
+            {leading}
+            <div className="min-w-0 flex-1">
+              <input
+                ref={inputRef}
+                aria-label="Chat title"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' && e.key !== 'Escape') return
+                  e.preventDefault()
+                  if (e.key === 'Enter') commitRename()
+                  else setEditing(false)
+                  requestAnimationFrame(() => rowRef.current?.focus())
+                }}
+                onBlur={commitRename}
+                className="w-full min-w-0 bg-base border border-accent/50 text-ink text-[13px] rounded px-1.5 py-0.5 outline-none"
+              />
+              {meta}
+            </div>
+          </div>
         ) : (
-          <div className="text-[13px] font-medium truncate leading-snug flex items-center gap-1.5">
-            {session.title}
-            {isSessionStreaming && (
-              <span className="flex-shrink-0 w-2 h-2 rounded-full bg-accent animate-pulse" title="Streaming..." />
-            )}
+          <button
+            ref={rowRef}
+            type="button"
+            aria-label={isSessionStreaming ? `${title}, streaming` : title}
+            aria-describedby={metaId}
+            aria-current={!selectMode && active ? true : undefined}
+            aria-pressed={selectMode ? !!selected : undefined}
+            onClick={handleClick}
+            className={`flex min-h-11 min-w-0 flex-1 items-start gap-2 rounded-lg px-2 py-1.5 text-left ${chatFocus}`}
+          >
+            {leading}
+            <span className="min-w-0 flex-1">
+              <span className="flex items-start gap-1.5">
+                <span className={`min-w-0 text-[13px] leading-snug [overflow-wrap:anywhere] ${active ? 'font-semibold text-ink' : 'font-medium text-ink/90'}`}>{title}</span>
+                {isSessionStreaming && <span aria-hidden="true" className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent motion-safe:animate-pulse" title="Streaming..." />}
+              </span>
+              {meta}
+            </span>
+          </button>
+        )}
+        {!editing && !selectMode && (
+          <div className="flex shrink-0 items-center pr-0.5 pt-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+            <button
+              type="button"
+              onClick={() => { setDraft(session.title); setEditing(true) }}
+              className={`btn-icon h-6 w-6 ${chatFocus}`} title="Rename" aria-label={`Rename ${title}`}
+            ><Edit sx={{ fontSize: 12 }} /></button>
+            <button
+              type="button"
+              onClick={onDelete}
+              className={`btn-icon h-6 w-6 hover:text-danger ${chatFocus}`} title="Delete" aria-label={`Delete ${title}`}
+            ><Delete sx={{ fontSize: 12 }} /></button>
           </div>
         )}
-        <div className="text-[11px] text-faint mt-0.5 flex items-center gap-1.5">
-          <span>{session.message_count} msgs</span>
-          <span className="opacity-40">·</span>
-          <span>{relativeTime(session.created_at)}</span>
-        </div>
       </div>
-      {!editing && !selectMode && (
-        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
-          <button
-            onClick={(e) => { e.stopPropagation(); setEditing(true) }}
-            className="btn-icon w-6 h-6" title="Rename"
-          ><Edit sx={{ fontSize: 11 }} /></button>
-          <button
-            onClick={(e) => { e.stopPropagation(); onDelete() }}
-            className="btn-icon w-6 h-6 hover:text-danger" title="Delete"
-          ><Delete sx={{ fontSize: 11 }} /></button>
-        </div>
-      )}
-    </div>
+    </li>
   )
 }
 
 // ── Session List ──────────────────────────────────────────────────────────────
+const folderCard = 'min-w-0 rounded-lg border border-border bg-overlay/50'
+
+function ChatGroupHeading({ title, count }: { title: string; count: number }) {
+  return (
+    <h2 className="mb-1.5 flex items-center justify-between gap-2 px-0.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
+      {title}<span aria-hidden="true" className="tabular-nums tracking-normal">{count}</span>
+    </h2>
+  )
+}
+
+function FolderChats({ id, hidden, name, children }: { id?: string; hidden?: boolean; name: string; children: React.ReactNode }) {
+  return (
+    <ul
+      id={id}
+      hidden={hidden}
+      aria-label={`Chats in ${name}`}
+      className="border-t border-border py-1 pl-6 pr-1 [&>li]:relative [&>li]:before:absolute [&>li]:before:-left-2.5 [&>li]:before:top-[22px] [&>li]:before:w-2 [&>li]:before:border-t [&>li]:before:border-muted/45 [&>li]:after:absolute [&>li]:after:-left-2.5 [&>li]:after:inset-y-0 [&>li]:after:border-l [&>li]:after:border-muted/45 [&>li:last-child]:after:bottom-auto [&>li:last-child]:after:h-[23px]"
+    >
+      {!hidden && children}
+    </ul>
+  )
+}
+
 function SessionGroups({
-  sessions, repositories, collapsed, menuRepoId, setMenuRepoId, toggleCollapsed, onNewChat, onChanged, renderSession,
+  sessions, repositories, activeSessionId, collapsed, menuRepoId, setMenuRepoId, toggleCollapsed, onNewChat, onChanged, renderSession, searching,
 }: {
   sessions: ChatSession[]
   repositories: Repository[]
+  activeSessionId: string | null
   collapsed: Set<string>
   menuRepoId: string | null
   setMenuRepoId: (id: string | null) => void
@@ -202,9 +255,11 @@ function SessionGroups({
   onNewChat: (id: string) => void
   onChanged: () => void
   renderSession: (s: ChatSession) => React.ReactNode
+  searching: boolean
 }) {
+  const groupId = useId()
   const activeRepos = repositories.filter(r => !r.removed)
-  const removedRepos = repositories.filter(r => r.removed)
+  const removedRepos = repositories.filter(r => r.removed && sessions.some(s => s.repository_id === r.id))
   const known = new Set(repositories.map(r => r.id))
   const loose = sessions.filter(s => !s.repository_id || !known.has(s.repository_id))
   const orphans = new Map<string, ChatSession[]>()
@@ -240,26 +295,39 @@ function SessionGroups({
     }
   }
   return (
-    <div>
-      {activeRepos.map((repo) => {
+    <div className="space-y-4">
+      {activeRepos.length > 0 && <section aria-label="Open folders">
+      <ChatGroupHeading title="Open folders" count={activeRepos.length} />
+      <ul className="space-y-2">
+      {activeRepos.map((repo, index) => {
         const items = sessions.filter(s => s.repository_id === repo.id)
         const closed = collapsed.has(repo.id)
+        const hasActive = closed && items.some(s => s.id === activeSessionId)
+        const branch = repo.branch || repo.default_branch
+        const bodyId = `${groupId}-folder-${index}`
         return (
-          <div key={repo.id} className="mb-1">
-            <div className="group flex items-center gap-1 px-2 py-1">
-              <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5 text-left" onClick={() => toggleCollapsed(repo.id)}>
-                <span className="text-[10px] text-faint">{closed ? '▸' : '▾'}</span>
-                <FolderOpen sx={{ fontSize: 13 }} className={repo.missing ? 'text-danger' : 'text-muted'} />
-                <span className="truncate text-[12px] font-semibold text-ink">{repo.name}</span>
-                {(repo.branch || repo.default_branch) && <span className="truncate text-[10px] text-faint">{repo.branch || repo.default_branch}</span>}
-                {repo.github_linked && <GitHub sx={{ fontSize: 11 }} className="text-muted" />}
-                {repo.missing && <span className="text-[10px] text-danger">Missing</span>}
+          <li key={repo.id} className={folderCard}>
+            <div className="flex min-w-0 items-center gap-0.5 p-1">
+              <button type="button" aria-expanded={!closed} aria-controls={bodyId} className={`flex min-h-10 min-w-0 flex-1 items-start gap-1.5 rounded-md px-1 py-1.5 text-left hover:bg-overlay ${chatFocus}`} onClick={() => toggleCollapsed(repo.id)}>
+                {closed ? <KeyboardArrowRight sx={{ fontSize: 13 }} className="mt-0.5 shrink-0 text-muted" /> : <KeyboardArrowDown sx={{ fontSize: 13 }} className="mt-0.5 shrink-0 text-muted" />}
+                {closed ? <FolderOutlined sx={{ fontSize: 16 }} className={`shrink-0 ${repo.missing ? 'text-danger' : 'text-muted'}`} /> : <FolderOpen sx={{ fontSize: 16 }} className={`shrink-0 ${repo.missing ? 'text-danger' : 'text-muted'}`} />}
+                <span className="min-w-0">
+                  <span className="block text-[14px] font-bold leading-tight text-ink [overflow-wrap:anywhere]">{repo.name}</span>
+                  {(branch || repo.github_linked || repo.missing) && <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-tight text-muted">
+                    {branch && <span className="flex min-w-0 items-start gap-1"><AccountTreeOutlined sx={{ fontSize: 11 }} className="mt-px shrink-0" /><span className="min-w-0 [overflow-wrap:anywhere]">{branch}</span></span>}
+                    {repo.github_linked && <GitHub sx={{ fontSize: 11 }} aria-label="GitHub linked" />}
+                    {repo.missing && <span className="text-danger">Missing</span>}
+                  </span>}
+                  <span className="sr-only">{items.length} {searching ? 'matching ' : ''}{items.length === 1 ? 'chat' : 'chats'}{hasActive ? ', contains the current chat' : ''}</span>
+                </span>
               </button>
-              <button type="button" className="btn-icon h-6 w-6" title="New chat in this folder" onClick={() => onNewChat(repo.id)}>
-                <Add sx={{ fontSize: 13 }} />
+              {hasActive && <span aria-hidden="true" title="Contains the current chat" className="mx-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
+              <span aria-hidden="true" title={`${items.length} ${searching ? 'matching ' : ''}${items.length === 1 ? 'chat' : 'chats'}`} className="shrink-0 rounded-md border border-border bg-overlay px-1.5 py-px text-[11px] font-semibold tabular-nums text-muted">{items.length}</span>
+              <button type="button" className={`btn-icon h-8 w-7 shrink-0 ${chatFocus}`} title="New chat in this folder" aria-label={`New chat in ${repo.name}`} onClick={() => onNewChat(repo.id)}>
+                <Add sx={{ fontSize: 15 }} />
               </button>
-              <button type="button" className="btn-icon h-6 w-6" title="Folder actions" aria-expanded={menuRepoId === repo.id} onClick={() => setMenuRepoId(menuRepoId === repo.id ? null : repo.id)}>
-                <MoreHoriz sx={{ fontSize: 14 }} />
+              <button type="button" className={`btn-icon h-8 w-7 shrink-0 ${chatFocus}`} title="Folder actions" aria-label={`Actions for ${repo.name}`} aria-expanded={menuRepoId === repo.id} onClick={() => setMenuRepoId(menuRepoId === repo.id ? null : repo.id)}>
+                <MoreHoriz sx={{ fontSize: 16 }} />
               </button>
             </div>
             {menuRepoId === repo.id && (
@@ -279,19 +347,24 @@ function SessionGroups({
                 <button type="button" className="block w-full rounded px-2 py-1 text-left text-danger hover:bg-danger/10" onClick={async () => { setMenuRepoId(null); await api.repositories.remove(repo.id); onChanged() }}>Remove from sidebar</button>
               </div>
             )}
-            {!closed && items.map(renderSession)}
-            {!closed && items.length === 0 && <p className="px-7 pb-1 text-[11px] text-faint">No chats in this folder yet</p>}
-          </div>
+            <FolderChats id={bodyId} hidden={closed} name={repo.name}>
+              {items.length ? items.map(renderSession) : <li className="flex min-h-11 items-center px-2 text-[12px] text-muted">{searching ? 'No matching chats' : 'No chats in this folder yet'}</li>}
+            </FolderChats>
+          </li>
         )
       })}
+      </ul>
+      </section>}
+      {(removedRepos.length > 0 || orphans.size > 0) && <section className="border-t border-border pt-3 first:border-t-0 first:pt-0" aria-label="Removed folders">
+      <ChatGroupHeading title="Removed folders" count={removedRepos.length + orphans.size} />
+      <div className="space-y-2">
       {removedRepos.map((repo) => {
         const items = sessions.filter(s => s.repository_id === repo.id)
-        if (!items.length) return null
         return (
-          <div key={repo.id} className="mb-1">
-            <div className="flex items-center gap-1 px-2 py-1">
-              <FolderOpen sx={{ fontSize: 13 }} className="text-faint" />
-              <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-muted">{repo.name}</span>
+          <div key={repo.id} className={folderCard}>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5">
+              <FolderOutlined sx={{ fontSize: 14 }} className="shrink-0 text-muted" />
+              <span className="min-w-0 flex-1 text-[13px] font-semibold text-ink [overflow-wrap:anywhere]">{repo.name}</span>
               <button
                 type="button"
                 className="text-[11px] font-semibold text-accent"
@@ -319,23 +392,23 @@ function SessionGroups({
                 Remove for good
               </button>
             </div>
-            {items.map(renderSession)}
+            <FolderChats name={repo.name}>{items.map(renderSession)}</FolderChats>
           </div>
         )
       })}
       {[...orphans.entries()].map(([id, items]) => (
-        <div key={id} className="mb-1">
-          <div className="px-2 py-1 text-[11px] font-semibold text-danger">Folder removed</div>
-          {items.map(renderSession)}
+        <div key={id} className={folderCard}>
+          <div className="px-2 py-1.5 text-[12px] font-semibold text-muted">Folder removed</div>
+          <FolderChats name="removed folder">{items.map(renderSession)}</FolderChats>
         </div>
       ))}
+      </div>
+      </section>}
       {plain.length > 0 && (
-        <div>
-          {(activeRepos.length > 0 || removedRepos.length > 0 || orphans.size > 0) && (
-            <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-faint">Chats</div>
-          )}
-          {plain.map(renderSession)}
-        </div>
+        <section className="border-t border-border pt-3 first:border-t-0 first:pt-0" aria-label="Unfiled chats">
+          <ChatGroupHeading title="Unfiled chats" count={plain.length} />
+          <ul>{plain.map(renderSession)}</ul>
+        </section>
       )}
     </div>
   )
@@ -347,6 +420,7 @@ function SessionList() {
   const [menuRepoId, setMenuRepoId] = useState<string | null>(null)
   const localInstall = isLocalInstall(settings)
   const [searchQuery, setSearchQuery] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
   const [searchResults, setSearchResults] = useState<any[]>([])
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   const [pendingDeleteFileCount, setPendingDeleteFileCount] = useState(0)
@@ -593,7 +667,8 @@ function SessionList() {
     return () => clearTimeout(timer)
   }, [searchQuery])
 
-  const filteredSessions = searchQuery.trim()
+  const searching = searchQuery.trim() !== ''
+  const filteredSessions = searching
     ? sessions.filter(s => (s.title || '').toLowerCase().includes(searchQuery.toLowerCase()))
     : sessions
 
@@ -672,47 +747,67 @@ function SessionList() {
   ) : null
 
   return (
-    <div className="flex flex-col h-full">
-      <div className="p-2 border-b border-border flex gap-2">
-        <button onClick={() => newSession()} className="btn-primary flex-1 gap-2">
-          <Add sx={{ fontSize: 14 }} /> New Chat
-          <kbd className="ml-auto text-[10px] opacity-50 font-mono bg-accent-dark/30 px-1 rounded">⌘N</kbd>
-        </button>
-        <button
-          onClick={toggleSelectMode}
-          className={`flex items-center justify-center px-2.5 rounded-lg text-[12px] font-semibold transition-all ${
-            selectMode
-              ? 'bg-accent/15 text-accent border border-accent/30'
-              : 'bg-overlay text-muted border border-border hover:text-ink hover:bg-surface'
-          }`}
-          title={selectMode ? 'Cancel selection' : 'Select chats'}
-        >
-          {selectMode ? 'Done' : 'Select'}
-        </button>
-      </div>
-      {localInstall ? (
-        <div className="px-2 py-2 border-b border-border">
+    <nav aria-label="Chat navigation" className="flex flex-col h-full min-h-0">
+      <div className="shrink-0 space-y-2 border-b border-border px-2.5 pb-3 pt-2.5">
+        <div className="flex gap-2">
+          <button aria-label="New Chat" onClick={() => newSession()} className="btn-primary min-h-10 min-w-0 flex-1 justify-start gap-2 whitespace-nowrap px-2.5">
+            <Add sx={{ fontSize: 16 }} /> New Chat
+            <kbd aria-hidden="true" className="ml-auto rounded bg-base/10 px-1 font-mono text-[10px]">⌘N</kbd>
+          </button>
+          <button
+            onClick={toggleSelectMode}
+            aria-pressed={selectMode}
+            className={`flex items-center justify-center rounded-lg border px-2.5 text-[12px] font-semibold transition-colors ${chatFocus} ${
+              selectMode ? 'border-accent/40 bg-accent/10 text-ink' : 'border-border bg-overlay text-ink hover:bg-base'
+            }`}
+            title={selectMode ? 'Cancel selection' : 'Select chats'}
+          >
+            {selectMode ? 'Done' : 'Select'}
+          </button>
+        </div>
+        {localInstall ? (
           <button
             type="button"
+            aria-label="Open Folder"
             onClick={() => setOpenFolderOpen(true)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-overlay px-2 py-1.5 text-[12px] font-semibold text-ink hover:border-accent/40 hover:text-accent transition-colors"
+            className={`flex min-h-9 w-full items-center gap-2 rounded-lg border border-border bg-overlay px-2.5 text-left text-[13px] font-semibold text-ink hover:bg-base ${chatFocus}`}
           >
-            <FolderOpen sx={{ fontSize: 14 }} /> Open Folder
-            <kbd className="ml-auto text-[10px] opacity-50 font-mono">⌘O</kbd>
+            <FolderOpen sx={{ fontSize: 15 }} /> Open Folder
+            <kbd aria-hidden="true" className="ml-auto font-mono text-[10px] text-muted">⌘O</kbd>
           </button>
+        ) : settings?.is_hosted ? (
+          <div className="px-0.5 py-1 text-[11px] text-muted leading-snug">
+            Open Folder is available when SurgicalAI is installed on your computer.{' '}
+            <button type="button" className="text-accent font-semibold" onClick={() => { setSettingsInitialTab('github'); setSettingsOpen(true) }}>
+              Connect GitHub
+            </button>
+          </div>
+        ) : null}
+        <div className="flex min-h-9 min-w-0 items-center gap-2 rounded-lg border border-border bg-base px-2.5 text-muted focus-within:border-accent">
+          <Search sx={{ fontSize: 15 }} className="shrink-0" />
+          <input
+            ref={searchRef}
+            type="text"
+            aria-label="Search chats"
+            placeholder="Search chats…"
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            className="min-w-0 flex-1 bg-transparent py-1 text-[13px] text-ink outline-none placeholder:text-muted"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              aria-label="Clear chat search"
+              className={`btn-icon -mr-1 h-6 w-6 shrink-0 ${chatFocus}`}
+              onClick={() => { setSearchQuery(''); searchRef.current?.focus() }}
+            ><Close sx={{ fontSize: 14 }} /></button>
+          )}
         </div>
-      ) : settings?.is_hosted ? (
-        <div className="px-3 py-2 border-b border-border text-[11px] text-muted leading-snug">
-          Open Folder is available when SurgicalAI is installed on your computer.{' '}
-          <button type="button" className="text-accent font-semibold" onClick={() => { setSettingsInitialTab('github'); setSettingsOpen(true) }}>
-            Connect GitHub
-          </button>
-        </div>
-      ) : null}
+      </div>
 
       {/* Multi-select action bar */}
       {selectMode && (
-        <div className="px-3 py-2 border-b border-border bg-surface/80 flex items-center gap-2">
+        <div className="shrink-0 px-3 py-2 border-b border-border bg-surface/80 flex items-center gap-2">
           <button
             onClick={selectedIds.size === filteredSessions.length && filteredSessions.length > 0 ? deselectAll : selectAll}
             className="text-[11px] text-accent font-semibold hover:underline"
@@ -734,33 +829,13 @@ function SessionList() {
         </div>
       )}
 
-      <div className="relative px-2 py-1.5">
-        <span className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground">
-          <Search sx={{ fontSize: 13 }} className="opacity-60" />
-        </span>
-        <input
-          type="text"
-          placeholder="Search sessions..."
-          value={searchQuery}
-          onChange={e => setSearchQuery(e.target.value)}
-          className="w-full pl-8 pr-7 py-1 text-[12px] rounded border bg-background border-border focus:outline-none"
-        />
-        {searchQuery && (
-          <button
-            type="button"
-            className="absolute right-4 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            onClick={() => setSearchQuery('')}
-            tabIndex={-1}
-          ><Close sx={{ fontSize: 13 }} /></button>
-        )}
-      </div>
-      <div className="flex-1 overflow-y-auto py-1">
-        {searchQuery.trim() !== '' && filteredSessions.length === 0 && searchResults.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-20 gap-2 text-faint">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-4 pt-3">
+        {searching && filteredSessions.length === 0 && searchResults.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-20 gap-2 text-muted">
             <span className="text-xs">No matches</span>
           </div>
         ) : filteredSessions.length === 0 && repositories.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-32 gap-2 text-faint">
+          <div className="flex flex-col items-center justify-center h-32 gap-2 text-muted">
             <Chat sx={{ fontSize: 24 }} className="opacity-40" />
             <span className="text-xs">No chats yet</span>
           </div>
@@ -768,6 +843,8 @@ function SessionList() {
           <SessionGroups
             sessions={filteredSessions}
             repositories={localInstall ? repositories : []}
+            searching={searching}
+            activeSessionId={activeSessions}
             collapsed={collapsedRepos}
             menuRepoId={menuRepoId}
             setMenuRepoId={setMenuRepoId}
@@ -795,29 +872,29 @@ function SessionList() {
             )}
           />
         )}
-      </div>
       {searchResults.length > 0 && (
-        <div className="px-2 pb-2">
-          <div className="text-[10px] uppercase tracking-wide text-muted-foreground mb-1 font-semibold">Message matches</div>
+        <section aria-label="Message matches" className="mt-3 border-t border-border pt-3">
+          <ChatGroupHeading title="Message matches" count={searchResults.length} />
           <div className="flex flex-col gap-1">
             {searchResults.map((result, index) => (
               <button
                 key={result.message_id ?? result.id ?? index}
                 type="button"
-                className="text-left w-full px-2 py-1 rounded hover:bg-accent transition group"
+                className={`w-full rounded-lg px-2 py-1.5 text-left hover:bg-overlay ${chatFocus}`}
                 onClick={() => { setActiveSession(result.session_id ?? result.id); setMessages([]) }}
               >
-                <div className="text-sm font-normal truncate">{result.session_name ?? result.name ?? 'Untitled'}</div>
-                <div className="text-xs text-muted-foreground line-clamp-2">{result.content_snippet ?? result.snippet ?? ''}</div>
+                <div className="text-[13px] font-medium [overflow-wrap:anywhere]">{result.session_name ?? result.name ?? 'Untitled'}</div>
+                <div className="line-clamp-2 text-xs text-muted [overflow-wrap:anywhere]">{result.content_snippet ?? result.snippet ?? ''}</div>
               </button>
             ))}
           </div>
-        </div>
+        </section>
       )}
+      </div>
 
       {deleteModal}
       {bulkDeleteModal}
-    </div>
+    </nav>
   )
 }
 
@@ -1580,7 +1657,7 @@ export function Sidebar() {
       >
         {/* Panel header */}
         <div className="flex items-center justify-between px-3 py-2.5 border-b border-border flex-shrink-0">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted select-none">
+          <span className={sidebarTab === 'sessions' ? 'text-sm font-semibold text-ink select-none' : 'text-[11px] font-semibold uppercase tracking-wider text-muted select-none'}>
             {panelLabel}
           </span>
           <div className="flex items-center gap-0.5">

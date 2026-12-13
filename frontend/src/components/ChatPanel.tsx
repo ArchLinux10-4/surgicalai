@@ -42,6 +42,7 @@ import { normalizeQuestions } from '../lib/planQuestions'
 import { useTaskPolling } from '../hooks/useTaskPolling'
 import type { SessionFile, SmartResult } from '../types'
 import { AccountTree, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Bolt, Close, Delete, Description, LightbulbOutlined, Lock, Psychology, Search, Send, Visibility, VisibilityOff, Warning } from '@mui/icons-material';
+import FolderOutlined from '@mui/icons-material/FolderOutlined'
 import { ChatEmptyState } from './ChatEmptyState'
 import { isLocalInstall, openFolderChat } from '../lib/openFolder'
 import { missingModelNote } from '../lib/modelAvailability'
@@ -1150,9 +1151,12 @@ export function ChatPanel() {
     : planTabs.activeId
       ? 'plan'
       : 'chat'
-  const activeRepoId = sessions.find((s) => s.id === activeSessions)?.repository_id
+  const activeSession = sessions.find((s) => s.id === activeSessions)
+  const activeRepoId = activeSession?.repository_id
   const activeRepoRow = repositories.find((r) => r.id === activeRepoId && !r.removed)
   const repoMode = localInstall && !!activeRepoRow
+  const chatLocation = !activeRepoId ? 'Unfiled chats'
+    : localInstall ? repositories.find((r) => r.id === activeRepoId)?.name || 'Folder removed' : 'Workspace'
 
   useEffect(() => {
     if (!localInstall) return
@@ -3335,6 +3339,15 @@ export function ChatPanel() {
           </button>
         </div>
       </div>
+
+      {view === 'chat' && activeSession && (
+        <div role="group" aria-label="Chat location" className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border-sub bg-base/50 px-4 py-1.5 text-xs">
+          <FolderOutlined sx={{ fontSize: 14 }} className="shrink-0 text-muted" />
+          <span className="min-w-0 max-w-[48%] truncate text-muted" title={chatLocation}>{chatLocation}</span>
+          <span aria-hidden="true" className="shrink-0 text-muted">›</span>
+          <span aria-current="page" className="min-w-0 truncate font-medium text-ink" title={activeSession.title || 'Untitled Chat'}>{activeSession.title || 'Untitled Chat'}</span>
+        </div>
+      )}
 
       {/* Compacting banner */}
       {isCompacting && (
