@@ -175,10 +175,17 @@ def local_tool_instructions(
     history_enabled: bool = False,
 ) -> str:
     m = (mode or "ask").strip().lower()
-    lines = [
-        "You are in offline local mode with a small set of tools. Call one tool at a time.",
-        "Read before you answer about code you have not seen.",
-    ]
+    if m == "edit":
+        lines = [
+            "You are in offline local mode with a small set of tools. Call one tool at a time.",
+            "Read before you answer about code you have not seen.",
+        ]
+    else:
+        lines = [
+            "You are in offline Ask mode: answer the user's question first.",
+            "Call one tool at a time, and only when you need facts from files or the Mac to answer.",
+            "Do not rewrite files or propose edits unless the user explicitly asks for that.",
+        ]
     if file_index.strip():
         lines.append("Session files (index only):\n" + file_index.strip())
     offered = []

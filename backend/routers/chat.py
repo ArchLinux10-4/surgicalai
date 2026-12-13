@@ -2689,10 +2689,10 @@ async def smart_stream(req: dict, request: Request):
                 session_summary=current_summary,
                 user_id=current_user_id,
             )
-            # Human-in-the-loop back-channel only exists on the WS transport and
-            # only the natural pipeline knows how to use it. Passing it solely
-            # to run_natural_pipeline_stream keeps the single-pass and offline
-            # signatures untouched.
+            # Offline needs UI mode (Ask vs Edit). Natural pipeline kwargs stay
+            # natural-only so offline's signature is not polluted with HITL fields.
+            if _pipeline is not run_natural_pipeline_stream:
+                _pipe_kwargs["mode"] = mode
             if _pipeline is run_natural_pipeline_stream:
                 _pipe_kwargs["client_inbox"] = getattr(
                     request.state, "client_inbox", None)
