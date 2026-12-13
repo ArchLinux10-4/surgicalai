@@ -56,24 +56,33 @@ open **and** the Mac local helper is running — **on by default for offline**
 only governs Claude/Grok/GPT). Offline results over 20,000 characters are
 refused rather than cut, and Ask mode allows 8 reads per message; `git_cli` limited to
 `status`, `diff`, `log`, `show`, `blame`, `ls-files`, `rev-parse` when git
-tools are enabled in settings; `write_new_file` in Edit mode only (user
-reviews before save).
+tools are enabled in settings. Edit mode also offers:
 
-**Excluded:** surgical edits, edit plans, GitHub/web/MCP/AWS/browser/process
-tools, mutating git, and anything that needs network credentials outside the
-open folder.
+- `write_file` — whole-file create or overwrite (session attachment or
+  open-folder path); user reviews before save (Aider `whole` /
+  Qwen Code `write_file`).
+- `edit_file` — exact `old_string` → `new_string` with unique-match
+  enforcement (or `replace_all`); failure text is returned as a tool
+  result so the model can retry (Qwen Code `edit`).
+- `write_new_file` — brand-new files only (refuses existing names).
+
+**Excluded:** unvalidated SEARCH/REPLACE / merge-conflict patch text, edit
+plans, GitHub/web/MCP/AWS/browser/process tools, mutating git, mutating
+shell, and anything that needs network credentials outside the open folder.
 
 **Enforcement:** schema filter in `build_local_tools`; reject tool names not
 in the offered set before dispatch; git/local always run in ask-level read-only
 mode inside the offline loop; git subcommands pre-filtered to the seven above
-(no `fetch`, no `gh`).
+(no `fetch`, no `gh`). Write/edit tools never write disk from the loop —
+they emit `smart_result` proposals (`changes_by_file` / `new_files`).
 
 **Evidence (short):** Ollama library `tools` label means the server accepts a
 `tools` array, not that small models are reliable. BFCL V3 multi-turn function
 calling: Qwen2.5-Coder-7B ~8%, Qwen2.5-Coder-14B ~5%, Qwen3-14B ~37% (keeps 7B
 and custom 14B tool-free). Qwen3.8-27B: vendor-claimed tool/agent support, not
-independently measured on BFCL here. Aider leaderboard: local models use
-whole-file edits, not SEARCH/REPLACE diffs.
+independently measured on BFCL here. Aider leaderboard: Ollama Qwen2.5-Coder
+uses whole-file edits, not SEARCH/REPLACE diffs. Qwen Code documents
+`write_file` + unique-match `edit` with confirmation.
 
 **Helper caveat:** The packaged Mac app does not start the local helper
 (`scripts/install-folder-helper.sh`). Without it, `run_local` is simply not

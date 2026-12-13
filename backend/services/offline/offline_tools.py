@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import difflib
 import json
 import re
 import shlex
 import time
+import uuid
 from types import SimpleNamespace as ns
 from typing import AsyncIterator, Iterator, Optional
 
@@ -28,6 +30,11 @@ from services.grok_agent_tools import (
     format_tool_call_progress,
     translate_tool_calls,
 )
+
+# Offline-only write tools (not offered on the cloud Grok/GPT tool list).
+TOOL_WRITE_FILE = "write_file"
+TOOL_EDIT_FILE = "edit_file"
+_OFFLINE_WRITE_TOOLS = frozenset({TOOL_WRITE_FILE, TOOL_EDIT_FILE})
 from services.offline.offline_client import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_NUM_CTX,
@@ -56,6 +63,8 @@ _TOOL_ORDER_EDIT = (
     TOOL_GIT_CLI,
     TOOL_LOCAL,
     TOOL_REQUEST_REPO,
+    TOOL_WRITE_FILE,
+    TOOL_EDIT_FILE,
     TOOL_WRITE_NEW_FILE,
     TOOL_REQUEST_SEARCH,
     TOOL_REQUEST_FILE,
@@ -75,7 +84,7 @@ _ASK_NAMES = {
     TOOL_LOCAL,
     TOOL_GIT_CLI,
 }
-_EDIT_NAMES = _ASK_NAMES | {TOOL_WRITE_NEW_FILE}
+_EDIT_NAMES = _ASK_NAMES | {TOOL_WRITE_NEW_FILE, TOOL_WRITE_FILE, TOOL_EDIT_FILE}
 
 _EXT_LANG = {
     "py": "python", "js": "javascript", "jsx": "javascript", "ts": "typescript",
@@ -141,6 +150,9 @@ def build_local_tools(
         fn = (t.get("function") or {}).get("name", "")
         if fn in allowed:
             by_name[fn] = copy.deepcopy(t)
+    if tool_mode == "edit":
+        by_name[TOOL_WRITE_FILE] = _schema_write_file()
+        by_name[TOOL_EDIT_FILE] = _schema_edit_file()
     tools = []
     for name in order:
         if name not in by_name:
@@ -163,6 +175,94 @@ def build_local_tools(
             )
         tools.append(t)
     return tools
+
+
+def _schema_write_file() -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": TOOL_WRITE_FILE,
+            "description": (
+                "Write the COMPLETE content of a file. Creates a new file or "
+                "overwrites an existing session/open-folder file. Always return "
+                "the entire file — do not use SEARCH/REPLACE or partial patches. "
+                "The user reviews the proposal before anything is saved."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": (
+                            "Filename or repo-relative path. Same as the name "
+                            "shown for attached files, or a path under the open folder."
+                        ),
+                    },
+                    "filename": {
+                        "type": "string",
+                        "description": "Alias for path when proposing a new file.",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Complete new file content. No truncation.",
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "One sentence describing the change.",
+                    },
+                },
+                "required": ["content"],
+            },
+        },
+    }
+
+
+def _schema_edit_file() -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": TOOL_EDIT_FILE,
+            "description": (
+                "Replace exact text in an existing file. old_string must match "
+                "exactly once unless replace_all is true. Prefer this for small "
+                "targeted changes; use write_file for large rewrites. The user "
+                "reviews the proposal before anything is saved."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Filename or repo-relative path of an existing file.",
+                    },
+                    "old_string": {
+                        "type": "string",
+                        "description": (
+                            "Exact literal text to find, including whitespace "
+                            "and indentation. Include enough surrounding lines "
+                            "to be unique."
+                        ),
+                    },
+                    "new_string": {
+                        "type": "string",
+                        "description": "Exact replacement text for old_string.",
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "description": (
+                            "If true, replace every occurrence. Default false "
+                            "(requires exactly one match)."
+                        ),
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "One sentence describing the change.",
+                    },
+                },
+                "required": ["path", "old_string", "new_string"],
+            },
+        },
+    }
 
 
 def local_tool_instructions(
@@ -214,8 +314,16 @@ def local_tool_instructions(
         )
     if m == "edit":
         offered.append(
+            "write_file — write the COMPLETE content of a new or existing file "
+            "(whole-file rewrite; no SEARCH/REPLACE). User reviews before save."
+        )
+        offered.append(
+            "edit_file — replace exact old_string with new_string in an existing "
+            "file (must match once unless replace_all). User reviews before save."
+        )
+        offered.append(
             "write_new_file — propose a brand-new file with complete content; "
-            "the user reviews it before anything is saved. Do not overwrite existing files."
+            "do not use it to overwrite existing files (use write_file instead)."
         )
     lines.append("Tools available: " + " ".join(offered))
     return "\n".join(lines)
@@ -387,6 +495,302 @@ def _validate_new_file(
     return None
 
 
+def _safe_rel_path(raw: str) -> Optional[str]:
+    name = (raw or "").strip().replace("\\", "/")
+    if not name or len(name) > 512:
+        return None
+    if name.startswith("/") or name.startswith("~") or ".." in name.split("/"):
+        return None
+    return name
+
+
+def _make_offline_diff(original: str, new_code: str, label: str) -> str:
+    return "\n".join(difflib.unified_diff(
+        original.splitlines(),
+        new_code.splitlines(),
+        fromfile=f"{label} (original)",
+        tofile=f"{label} (modified)",
+        lineterm="",
+    ))
+
+
+def _whole_file_symbol(filename: str, content: str) -> dict:
+    lines = max(1, len((content or "").splitlines()))
+    base = filename.rsplit("/", 1)[-1] or filename
+    return {
+        "name": base,
+        "full_path": filename,
+        "symbol_type": "file",
+        "start_line": 1,
+        "end_line": lines,
+        "code": content or "",
+    }
+
+
+def _build_file_change(
+    *,
+    filename: str,
+    file_id: str,
+    original: str,
+    new_code: str,
+    description: str,
+) -> Optional[dict]:
+    if original == new_code:
+        return None
+    diff = _make_offline_diff(original, new_code, filename)
+    if not any(
+        line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+        for line in diff.splitlines()
+    ):
+        return None
+    return {
+        "filename": filename,
+        "file_id": file_id or "",
+        "change": {
+            "id": str(uuid.uuid4()),
+            "symbol": _whole_file_symbol(filename, original),
+            "original_code": original,
+            "new_code": new_code,
+            "diff": diff,
+            "confidence": None,
+            "description": description or f"Updated {filename}",
+            "applied": False,
+            "surgeon_notes": [],
+            "qa_result": None,
+            "operations": [{"find": original, "replace": new_code}],
+            "target_element": None,
+            "replacement": None,
+            "insert_mode": False,
+            "insert_anchor": None,
+        },
+    }
+
+
+def _resolve_existing_file(
+    path: str,
+    *,
+    file_content_lookup: dict,
+    session_files: list,
+    repo_root: str,
+) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Return (filename, content, file_id, error)."""
+    rel = _safe_rel_path(path)
+    if not rel:
+        return None, None, None, "path is required and must be a relative path."
+
+    # Exact session attachment match (case-insensitive).
+    for key, content in file_content_lookup.items():
+        if key.lower() == rel.lower() or key.rsplit("/", 1)[-1].lower() == rel.lower():
+            fid = ""
+            for sf in session_files or []:
+                if (sf.get("filename") or "") == key:
+                    fid = str(sf.get("id") or "")
+                    break
+            return key, content if content is not None else "", fid, None
+
+    if not repo_root:
+        return None, None, None, (
+            f"No file `{rel}` is attached. Attach it or open a folder, then retry."
+        )
+    try:
+        from services.repo_tools import resolve_inside
+        target = resolve_inside(repo_root, rel)
+    except Exception:
+        return None, None, None, f"That path is outside the open folder: `{rel}`."
+    if not target.is_file():
+        return None, None, None, f"No such file in the open folder: `{rel}`."
+    try:
+        raw = target.read_bytes()
+    except OSError as exc:
+        return None, None, None, f"Could not read `{rel}`: {exc}."
+    if len(raw) > MAX_TEXT_FILE_BYTES:
+        return None, None, None, f"`{rel}` exceeds 1 MB."
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, None, None, f"`{rel}` is not a UTF-8 text file."
+    return rel, text, "", None
+
+
+def _apply_unique_edit(
+    content: str,
+    old_string: str,
+    new_string: str,
+    *,
+    replace_all: bool,
+) -> tuple[Optional[str], Optional[str]]:
+    """Return (new_content, error). Mirrors Qwen Code edit uniqueness rules."""
+    if old_string == "":
+        return None, "old_string must not be empty for edit_file (use write_file to create)."
+    count = content.count(old_string)
+    if count == 0:
+        return None, (
+            "Failed to edit, 0 occurrences of old_string found. "
+            "Re-read the file and call edit_file with the exact text."
+        )
+    if not replace_all and count > 1:
+        return None, (
+            f"Failed to edit because old_string matches {count} locations. "
+            "Include more surrounding context so it is unique, or set replace_all true."
+        )
+    if replace_all:
+        return content.replace(old_string, new_string), None
+    return content.replace(old_string, new_string, 1), None
+
+
+def _handle_write_file_call(
+    args: dict,
+    *,
+    mode: str,
+    file_content_lookup: dict,
+    session_files: list,
+    session_names: set[str],
+    repo_root: str,
+    new_file_proposals: list,
+    changes_by_file: dict,
+) -> str:
+    if mode != "edit":
+        return "Ask mode cannot write files."
+    path = _safe_rel_path(args.get("path") or args.get("filename") or "")
+    if not path:
+        return "path (or filename) is required and must be a relative path."
+    content = args.get("content")
+    if content is None or not str(content):
+        # Allow empty file only if explicitly empty string after strip check —
+        # require non-whitespace for new content like write_new_file.
+        if not str(content or "").strip():
+            return "content is required (complete file body)."
+    content = str(content)
+    if len(content.encode("utf-8")) > MAX_TEXT_FILE_BYTES:
+        return "content exceeds 1 MB."
+    summary = (args.get("summary") or "").strip() or f"Updated {path}"
+
+    existing_name = None
+    existing_body = None
+    file_id = ""
+    for key, body in file_content_lookup.items():
+        if key.lower() == path.lower() or key.rsplit("/", 1)[-1].lower() == path.lower():
+            existing_name, existing_body = key, body if body is not None else ""
+            for sf in session_files or []:
+                if (sf.get("filename") or "") == key:
+                    file_id = str(sf.get("id") or "")
+                    break
+            break
+
+    if existing_name is None and repo_root:
+        try:
+            from services.repo_tools import resolve_inside
+            target = resolve_inside(repo_root, path)
+            if target.is_file():
+                raw = target.read_bytes()
+                if len(raw) > MAX_TEXT_FILE_BYTES:
+                    return f"`{path}` exceeds 1 MB."
+                existing_name = path
+                existing_body = raw.decode("utf-8")
+                file_id = ""
+        except UnicodeDecodeError:
+            return f"`{path}` is not a UTF-8 text file."
+        except Exception as exc:
+            return f"Could not read `{path}`: {exc}."
+
+    if existing_name is not None:
+        built = _build_file_change(
+            filename=existing_name,
+            file_id=file_id,
+            original=existing_body or "",
+            new_code=content,
+            description=summary,
+        )
+        if built is None:
+            return f"No changes versus current `{existing_name}`."
+        entry = changes_by_file.setdefault(existing_name, {
+            "filename": existing_name,
+            "file_id": file_id,
+            "changes": [],
+        })
+        if not entry.get("file_id") and file_id:
+            entry["file_id"] = file_id
+        entry["changes"].append(built["change"])
+        file_content_lookup[existing_name] = content
+        return f"Recorded whole-file update for `{existing_name}` for user review."
+
+    # Brand-new path — same review card as write_new_file.
+    err = _validate_new_file(
+        {"filename": path, "content": content, "summary": summary},
+        session_filenames=session_names,
+        proposals=new_file_proposals,
+        mode=mode,
+    )
+    if err:
+        return err
+    session_names.add(path.lower())
+    new_file_proposals.append({
+        "filename": path,
+        "language": _lang_for_filename(path),
+        "summary": summary,
+        "content": content,
+    })
+    file_content_lookup[path] = content
+    return f"Recorded new file `{path}` for user review."
+
+
+def _handle_edit_file_call(
+    args: dict,
+    *,
+    mode: str,
+    file_content_lookup: dict,
+    session_files: list,
+    repo_root: str,
+    changes_by_file: dict,
+) -> str:
+    if mode != "edit":
+        return "Ask mode cannot edit files."
+    path = args.get("path") or args.get("filename") or ""
+    old_string = args.get("old_string")
+    new_string = args.get("new_string")
+    if old_string is None or new_string is None:
+        return "edit_file requires path, old_string, and new_string."
+    old_string = str(old_string)
+    new_string = str(new_string)
+    replace_all = bool(args.get("replace_all"))
+    summary = (args.get("summary") or "").strip() or "Targeted edit"
+
+    filename, content, file_id, err = _resolve_existing_file(
+        path,
+        file_content_lookup=file_content_lookup,
+        session_files=session_files,
+        repo_root=repo_root,
+    )
+    if err:
+        return err
+    updated, edit_err = _apply_unique_edit(
+        content or "", old_string, new_string, replace_all=replace_all,
+    )
+    if edit_err:
+        return edit_err
+    if len((updated or "").encode("utf-8")) > MAX_TEXT_FILE_BYTES:
+        return "Edited content exceeds 1 MB."
+    built = _build_file_change(
+        filename=filename,
+        file_id=file_id or "",
+        original=content or "",
+        new_code=updated or "",
+        description=summary,
+    )
+    if built is None:
+        return f"No changes versus current `{filename}`."
+    entry = changes_by_file.setdefault(filename, {
+        "filename": filename,
+        "file_id": file_id or "",
+        "changes": [],
+    })
+    if not entry.get("file_id") and file_id:
+        entry["file_id"] = file_id
+    entry["changes"].append(built["change"])
+    file_content_lookup[filename] = updated or ""
+    return f"Recorded edit for `{filename}` for user review."
+
+
 def _offline_git_refusal(command: str) -> Optional[str]:
     from services.git_cli import normalize_git_command
     try:
@@ -533,12 +937,22 @@ async def run_local_tool_loop(
     local_calls = 0
     text_nudged = False
     new_file_proposals: list[dict] = []
+    changes_by_file: dict = {}
     final_text = ""
     fail_soft_used = False
 
     def _log(event: str, **kw):
         if dlog:
             dlog(event, session_id=session_id, user_id=user_id, model=model, **kw)
+
+    def _call_args(call: dict) -> dict:
+        fn = call.get("function") or {}
+        raw = fn.get("arguments", call.get("arguments", "{}"))
+        try:
+            args = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        except json.JSONDecodeError:
+            args = {}
+        return args if isinstance(args, dict) else {}
 
     try:
         while tool_round < MAX_ROUNDS and (time.time() - t0) < DEADLINE_S:
@@ -624,10 +1038,43 @@ async def run_local_tool_loop(
                     turn=tool_round,
                     tool_names=[c.get("name") for c in calls if c["id"] in _rejected],
                 )
+            # Offline write/edit tools are handled here (not in cloud translate).
+            _write_calls = [
+                c for c in _offered if c.get("name") in _OFFLINE_WRITE_TOOLS
+            ]
+            _rest = [
+                c for c in _offered if c.get("name") not in _OFFLINE_WRITE_TOOLS
+            ]
             translated = translate_tool_calls(
-                _offered, dlog=dlog, session_id=session_id, user_id=user_id,
+                _rest, dlog=dlog, session_id=session_id, user_id=user_id,
             )
             translated.results_by_id.update(_rejected)
+            for c in _write_calls:
+                cid = c.get("id") or ""
+                name = c.get("name") or ""
+                args = _call_args(c)
+                if name == TOOL_WRITE_FILE:
+                    msg = _handle_write_file_call(
+                        args,
+                        mode=mode,
+                        file_content_lookup=file_content_lookup,
+                        session_files=session_files or [],
+                        session_names=session_names,
+                        repo_root=repo_root,
+                        new_file_proposals=new_file_proposals,
+                        changes_by_file=changes_by_file,
+                    )
+                else:
+                    msg = _handle_edit_file_call(
+                        args,
+                        mode=mode,
+                        file_content_lookup=file_content_lookup,
+                        session_files=session_files or [],
+                        repo_root=repo_root,
+                        changes_by_file=changes_by_file,
+                    )
+                if cid:
+                    translated.results_by_id[cid] = msg
 
             context_result = None
             _tool_open = None
@@ -755,14 +1202,30 @@ async def run_local_tool_loop(
                     "content": "The conversation is almost out of room. Answer now with what you have read.",
                 })
 
-        if mode == "edit" and new_file_proposals:
+        if mode == "edit" and (new_file_proposals or changes_by_file):
+            n_changes = sum(
+                len((v or {}).get("changes") or [])
+                for v in changes_by_file.values()
+            )
+            if changes_by_file and new_file_proposals:
+                summary = (
+                    f"Proposed {n_changes} file edit(s) and "
+                    f"{len(new_file_proposals)} new file(s)"
+                )
+                intent = "edit"
+            elif changes_by_file:
+                summary = f"Proposed {n_changes} file edit(s)"
+                intent = "edit"
+            else:
+                summary = f"Proposed {len(new_file_proposals)} new file(s)"
+                intent = "create"
             result = {
-                "intent": "edit",
-                "summary": f"Proposed {len(new_file_proposals)} new file(s)",
+                "intent": intent,
+                "summary": summary,
                 "reasoning": "",
                 "risks": [],
                 "skipped_changes": [],
-                "changes_by_file": {},
+                "changes_by_file": changes_by_file,
                 "new_files": new_file_proposals,
                 "natural_text": final_text,
                 "qa_status": "off",
