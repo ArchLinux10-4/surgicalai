@@ -143,6 +143,39 @@ def test_replay_converter_order_and_strip_internal_keys():
     assert "reasoning_items" not in stripped[0]
 
 
+def test_screenshot_vision_parts_remap_to_input_text_and_input_image():
+    """Chat Completions vision parts must not reach Responses as type=text."""
+    dlog = lambda *a, **k: None
+    data_url = "data:image/jpeg;base64,/9j/4AAQ"
+    msgs = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "see the app"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "c1", "type": "function",
+                "function": {"name": "screenshot_app", "arguments": "{}"},
+            }],
+        },
+        {"role": "tool", "tool_call_id": "c1",
+         "content": "Screenshot of the SurgicalAI UI the user is looking at."},
+        # Exact shape natural_pipeline injects after screenshot_app
+        {"role": "user", "content": [
+            {"type": "text", "text": "Screenshot of the SurgicalAI UI the user is looking at."},
+            {"type": "image_url", "image_url": {"url": data_url}},
+        ]},
+    ]
+    items = _convert_messages_to_responses_input(msgs, dlog)
+    assert items is not None
+    vision = items[-1]
+    assert vision["role"] == "user"
+    types = [p["type"] for p in vision["content"]]
+    assert types == ["input_text", "input_image"]
+    assert "text" not in types and "image_url" not in types
+    assert vision["content"][1]["image_url"] == data_url
+
+
 class _Completions:
     def __init__(self):
         self.calls = []
