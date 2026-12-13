@@ -7,6 +7,7 @@
 import type { StreamEvent } from './streamEvents.ts'
 import { publishProcessEvent } from '../lib/processEvents.ts'
 import { publishBrowserAgentEvent } from '../lib/browserAgentEvents.ts'
+import { publishAppCaptureEvent } from '../lib/appCaptureEvents.ts'
 
 type Send = (msg: unknown) => void
 
@@ -216,6 +217,18 @@ export function dispatchStreamChunk(chunk: StreamEvent, h: StreamHandlers) {
           const sender = send()
           if (!sender) return
           sender({ type: 'browser_cli_response', ...resp })
+        },
+      })
+      return
+    case 'app_capture_approval_needed':
+      publishAppCaptureEvent({
+        kind: 'approval',
+        sessionId: String(chunk.session_id ?? ''),
+        summary: String(chunk.summary ?? 'screenshot SurgicalAI'),
+        reply: (resp) => {
+          const sender = send()
+          if (!sender) return
+          sender({ type: 'app_capture_cli_response', ...resp })
         },
       })
       return

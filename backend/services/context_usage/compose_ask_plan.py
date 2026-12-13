@@ -128,6 +128,14 @@ def evaluate_ask_plan_gates(
         except Exception:
             _browser_agent_tools = False
 
+    _screenshot_app_tools = False
+    if not _ask_plan_is_ollama:
+        try:
+            from services.app_capture.gate import screenshot_app_available as _sa_on
+            _screenshot_app_tools = bool(_sa_on(user_id, chat_model))
+        except Exception:
+            _screenshot_app_tools = False
+
     _process_tools = False
     if _repo_tools and not _ask_plan_is_ollama:
         try:
@@ -146,6 +154,7 @@ def evaluate_ask_plan_gates(
         _ask_plan_has_files or _gh_nat_enabled or _aws_connected
         or _oa_search_enabled or _ask_plan_mcp or _repo_tools or _local_tools
         or _process_tools or _ask_plan_sheet_enabled or _browser_agent_tools
+        or _screenshot_app_tools
     )
     _plans_tools = False
     if user_id and not _ask_plan_is_ollama:
@@ -182,6 +191,7 @@ def evaluate_ask_plan_gates(
         "git_tools": _git_tools,
         "local_tools": _local_tools,
         "browser_agent_tools": _browser_agent_tools,
+        "screenshot_app_tools": _screenshot_app_tools,
         "process_tools": _process_tools,
         "ask_plan_sheet_enabled": _ask_plan_sheet_enabled,
         "plans_tools": _plans_tools,
@@ -233,6 +243,7 @@ def build_ask_plan_system_and_messages(
         or gates["oa_search_enabled"] or gates["ask_plan_mcp"] or gates["repo_tools"]
         or gates["local_tools"] or gates["process_tools"]
         or gates["ask_plan_sheet_enabled"] or gates["browser_agent_tools"]
+        or gates.get("screenshot_app_tools")
     )
 
     system_parts = [CHAT_PERSONA]
@@ -302,6 +313,7 @@ def build_ask_plan_system_and_messages(
             process_enabled=gates["process_tools"],
             sheet_enabled=gates["ask_plan_sheet_enabled"],
             browser_agent_enabled=gates["browser_agent_tools"],
+            screenshot_app_enabled=bool(gates.get("screenshot_app_tools")),
             plans_enabled=gates["plans_tools"],
         ))
 

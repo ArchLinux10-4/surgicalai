@@ -6,6 +6,7 @@ import { AwsTerminalDock } from './AwsTerminalDock'
 import { LocalTerminalDock } from './LocalTerminalDock'
 import { ProcessDock } from './ProcessDock'
 import { BrowserAgentDock } from './BrowserAgentDock'
+import { AppCaptureDock } from './AppCaptureDock'
 import { GitTerminalDock } from './GitTerminalDock'
 import { McpApprovalCard } from './McpApprovalCard'
 import { PreviewProbe } from './PreviewProbe'
@@ -123,7 +124,7 @@ export function Layout() {
   const asideWidth = sidebarPinned ? sidebarWidth : SIDEBAR_RAIL_PX
 
   return (
-    <div className="flex flex-1 overflow-hidden">
+    <div className="flex flex-1 overflow-hidden" data-app-root>
       <ImageStudio />
       {/* Sidebar — resizable between SIDEBAR_MIN_PX and SIDEBAR_MAX_PX when pinned open, collapses to the icon rail otherwise */}
       <aside
@@ -194,6 +195,7 @@ export function Layout() {
       <AwsTerminalDock />
       <ProcessDock />
       <BrowserAgentDock />
+      <AppCaptureDock />
       </div>
     </div>
   )
