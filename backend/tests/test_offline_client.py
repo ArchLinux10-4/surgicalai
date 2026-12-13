@@ -13,6 +13,7 @@ if str(_BACKEND) not in sys.path:
 import services.offline.offline_client as oc
 from services.offline.offline_client import ThinkStripper, _strip_think, ollama_request_options
 from services.offline.offline_prompts import (
+    OFFLINE_ASK_SYSTEM,
     OFFLINE_CHAT_SYSTEM,
     OFFLINE_EDIT_SYSTEM,
     OFFLINE_UNRESTRICTED_HINT,
@@ -89,6 +90,8 @@ def test_think_stripper_passthrough_and_trailing_lt():
 def test_offline_system_prompts():
     assert offline_system("chat", "qwen2.5-coder:7b") == OFFLINE_CHAT_SYSTEM
     assert offline_system("edit", "qwen2.5-coder:7b") == OFFLINE_EDIT_SYSTEM
+    assert offline_system("ask", "qwen2.5-coder:7b") == OFFLINE_ASK_SYSTEM
+    assert offline_system("plan", "qwen2.5-coder:7b") == OFFLINE_ASK_SYSTEM
     hint = offline_system("chat", UNCENSORED)
     assert OFFLINE_UNRESTRICTED_HINT in hint
     assert is_uncensored("hf.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF:Q4_K_M")

@@ -13,6 +13,12 @@ Evidence-based design (see OFFLINE_MODE.md):
   - No agent mode / multi-step task planning — out of scope by design.
 """
 
+OFFLINE_ASK_SYSTEM = """You are a helpful local assistant running fully offline.
+Answer the user's question in clear conversational prose. This is general Q&A —
+do not assume they want code changes, file rewrites, or a coding task unless they
+explicitly ask. If files or tools are available, use them only when needed to
+answer accurately. Do not invent file edits or SEARCH/REPLACE blocks."""
+
 OFFLINE_CHAT_SYSTEM = """You are a helpful local coding assistant running fully offline.
 Answer the user's question directly and concisely. If code is attached, you may
 reference it, but do not rewrite files unless explicitly asked to."""
@@ -44,7 +50,13 @@ OFFLINE_UNRESTRICTED_HINT = (
 
 
 def offline_system(kind: str, model: str) -> str:
-    base = OFFLINE_EDIT_SYSTEM if kind == "edit" else OFFLINE_CHAT_SYSTEM
+    k = (kind or "chat").strip().lower()
+    if k == "edit":
+        base = OFFLINE_EDIT_SYSTEM
+    elif k in ("ask", "plan"):
+        base = OFFLINE_ASK_SYSTEM
+    else:
+        base = OFFLINE_CHAT_SYSTEM
     from .ollama_models import is_uncensored
 
     return f"{base}\n\n{OFFLINE_UNRESTRICTED_HINT}" if is_uncensored(model) else base

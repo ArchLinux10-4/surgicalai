@@ -25,6 +25,7 @@ from .offline_client import (
     ollama_chat_once,
     OfflineModelError,
     get_offline_config,
+    _strip_think,
 )
 from .offline_prompts import (
     FILE_REWRITE_START,
@@ -41,9 +42,36 @@ except Exception:  # pragma: no cover - _dlog is best-effort logging only
     def _dlog(event: str, **kwargs):
         print(f"[offline_dlog] {event} {kwargs}")
 
+try:
+    from services.pipeline.file_requests import _clean_history_content
+except Exception:  # pragma: no cover
+    def _clean_history_content(content: str) -> str:
+        return (content or "").strip()
+
+
+_HISTORY_WINDOW = 20
+_PLAIN_CHAT_FILE_MAX_CHARS = 24_000
+
 
 def _sse(obj: dict) -> str:
     return "data: " + json.dumps(obj) + "\n\n"
+
+
+def _normalize_offline_mode(mode: str | None) -> str:
+    """UI mode for offline. Plan is treated as Ask (degraded upstream)."""
+    m = (mode or "edit").strip().lower()
+    if m == "plan":
+        return "ask"
+    if m not in ("ask", "edit", "agent"):
+        return "edit"
+    return m
+
+
+def _system_kind_for_chat(mode: str) -> str:
+    """System prompt kind for chat/tool turns (not whole-file rewrite)."""
+    if mode == "ask":
+        return "ask"
+    return "chat"
 
 
 def _pick_target_file(session_files: list, user_request: str) -> Optional[dict]:
@@ -73,6 +101,101 @@ def _looks_like_edit_request(user_request: str) -> bool:
     return any(cue in lowered for cue in edit_cues)
 
 
+def _history_turn_content(role: str, content: str) -> str:
+    text = _clean_history_content(content or "")
+    if role == "assistant":
+        text = _strip_think(text).strip()
+    return text
+
+
+def _append_history_window(
+    messages: list,
+    conversation_history: list,
+    user_request: str,
+) -> None:
+    """
+    Append recent user/assistant turns. chat.py already inserts the current
+    user message before loading history, so do not double-append the same text.
+    """
+    window = list(conversation_history or [])[-_HISTORY_WINDOW:]
+    for turn in window:
+        role = (turn.get("role") or "user").strip().lower()
+        if role not in ("user", "assistant"):
+            continue
+        content = _history_turn_content(role, turn.get("content") or "")
+        if not content:
+            continue
+        messages.append({"role": role, "content": content})
+
+    req = (user_request or "").strip()
+    if not req:
+        return
+    last = messages[-1] if messages else None
+    if last and last.get("role") == "user" and (last.get("content") or "").strip() == req:
+        return
+    messages.append({"role": "user", "content": req})
+
+
+def _files_full_block(session_files: list) -> str:
+    file_parts = []
+    total_chars = 0
+    for f in session_files:
+        fname = f.get("filename", "file")
+        content = f.get("content", "")
+        if total_chars + len(content) > _PLAIN_CHAT_FILE_MAX_CHARS:
+            remaining = max(0, _PLAIN_CHAT_FILE_MAX_CHARS - total_chars)
+            if remaining > 200:
+                content = content[:remaining] + (
+                    f"\n... [truncated — {len(f.get('content', '')) - remaining} more chars]"
+                )
+            else:
+                file_parts.append(f"--- {fname} --- (skipped, context budget exhausted)")
+                continue
+        file_parts.append(f"--- {fname} ---\n{content}\n--- end {fname} ---")
+        total_chars += len(content)
+    return "\n\n".join(file_parts)
+
+
+def _files_index_block(session_files: list) -> str:
+    index_lines = [
+        f"- {f.get('filename', 'file')} ({len((f.get('content') or '').splitlines())} lines)"
+        for f in session_files
+    ]
+    return "Attached files (index only):\n" + "\n".join(index_lines)
+
+
+def build_offline_messages(
+    *,
+    mode: str,
+    user_request: str,
+    conversation_history: list,
+    session_summary: str = "",
+    project_memory: str = "",
+    session_files: list | None = None,
+    cfg_model: str,
+    files_as_index: bool = False,
+) -> list:
+    """
+    Shared Ollama /api/chat messages builder: system → memory/summary/files →
+    cleaned history window → current user turn once.
+    """
+    kind = _system_kind_for_chat(_normalize_offline_mode(mode))
+    messages = [{"role": "system", "content": offline_system(kind, cfg_model)}]
+    if project_memory:
+        messages.append({"role": "system", "content": f"Team conventions/memory:\n{project_memory}"})
+    if session_summary:
+        messages.append({"role": "system", "content": f"Earlier conversation summary:\n{session_summary}"})
+    if session_files:
+        if files_as_index:
+            messages.append({"role": "system", "content": _files_index_block(session_files)})
+        else:
+            files_block = _files_full_block(session_files)
+            if files_block:
+                messages.append({"role": "system", "content": f"Attached files:\n\n{files_block}"})
+    _append_history_window(messages, conversation_history, user_request)
+    return messages
+
+
 async def run_offline_stream(
     *,
     session_files: list,
@@ -82,6 +205,7 @@ async def run_offline_stream(
     project_memory: str = "",
     session_summary: str = "",
     user_id: str = "",
+    mode: str = "edit",
 ) -> AsyncIterator[str]:
     """
     Drop-in-shaped generator matching the SSE vocabulary the frontend already
@@ -89,8 +213,10 @@ async def run_offline_stream(
     """
     cfg = get_offline_config()
     tool_model = tools_supported(cfg["model"])
+    offline_mode = _normalize_offline_mode(mode)
     target_file = None
-    if session_files and _looks_like_edit_request(user_request):
+    # Ask never takes the whole-file rewrite path (even with edit-sounding wording).
+    if offline_mode != "ask" and session_files and _looks_like_edit_request(user_request):
         target_file = _pick_target_file(session_files, user_request)
     if tool_model and asks_for_new_file(user_request):
         target_file = None
@@ -100,16 +226,20 @@ async def run_offline_stream(
             async for evt in _run_offline_edit(target_file, user_request, session_id, user_id):
                 yield evt
         elif tool_model:
-            msgs = _build_offline_tool_messages(
-                user_request,
-                conversation_history,
-                session_summary,
-                project_memory,
-                session_files,
-                cfg["model"],
+            # Tool loop: ask → read tools; edit/agent → edit allowlist + write_new_file.
+            loop_mode = "ask" if offline_mode == "ask" else "edit"
+            msgs = build_offline_messages(
+                mode=offline_mode,
+                user_request=user_request,
+                conversation_history=conversation_history,
+                session_summary=session_summary,
+                project_memory=project_memory,
+                session_files=session_files,
+                cfg_model=cfg["model"],
+                files_as_index=True,
             )
             async for evt in run_local_tool_loop(
-                mode="edit",
+                mode=loop_mode,
                 messages=msgs,
                 session_files=session_files or [],
                 session_id=session_id,
@@ -121,6 +251,7 @@ async def run_offline_stream(
             async for evt in _run_offline_chat(
                 user_request, conversation_history, session_summary, project_memory, session_id, user_id,
                 session_files=session_files,
+                mode=offline_mode,
             ):
                 yield evt
     except OfflineModelError as e:
@@ -132,34 +263,6 @@ async def run_offline_stream(
     yield _sse({"type": "done"})
 
 
-def _build_offline_tool_messages(
-    user_request: str,
-    conversation_history: list,
-    session_summary: str,
-    project_memory: str,
-    session_files: list | None,
-    cfg_model: str,
-) -> list:
-    messages = [{"role": "system", "content": offline_system("chat", cfg_model)}]
-    if project_memory:
-        messages.append({"role": "system", "content": f"Team conventions/memory:\n{project_memory}"})
-    if session_summary:
-        messages.append({"role": "system", "content": f"Earlier conversation summary:\n{session_summary}"})
-    if session_files:
-        index_lines = [
-            f"- {f.get('filename', 'file')} ({len((f.get('content') or '').splitlines())} lines)"
-            for f in session_files
-        ]
-        messages.append({
-            "role": "system",
-            "content": "Attached files (index only):\n" + "\n".join(index_lines),
-        })
-    for turn in conversation_history[-20:]:
-        messages.append({"role": turn.get("role", "user"), "content": turn.get("content", "")})
-    messages.append({"role": "user", "content": user_request})
-    return messages
-
-
 async def _run_offline_chat(
     user_request: str,
     conversation_history: list,
@@ -168,31 +271,19 @@ async def _run_offline_chat(
     session_id: str,
     user_id: str,
     session_files: list | None = None,
+    mode: str = "edit",
 ) -> AsyncIterator[str]:
     cfg_model = get_offline_config()["model"]
-    messages = [{"role": "system", "content": offline_system("chat", cfg_model)}]
-    if project_memory:
-        messages.append({"role": "system", "content": f"Team conventions/memory:\n{project_memory}"})
-    if session_summary:
-        messages.append({"role": "system", "content": f"Earlier conversation summary:\n{session_summary}"})
-    if session_files:
-        file_parts = []
-        total_chars = 0
-        max_chars = 24_000
-        for f in session_files:
-            fname = f.get("filename", "file")
-            content = f.get("content", "")
-            if total_chars + len(content) > max_chars:
-                remaining = max(0, max_chars - total_chars)
-                if remaining > 200:
-                    content = content[:remaining] + f"\n... [truncated — {len(f.get('content', '')) - remaining} more chars]"
-                else:
-                    file_parts.append(f"--- {fname} --- (skipped, context budget exhausted)")
-                    continue
-            file_parts.append(f"--- {fname} ---\n{content}\n--- end {fname} ---")
-            total_chars += len(content)
-        files_block = "\n\n".join(file_parts)
-        messages.append({"role": "system", "content": f"Attached files:\n\n{files_block}"})
+    messages = build_offline_messages(
+        mode=mode,
+        user_request=user_request,
+        conversation_history=conversation_history,
+        session_summary=session_summary,
+        project_memory=project_memory,
+        session_files=session_files,
+        cfg_model=cfg_model,
+        files_as_index=False,
+    )
 
     _dlog("offline_chat_start", session_id=session_id, user_id=user_id, msg_len=len(user_request))
 

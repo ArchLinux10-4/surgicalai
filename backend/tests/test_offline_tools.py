@@ -319,6 +319,7 @@ def test_offline_routing_new_file_vs_rewrite(monkeypatch):
         user_request="fix the bug",
         conversation_history=[],
         session_id="s",
+        mode="edit",
     )))
     assert calls == {"edit": 1, "loop": 0, "chat": 0}
 
@@ -327,6 +328,7 @@ def test_offline_routing_new_file_vs_rewrite(monkeypatch):
         user_request="add a new file for tests",
         conversation_history=[],
         session_id="s",
+        mode="edit",
     )))
     assert calls["loop"] == 1
 
