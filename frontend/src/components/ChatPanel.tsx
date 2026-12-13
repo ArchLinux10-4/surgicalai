@@ -28,7 +28,7 @@ import { PlanSearchPopover } from './plan/PlanSearchPopover'
 import { PlanSplit } from './plan/PlanWorkspace'
 import { AgentTimeline } from './plan/AgentTimeline'
 import { focusPlanSession } from '../lib/openPlan'
-import { planTabAfterSessionSwitch } from '../lib/planView'
+import { planTabAfterSessionSwitch, showBuildLiveStack } from '../lib/planView'
 import { usePlanTabPersistence } from './plan/usePlanTabPersistence'
 import { emptyPlanSlice, sliceFromPayload } from '../lib/planSlices'
 import { ChangesStatusBar } from './ChangesStatusBar'
@@ -3446,7 +3446,7 @@ export function ChatPanel() {
                 <InlineDiffCard result={provisionalEdits[activeSessions]} sessionId={activeSessions} />
               </div>
             )}
-            {view !== 'plan' ? <BuildLiveStack sessionId={activeSessions} isStreaming={isStreaming} /> : null}
+            {showBuildLiveStack(view, isStreaming) ? <BuildLiveStack sessionId={activeSessions} isStreaming={isStreaming} /> : null}
             {isStreaming && view === 'plan' ? (
               <AgentTimeline sessionId={activeSessions || ''} content={streamingMessage} />
             ) : null}

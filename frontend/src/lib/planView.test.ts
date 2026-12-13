@@ -4,6 +4,7 @@ import {
   isPlanViewActive,
   planTabAfterSessionSwitch,
   reduceSidebarPlan,
+  showBuildLiveStack,
   type SidebarPlanState,
 } from './planView.ts'
 
@@ -55,4 +56,13 @@ test('a manual pin change while in plan view cancels restore', () => {
   assert.equal(user.state.autoCollapsed, false)
   const leave = reduceSidebarPlan(user.state, { type: 'plan-leave' })
   assert.equal(leave.setPinned, null)
+})
+
+test('plan view shows the build cards when no chat turn drives the timeline', () => {
+  assert.equal(showBuildLiveStack('chat', false), true)
+  assert.equal(showBuildLiveStack('chat', true), true)
+  // Plan Build button: nothing is streaming in chat, cards must still show.
+  assert.equal(showBuildLiveStack('plan', false), true)
+  // A chat turn in plan view already renders the cards inside AgentTimeline.
+  assert.equal(showBuildLiveStack('plan', true), false)
 })
