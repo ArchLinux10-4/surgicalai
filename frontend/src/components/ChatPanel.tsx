@@ -17,6 +17,10 @@ import { PickedElementsTray } from './PickedElementsTray'
 import { CollapseHint, ComposerPastedTray, UserMessageBody } from './PastedBlocks'
 import { QueuedMessagesTray } from './QueuedMessagesTray'
 import { ChatCostChip } from './ChatCostChip'
+import Check from '@mui/icons-material/Check'
+import CloseFullscreen from '@mui/icons-material/CloseFullscreen'
+import KeyboardArrowDown from '@mui/icons-material/KeyboardArrowDown'
+import OpenInFull from '@mui/icons-material/OpenInFull'
 import { messageTitle, newPastedId, parsePastedBlocks, serializePastedBlocks, shouldPillPaste, stripPastedMarkers, pastedTotalChars, PASTE_WARN_CHARS, type PastedBlock } from '../lib/pastedBlocks'
 import type { SteerQueueItem } from '../stores/appStore'
 
@@ -1159,6 +1163,7 @@ export function ChatPanel() {
     api.repositories.list(true).then(setRepositories).catch(() => {})
   }, [localInstall, setRepositories])
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
+  const composerModeButtonRef = useRef<HTMLButtonElement>(null)
   // Dismissible Agent+non-Claude warning banner — resets whenever the mode or
   // architect model changes, so it can't stay hidden after the condition that
   // triggered it changes again.
@@ -3566,17 +3571,6 @@ export function ChatPanel() {
         />
         {shouldPillPaste(input) && <CollapseHint onCollapse={collapseToPill} />}
 
-        {/* Persistent mode chip — hidden in the plan pane, where the composer toolbar still has the mode menu. */}
-        {view !== 'plan' && <div className="mb-1.5 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setModeMenuOpen((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${MODE_COLOR[effectiveMode].bg} ${MODE_COLOR[effectiveMode].text}`}
-          >
-            {(() => { const I = MODE_META[effectiveMode].icon; return <I sx={{ fontSize: 11 }} /> })()}
-            {MODE_META[effectiveMode].label} Mode
-          </button>
-        </div>}
 
         {agentRequiresClaudeForCurrentModel && !agentClaudeNoticeDismissed && (
           <div className="mb-1.5 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-1.5 animate-slide-up">
@@ -3594,18 +3588,37 @@ export function ChatPanel() {
           </div>
         )}
 
-        {/* Unified input pill — Claude/Tasklet style */}
-        <div className={`relative flex flex-col bg-surface/80 border rounded-2xl shadow-lg shadow-black/20 focus-within:shadow-accent/5 transition-all ${
+        <div aria-label="Message composer" role="group" className={`relative flex min-w-0 flex-col rounded-xl border bg-surface shadow-lg shadow-black/10 transition-colors focus-within:ring-1 focus-within:ring-accent/30 ${
           effectiveMode !== 'edit' ? MODE_COLOR[effectiveMode].border : 'border-border/80 focus-within:border-border'
         }`}>
-          <button
-            type="button"
-            onClick={() => setIsComposerExpanded(prev => !prev)}
-            className="absolute top-2 right-2 z-10 h-6 px-2 rounded-md text-[10px] font-medium text-muted/60 hover:text-ink/80 hover:bg-overlay/60 transition-colors flex items-center gap-1"
-            title={isComposerExpanded ? 'Collapse input' : 'Expand input'}
-          >
-            {isComposerExpanded ? '⤡ Collapse' : '⤢ Expand'}
-          </button>
+          <div className="flex min-w-0 items-start justify-between gap-1 rounded-t-xl border-b border-border-sub bg-base/30 px-2 py-1">
+            <div aria-label="Workspace context" role="group" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 [&:not(:has(button))]:invisible">
+              <span className="pl-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">Workspace</span>
+              <div className="min-w-0 max-w-full empty:hidden [&>button]:h-auto [&>button]:min-h-8 [&>button]:max-w-full [&>button]:py-1 [&>button]:text-left [&>button]:font-semibold [&>button]:text-ink [&>button>svg]:shrink-0 [&>button>span]:line-clamp-2 [&>button>span]:whitespace-normal [&>button>span]:[overflow-wrap:anywhere]">
+                <RepoChip sessionId={activeSessions} variant="desktop" />
+              </div>
+              <div className="min-w-0 max-w-full empty:hidden [&>div>button]:h-auto [&>div>button]:min-h-8 [&>div>button]:max-w-full [&>div>button]:py-1 [&>div>button]:text-left [&>div>button>span.truncate]:line-clamp-2 [&>div>button>span.truncate]:whitespace-normal [&>div>button>span.truncate]:[overflow-wrap:anywhere] [&>div>button>span.truncate]:text-clip">
+                <GitHubBranchChip
+                  sessionId={activeSessions}
+                  disabled={isStreaming || isCompacting}
+                  variant="desktop"
+                />
+              </div>
+              <ProcessesChip sessionId={activeSessions} variant="desktop" />
+              <ProjectPreviewChip sessionId={activeSessions} />
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsComposerExpanded(prev => !prev)}
+              aria-expanded={isComposerExpanded}
+              aria-controls="chat-composer-input"
+              className="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted transition-colors hover:bg-overlay hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+              title={isComposerExpanded ? 'Collapse input' : 'Expand input'}
+            >
+              {isComposerExpanded ? <CloseFullscreen sx={{ fontSize: 13 }} /> : <OpenInFull sx={{ fontSize: 13 }} />}
+              {isComposerExpanded ? 'Collapse' : 'Expand'}
+            </button>
+          </div>
           <ComposerPastedTray
             blocks={pastedBlocks}
             warn={pastedTotalChars(pastedBlocks) >= PASTE_WARN_CHARS}
@@ -3624,7 +3637,9 @@ export function ChatPanel() {
           />
           <PickedElementsTray />
           <textarea
+            id="chat-composer-input"
             data-testid="chat-composer"
+            aria-label="Message"
             ref={textareaRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -3648,15 +3663,40 @@ export function ChatPanel() {
               el.style.height = Math.min(el.scrollHeight, maxHeight) + 'px'
             }}
             style={{ maxHeight: isComposerExpanded ? 480 : 200 }}
-            className="w-full bg-transparent text-sm text-ink placeholder:text-muted/70 resize-none px-4 pr-16 pt-3 pb-2 focus:outline-none leading-relaxed font-[inherit] min-h-[44px] max-h-[200px] overflow-y-auto"
+            className="w-full resize-none overflow-y-auto bg-transparent px-3.5 pb-2.5 pt-3 text-sm leading-relaxed text-ink placeholder:text-muted focus:outline-none font-[inherit] min-h-[60px] max-h-[200px]"
           />
-          {/* Bottom toolbar — flex row below textarea, never overlaps */}
-          <div className={`flex items-center justify-between px-2 pb-2 ${view === 'plan' ? 'flex-wrap gap-y-1' : ''}`}>
-            <div className={`flex items-center gap-1 ${view === 'plan' ? 'flex-wrap' : ''}`}>
+          <div className="relative flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-border-sub px-2 py-1.5"
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape' || !modeMenuOpen) return
+              e.stopPropagation()
+              setModeMenuOpen(false)
+              composerModeButtonRef.current?.focus()
+            }}
+          >
+            <div role="group" aria-label="Mode and message tools" className="flex min-w-0 flex-wrap items-center gap-1">
+              {/* Keep the former chat/browser mode chip's availability during a run. */}
               <button
+                ref={composerModeButtonRef}
+                type="button"
+                onClick={() => setModeMenuOpen(o => !o)}
+                disabled={view === 'plan' && (isStreaming || isCompacting)}
+                aria-label={`Chat mode: ${MODE_META[effectiveMode].label}`}
+                aria-expanded={modeMenuOpen}
+                aria-controls={modeMenuOpen ? 'chat-mode-options' : undefined}
+                title="Choose how the assistant responds"
+                className={`flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold transition-colors hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40 ${MODE_COLOR[effectiveMode].bg} ${MODE_COLOR[effectiveMode].text} ${MODE_COLOR[effectiveMode].border}`}
+              >
+                {(() => { const I = MODE_META[effectiveMode].icon; return <I sx={{ fontSize: 15 }} /> })()}
+                {MODE_META[effectiveMode].label}
+                <KeyboardArrowDown sx={{ fontSize: 14 }} />
+              </button>
+              <span aria-hidden="true" className="mx-0.5 h-5 w-px shrink-0 bg-border" />
+              <button
+                type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="h-8 w-8 rounded-lg text-muted/70 hover:text-ink/80 hover:bg-overlay/60 transition-colors flex items-center justify-center"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-overlay hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
                 title="Attach files"
+                aria-label="Attach files"
               >
                 <AttachFile sx={{ fontSize: 15 }} />
               </button>
@@ -3689,35 +3729,14 @@ export function ChatPanel() {
                   Web
                 </button>
               )}
-              <RepoChip sessionId={activeSessions} variant="desktop" />
-              <GitHubBranchChip
-                sessionId={activeSessions}
-                disabled={isStreaming || isCompacting}
-                variant="desktop"
-              />
-              <ProcessesChip sessionId={activeSessions} variant="desktop" />
-              <ProjectPreviewChip sessionId={activeSessions} />
-              {/* Mode selector — Edit (default) | Ask | Plan | Agent */}
-              <div className="relative">
-                <button
-                  onClick={() => setModeMenuOpen(o => !o)}
-                  disabled={isStreaming || isCompacting}
-                  title="Choose how the assistant responds"
-                  className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-40 ${
-                    effectiveMode !== 'edit'
-                      ? `${MODE_COLOR[effectiveMode].bg} ${MODE_COLOR[effectiveMode].text} hover:brightness-110`
-                      : 'text-muted/70 hover:text-ink/80 hover:bg-overlay/60'
-                  }`}
-                >
-                  {(() => { const I = MODE_META[effectiveMode].icon; return <I sx={{ fontSize: 14 }} /> })()}
-                  {MODE_META[effectiveMode].label}
-                  <span className="text-[9px] opacity-60 leading-none">▾</span>
-                </button>
-                {modeMenuOpen && (
+              {modeMenuOpen && (
                   <>
-                    {/* click-outside backdrop */}
-                    <div className="fixed inset-0 z-40" onClick={() => setModeMenuOpen(false)} />
-                    <div className="absolute bottom-full left-0 mb-2 w-64 p-1.5 rounded-xl bg-surface border border-border/80 shadow-xl shadow-black/40 z-50">
+                    <div aria-hidden="true" className="fixed inset-0 z-40" onClick={() => setModeMenuOpen(false)} />
+                    <div id="chat-mode-options" role="group" aria-labelledby="chat-mode-title" className="absolute bottom-full left-2 right-2 z-50 mb-2 max-h-[48vh] max-w-[18rem] overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-xl shadow-black/25">
+                      <div className="border-b border-border px-2 py-1.5">
+                        <h3 id="chat-mode-title" className="text-xs font-semibold text-ink">Chat mode</h3>
+                        <p className="text-[11px] text-muted">Choose how Surgical AI responds.</p>
+                      </div>
                       {isOffline && (
                         <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-2 mb-1 border-b border-border/50">
                           <Bolt sx={{ fontSize: 14 }} className="text-amber-400" />
@@ -3727,28 +3746,36 @@ export function ChatPanel() {
                           </span>
                         </div>
                       )}
-                      {availableModes.map(m => {
-                        const meta = MODE_META[m]
-                        const color = MODE_COLOR[m]
-                        const I = meta.icon
-                        const active = effectiveMode === m
-                        return (
-                          <button
-                            key={m}
-                            onClick={() => { selectChatMode(m); setModeMenuOpen(false) }}
-                            className={`w-full text-left px-2.5 py-2 rounded-lg flex items-start gap-2 transition-colors ${
-                              active ? color.bg : 'hover:bg-overlay/60'
-                            }`}
-                          >
-                            <I sx={{ fontSize: 15 }} className={active ? `${color.text} mt-0.5` : 'text-muted mt-0.5'} />
-                            <span className="flex-1 min-w-0">
-                              <span className={`block text-xs font-semibold ${active ? color.text : 'text-ink'}`}>{meta.label}</span>
-                              <span className="block text-[11px] text-muted leading-snug">{meta.desc}</span>
-                            </span>
-                            {active && <span className={`w-1.5 h-1.5 rounded-full ${color.dot} mt-1.5 shrink-0`} />}
-                          </button>
-                        )
-                      })}
+                      {([
+                        { label: 'No code changes', modes: ['ask', 'plan'] },
+                        { label: 'Implementation', modes: ['edit', 'agent'] },
+                      ] satisfies { label: string; modes: ChatMode[] }[]).map(group => (
+                        <div key={group.label} role="group" aria-label={group.label} className="py-1 [&+div]:border-t [&+div]:border-border-sub">
+                          <p className="px-2 pb-0.5 pt-1 text-[10px] font-semibold uppercase tracking-wider text-muted">{group.label}</p>
+                          {group.modes.filter(m => availableModes.includes(m)).map(m => {
+                            const { icon: I, label, desc } = MODE_META[m]
+                            const active = effectiveMode === m
+                            const color = MODE_COLOR[m]
+                            return (
+                              <button
+                                key={m}
+                                type="button"
+                                aria-pressed={active}
+                                autoFocus={active}
+                                onClick={() => { selectChatMode(m); setModeMenuOpen(false); composerModeButtonRef.current?.focus() }}
+                                className={`flex w-full items-start gap-2 rounded-md border px-2 py-1.5 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent ${active ? `${color.bg} ${color.border}` : 'border-transparent hover:bg-overlay'}`}
+                              >
+                                <I sx={{ fontSize: 15 }} className={`mt-0.5 shrink-0 ${active ? color.text : 'text-muted'}`} />
+                                <span className="min-w-0 flex-1">
+                                  <span className={`block text-xs font-semibold ${active ? color.text : 'text-ink'}`}>{label}</span>
+                                  <span className="block text-[11px] leading-snug text-muted">{desc}</span>
+                                </span>
+                                {active && <Check sx={{ fontSize: 14 }} className={`mt-0.5 shrink-0 ${color.text}`} />}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ))}
                       {isOffline && (
                         <>
                           <div className="mt-1 pt-1 border-t border-border/50">
@@ -3781,14 +3808,13 @@ export function ChatPanel() {
                       )}
                     </div>
                   </>
-                )}
-              </div>
+              )}
               <span className="text-[11px] text-faint ml-1 select-none">
                 {hasFiles ? `${sessionFiles.length} file${sessionFiles.length > 1 ? 's' : ''} in this chat` : ''}
               </span>
             </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] text-faint mr-1 select-none">⌘↵</span>
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              <span className="mr-1 hidden select-none text-[11px] text-muted md:inline">⌘↵</span>
               {isStreaming && (
                 <button
                   onClick={() => {
@@ -3829,16 +3855,17 @@ export function ChatPanel() {
               )}
               {!isStreaming && (
                 <button
+                  type="button"
                   onClick={() => handleSend()}
                   disabled={(!input.trim() && pastedBlocks.length === 0) || isCompacting}
-                  className={`h-8 w-8 rounded-lg flex items-center justify-center transition-all ${
+                  className={`flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${
                     (!input.trim() && pastedBlocks.length === 0) || isCompacting
-                      ? 'text-faint cursor-not-allowed'
-                      : 'bg-accent text-white hover:bg-accent active:scale-95 shadow-sm shadow-accent/25'
+                      ? 'cursor-not-allowed border-border bg-overlay/60 text-muted'
+                      : 'border-transparent bg-accent text-white hover:bg-accent/90 active:scale-95'
                   }`}
                   title="Send message"
                 >
-                  <Send sx={{ fontSize: 14 }} />
+                  Send <Send sx={{ fontSize: 13 }} />
                 </button>
               )}
             </div>
