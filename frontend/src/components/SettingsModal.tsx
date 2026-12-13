@@ -15,7 +15,9 @@ import { AwsConnectModal, shortAwsCli } from './AwsConnectModal'
 import { McpPanel } from './McpPanel'
 import { RepositoryManager } from './Repositories'
 import { ProcessSettingsSection } from './ProcessSettingsSection'
-import { AttachMoney, BugReport, CheckCircle, Close, Code, DarkMode, ErrorOutline, FolderOpen, GitHub, Group, InfoOutlined, LightMode, Lock, Memory, OpenInNew, Psychology, Tune, Visibility, VisibilityOff, VpnKey } from '@mui/icons-material';
+import MenuItem from '@mui/material/MenuItem'
+import MuiSelect from '@mui/material/Select'
+import { AttachMoney, BugReport, CheckCircle, ChevronRight, Close, Code, Computer, DarkMode, ErrorOutline, FactCheck, FolderOpen, GitHub, Group, InfoOutlined, Language, LightMode, Lock, Memory, Menu, OpenInNew, Psychology, Terminal, Tune, Visibility, VisibilityOff, VpnKey } from '@mui/icons-material';
 
 type Tab = 'api' | 'models' | 'workspace' | 'editor' | 'users' | 'github' | 'vercel' | 'aws' | 'railway' | 'mcp' | 'security' | 'debug'
 
@@ -34,10 +36,23 @@ const TABS: { id: Tab; icon: React.ReactNode; label: string }[] = [
   { id: 'debug',     icon: <BugReport sx={{ fontSize: 14 }} />,   label: 'Debug Logs' },
 ]
 
+const SETTINGS_GROUPS: { label: string; tabs: Tab[] }[] = [
+  { label: 'Workspace', tabs: ['models', 'workspace', 'editor'] },
+  { label: 'Connections', tabs: ['api', 'github', 'vercel', 'aws', 'railway', 'mcp'] },
+  { label: 'Administration', tabs: ['users', 'security', 'debug'] },
+]
+
+const modelCard = 'min-w-0 rounded-xl border border-border bg-overlay/55 px-4 py-3.5'
+const modelRow = 'mt-2 flex flex-row-reverse items-start justify-between gap-3 border-t border-border/70 pt-2.5 [&>div]:min-w-0'
+const modelSwitch = 'mt-0.5 h-5 w-9 shrink-0 appearance-none rounded-full border border-border bg-surface bg-[radial-gradient(circle_at_9px_center,rgb(var(--c-muted))_6px,transparent_6.5px)] checked:border-accent checked:bg-accent checked:bg-[radial-gradient(circle_at_calc(100%-9px)_center,rgb(var(--c-base))_6px,transparent_6.5px)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent forced-colors:appearance-auto'
+
 export function SettingsModal() {
   const { settingsOpen, setSettingsOpen, settings, setSettings, settingsInitialTab, setSettingsInitialTab } = useAppStore()
   const { user } = useAuthStore()
   const [tab, setTab] = useState<Tab>('api')
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const mobileNavButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => { setMobileNavOpen(false) }, [settingsOpen, tab])
   useEffect(() => {
     if (settingsOpen && settingsInitialTab) {
       setTab(settingsInitialTab as Tab)
@@ -549,43 +564,67 @@ export function SettingsModal() {
     >
       <div
         className="bg-surface border border-border rounded-2xl flex flex-col shadow-modal animate-slide-up
-          w-[580px] max-h-[85vh]
-          max-sm:w-full max-sm:h-full max-sm:max-h-full max-sm:rounded-none max-sm:border-0"
+          w-[900px] max-w-[calc(100%_-_2rem)] h-[min(810px,90dvh)]
+          max-sm:w-full max-sm:max-w-none max-sm:h-[100dvh] max-sm:rounded-none max-sm:border-0"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && mobileNavOpen && mobileNavButton.current?.offsetParent) {
+            e.stopPropagation()
+            setMobileNavOpen(false)
+            mobileNavButton.current.focus()
+          }
+        }}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-border flex-shrink-0">
-          <div>
-            <div className="text-base font-bold text-ink">Settings</div>
-            <div className="text-xs text-muted mt-0.5">All data stored locally — nothing leaves your machine</div>
+        <div className="flex items-center justify-between gap-2 px-5 max-sm:px-3 py-3 border-b border-border flex-shrink-0">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="hidden sm:grid size-9 shrink-0 place-items-center rounded-lg border border-accent/30 bg-accent/10 text-accent"><Tune sx={{ fontSize: 17 }} /></span>
+            <div className="min-w-0">
+              <div className="text-base font-bold text-ink">Settings</div>
+              <div className="text-xs text-muted mt-0.5">All data stored locally — nothing leaves your machine</div>
+            </div>
           </div>
-          <button onClick={() => setSettingsOpen(false)} className="btn-icon"><Close sx={{ fontSize: 18 }} /></button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button type="button" className="btn-ghost border border-border sm:hidden" ref={mobileNavButton}
+              aria-controls="settings-category-nav" aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(!mobileNavOpen)}>
+              <Menu sx={{ fontSize: 15 }} /> Menu
+            </button>
+            <button type="button" onClick={() => setSettingsOpen(false)} className="btn-icon focus-visible:ring-2 focus-visible:ring-accent" aria-label="Close Settings"><Close sx={{ fontSize: 18 }} /></button>
+          </div>
         </div>
 
-        <div className="flex flex-1 min-h-0 overflow-hidden max-sm:flex-col">
+        <div className="relative flex flex-1 min-h-0 overflow-hidden">
           {/* Left tabs */}
-          <div className="w-36 flex-shrink-0 border-r border-border py-2
-            max-sm:w-full max-sm:border-r-0 max-sm:border-b max-sm:border-border max-sm:py-0
-            max-sm:flex max-sm:flex-row max-sm:overflow-x-auto max-sm:flex-shrink-0">
-            {TABS.filter(t => t.id !== 'debug' || user?.is_admin).map(({ id, icon, label }) => (
-              <button
-                key={id}
-                onClick={() => setTab(id)}
-                className={`w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-left transition-colors
-                  max-sm:w-auto max-sm:flex-shrink-0 max-sm:flex-col max-sm:gap-1 max-sm:px-3 max-sm:py-2.5 max-sm:text-[10px] max-sm:items-center
-                  ${tab === id
-                    ? 'bg-overlay text-ink font-semibold border-r-2 border-accent max-sm:border-r-0 max-sm:border-b-2'
-                    : 'text-muted hover:text-ink hover:bg-overlay/50'
-                  }`}
-              >
-                <span className="flex-shrink-0">{icon}</span>
-                {label}
-              </button>
+          {mobileNavOpen && <div className="absolute inset-0 z-10 bg-black/35 sm:hidden" onClick={() => setMobileNavOpen(false)} />}
+          <nav id="settings-category-nav" aria-label="Settings categories"
+            className={`w-[172px] sm:flex flex-shrink-0 flex-col gap-4 overflow-y-auto overscroll-contain border-r border-border bg-base/40 px-2.5 py-4
+              max-sm:absolute max-sm:inset-y-0 max-sm:left-0 max-sm:z-20 max-sm:w-[min(238px,85%)] max-sm:bg-surface max-sm:shadow-xl ${mobileNavOpen ? 'flex' : 'hidden'}`}>
+            {SETTINGS_GROUPS.map(({ label: group, tabs }) => (
+              <div key={group} role="group" aria-label={group}>
+                <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-widest text-muted" aria-hidden="true">{group}</div>
+                <ul className="space-y-0.5">
+                  {tabs.map(id => TABS.find(item => item.id === id)!).filter(({ id }) => id !== 'debug' || user?.is_admin).map(({ id, icon, label }) => (
+                    <li key={id}>
+                      <button type="button" onClick={() => {
+                        setTab(id)
+                        setMobileNavOpen(false)
+                        if (mobileNavButton.current?.offsetParent) mobileNavButton.current.focus()
+                      }} aria-current={tab === id ? 'page' : undefined}
+                        className={`flex min-h-8 w-full items-center gap-2 rounded-md border py-1.5 pl-2 pr-1.5 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent
+                          ${tab === id ? 'border-accent/35 border-l-2 border-l-accent bg-accent/15 font-semibold text-ink' : 'border-transparent text-muted hover:bg-overlay hover:text-ink'}`}>
+                        <span className={`grid w-5 shrink-0 place-items-center ${tab === id ? 'text-accent' : ''}`}>{icon}</span>
+                        <span className="min-w-0 break-words">{label}</span>
+                        {tab === id && <ChevronRight aria-hidden="true" className="ml-auto shrink-0 text-accent" sx={{ fontSize: 13 }} />}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ))}
-          </div>
+          </nav>
 
           {/* Tab content */}
-          <div className="flex-1 overflow-y-auto p-6 min-w-0">
+          <div className={`flex-1 overflow-y-auto min-w-0 ${tab === 'models' ? 'px-5 py-4 max-sm:px-3' : 'p-6 max-sm:p-4'}`}>
             {tab === 'api' && (
               <div className="space-y-4">
                 {/* Anthropic / Claude Key */}
@@ -755,64 +794,74 @@ export function SettingsModal() {
             )}
 
             {tab === 'models' && (
-              <div className="space-y-5">
-                <SectionHeader title="Model Configuration" subtitle="Select which AI model powers SurgicalAI" />
+              <div className="space-y-3 [container-type:inline-size]">
+                <header className="pb-1">
+                  <div className="flex items-center gap-1 text-xs font-medium text-muted">Workspace <ChevronRight sx={{ fontSize: 12 }} /> Models</div>
+                  <h2 className="mt-1 text-2xl font-bold tracking-tight text-ink">Models</h2>
+                  <p className="mt-1 text-sm text-muted">Choose the default model and manage how agents work.</p>
+                </header>
+                <section className={`${modelCard} border-accent/35 bg-gradient-to-br from-accent/10 to-overlay/60`} aria-label="Model configuration">
+                  <ModelCardHeading icon={<Memory sx={{ fontSize: 18 }} />} title="Model Configuration" subtitle="Select which AI model powers SurgicalAI" accent />
 
-                <Field label="AI Model">
-                  <Select value={form.architect_model} onChange={upd('architect_model')} options={(() => {
-                    const catalog: { value: string; label: string; disabled?: boolean }[] = models
-                      .filter((m) => m.role === 'architect')
-                      .map((m) => ({ value: m.id, label: `${'$'.repeat(m.cost || 1)} — ${m.name} — ${m.description || ''}` }))
-                    const note = missingModelNote(
-                      form.architect_model,
-                      models.map((m) => m.id),
-                      !!settings?.openai_api_key_set,
-                    )
-                    if (note) {
-                      catalog.unshift({
-                        value: form.architect_model,
-                        label: `${form.architect_model} (${note})`,
-                        disabled: true,
-                      })
-                    }
-                    return catalog
-                  })()} />
-                </Field>
-                {(() => {
-                  const selected = models.find((m) => m.id === form.architect_model)
-                  const options = effortOptions(selected)
-                  if (options.length === 0) return null
-                  if (form.reasoning_effort && !options.some((o) => o.value === form.reasoning_effort)) {
-                    options.push({ value: form.reasoning_effort, label: form.reasoning_effort })
-                  }
-                  return (
-                    <Field label="Effort">
-                      <Select value={form.reasoning_effort} onChange={upd('reasoning_effort')} options={options} />
-                      <p className="text-[11px] text-muted mt-1.5">Applies to every call. A level this model does not support is rounded to the nearest one it does. Higher effort is slower and costs more.</p>
-                    </Field>
-                  )
-                })()}
-
-                {!form.architect_model.startsWith('claude-') && !form.architect_model.startsWith('gpt-5') && !form.architect_model.startsWith('gpt-6') && (
-                <Field label={`Temperature: ${form.temperature_architect}`}>
-                  <input type="range" min="0" max="1" step="0.1" value={form.temperature_architect}
-                    onChange={(e) => upd('temperature_architect')(parseFloat(e.target.value))} className="w-full accent-accent" />
-                  <div className="flex justify-between text-[10px] text-faint mt-0.5">
-                    <span>0 \u2014 precise</span><span>1 \u2014 creative</span>
+                  <div className="mt-3">
+                    <div className="mb-1.5 text-xs font-semibold text-ink" id="settings-model-label">AI Model</div>
+                    <SettingsModelSelect value={form.architect_model} onChange={upd('architect_model')} options={(() => {
+                      const catalog: ModelOption[] = models.filter(m => m.role === 'architect')
+                        .map(m => ({ value: m.id, label: m.name, description: m.description, cost: '$'.repeat(m.cost || 1) }))
+                      const note = missingModelNote(form.architect_model, models.map(m => m.id), !!settings?.openai_api_key_set)
+                      if (note) catalog.unshift({ value: form.architect_model, label: form.architect_model, description: note, disabled: true })
+                      return catalog
+                    })()} />
                   </div>
-                </Field>
-                )}
+                  <div className="mt-3 grid grid-cols-1 gap-3 [@container(min-width:420px)]:grid-cols-2">
+                    {(() => {
+                      const selected = models.find((m) => m.id === form.architect_model)
+                      const options = effortOptions(selected)
+                      if (options.length === 0) return null
+                      if (form.reasoning_effort && !options.some((o) => o.value === form.reasoning_effort)) {
+                        options.push({ value: form.reasoning_effort, label: form.reasoning_effort })
+                      }
+                      return (
+                        <div className="min-w-0">
+                          <label htmlFor="settings-model-effort" className="mb-1.5 flex min-h-5 items-center text-xs font-semibold text-ink">Effort</label>
+                          <Select id="settings-model-effort" value={form.reasoning_effort} onChange={upd('reasoning_effort')} options={options} />
+                          <p className="mt-1.5 text-xs leading-relaxed text-muted">Applies to every call. A level this model does not support is rounded to the nearest one it does. Higher effort is slower and costs more.</p>
+                        </div>
+                      )
+                    })()}
+                    <div role="group" aria-disabled="true" aria-labelledby="settings-context-label" aria-describedby="settings-context-help" className="min-w-0">
+                      <div id="settings-context-label" className="mb-1.5 flex min-h-5 flex-wrap items-center gap-1.5 text-xs font-semibold text-ink">
+                        Context window <span className="rounded border border-accent/30 bg-accent/10 px-1.5 py-px text-[9px] font-bold uppercase tracking-wide text-accent">Next phase</span>
+                      </div>
+                      <div className="flex min-h-[38px] items-center justify-between gap-2 rounded-lg border border-dashed border-accent/35 bg-base/60 px-3 py-2 text-sm text-muted">
+                        Managed by model <Lock aria-hidden="true" sx={{ fontSize: 13 }} />
+                      </div>
+                      <p id="settings-context-help" className="mt-1.5 text-xs leading-relaxed text-muted">Reserved for a future per-model setting.</p>
+                    </div>
+                  </div>
 
+                  {!form.architect_model.startsWith('claude-') && !form.architect_model.startsWith('gpt-5') && !form.architect_model.startsWith('gpt-6') && (
+                  <div className="mt-3 border-t border-border pt-3">
+                    <Field label={`Temperature: ${form.temperature_architect}`}>
+                      <input type="range" min="0" max="1" step="0.1" value={form.temperature_architect}
+                        onChange={(e) => upd('temperature_architect')(parseFloat(e.target.value))} className="w-full accent-accent" />
+                      <div className="flex justify-between text-[10px] text-faint mt-0.5">
+                        <span>0 \u2014 precise</span><span>1 \u2014 creative</span>
+                      </div>
+                    </Field>
+                  </div>
+                  )}
+                </section>
                 {/* Confidence Threshold slider hidden — not wired to pipeline (uses hardcoded 8/10 gate) */}
 
-                <div className="mt-6 pt-5 border-t border-border">
-                  <SectionHeader title="Git" subtitle="Let the agent branch, commit, push, and open pull requests on the open folder" />
-                  <label className="flex items-start gap-3 cursor-pointer group mt-3">
+                <section className={modelCard}>
+                  <ModelCardHeading icon={<Code sx={{ fontSize: 16 }} />} title="Git" subtitle="Let the agent branch, commit, push, and open pull requests on the open folder" />
+                  <label className={`${modelRow} cursor-pointer`}>
                     <input
                       type="checkbox"
                       checked={form.git_agent_tools}
                       onChange={(e) => upd('git_agent_tools')(e.target.checked)}
-                      className="mt-0.5 accent-accent"
+                      className={modelSwitch}
                     />
                     <div>
                       <div className="text-sm font-medium text-ink">Let the agent run git</div>
@@ -822,54 +871,56 @@ export function SettingsModal() {
                       </div>
                     </div>
                   </label>
-                </div>
+                </section>
 
-                <div className="mt-6 pt-5 border-t border-border">
-                  <SectionHeader title="Review" subtitle="Checks that run after an edit is shown" />
-                  <label className="flex items-start gap-3 cursor-pointer group mt-3">
+                <section className={modelCard}>
+                  <ModelCardHeading icon={<FactCheck sx={{ fontSize: 17 }} />} title="Review" subtitle="Checks that run after an edit is shown" />
+                  <label className={`${modelRow} cursor-pointer`}>
                     <input
                       type="checkbox"
                       checked={form.qa_enabled}
                       onChange={(e) => upd('qa_enabled')(e.target.checked)}
-                      className="mt-0.5 accent-accent"
+                      className={modelSwitch}
                     />
                     <div>
                       <div className="text-sm font-medium text-ink">Check edits after they appear</div>
                       <div className="text-xs text-muted mt-0.5">Turn this off to skip the review pass.</div>
                     </div>
                   </label>
-                  <label className="flex items-start gap-3 cursor-pointer group mt-3">
+                  <label className={`${modelRow} cursor-pointer`}>
                     <input
                       type="checkbox"
                       checked={form.qa_diff_first}
                       onChange={(e) => upd('qa_diff_first')(e.target.checked)}
-                      className="mt-0.5 accent-accent"
+                      className={modelSwitch}
                     />
                     <div>
                       <div className="text-sm font-medium text-ink">Show the diff before the review finishes</div>
                       <div className="text-xs text-muted mt-0.5">The review result arrives on the card after the diff.</div>
                     </div>
                   </label>
-                  <Field label="Automatic fix rounds">
+                  <div className="mt-2 flex items-center justify-between gap-3 border-t border-border/70 pt-2.5">
+                    <label htmlFor="settings-fix-rounds" className="text-sm font-medium text-ink">Automatic fix rounds</label>
                     <input
                       type="number"
+                      id="settings-fix-rounds"
                       min={0}
                       max={3}
                       value={form.qa_auto_fix_rounds}
                       onChange={(e) => upd('qa_auto_fix_rounds')(Math.max(0, Number(e.target.value) || 0))}
-                      className="input w-24"
+                      className="input !w-20"
                     />
-                  </Field>
-                </div>
+                  </div>
+                </section>
 
-                <div className="mt-6 pt-5 border-t border-border">
-                  <SectionHeader title="This Mac" subtitle="Let agents run commands and read or write files on this computer" />
-                  <label className="flex items-start gap-3 cursor-pointer group mt-3">
+                <section className={modelCard}>
+                  <ModelCardHeading icon={<Computer sx={{ fontSize: 17 }} />} title="This Mac" subtitle="Let agents run commands and read or write files on this computer" />
+                  <label className={`${modelRow} cursor-pointer`}>
                     <input
                       type="checkbox"
                       checked={form.local_agent_tools}
                       onChange={(e) => upd('local_agent_tools')(e.target.checked)}
-                      className="mt-0.5 accent-accent"
+                      className={modelSwitch}
                     />
                     <div>
                       <div className="text-sm font-medium text-ink">Let agents use my computer</div>
@@ -885,7 +936,7 @@ export function SettingsModal() {
                     <ul className="mt-3 space-y-1">
                       {localRules.map((rule) => (
                         <li key={rule} className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-mono text-ink">{rule}</span>
+                          <span className="min-w-0 break-all font-mono text-ink">{rule}</span>
                           <button
                             type="button"
                             className="text-muted hover:text-ink"
@@ -901,12 +952,15 @@ export function SettingsModal() {
                       ))}
                     </ul>
                   )}
+                </section>
+                <div className={`${modelCard} items-start gap-2.5 [&:not(:has(>section))]:hidden flex [&>section]:!mt-0 [&>section]:!border-0 [&>section]:!pt-0`}>
+                  <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-surface text-muted"><Terminal sx={{ fontSize: 17 }} /></span>
+                  <ProcessSettingsSection />
                 </div>
-                <ProcessSettingsSection />
 
-                <div className="mt-6 pt-5 border-t border-border">
-                  <SectionHeader title="Web Search" subtitle="Claude looks things up live before answering — real-time facts, cited sources" />
-                  <label className="flex items-start gap-3 cursor-pointer group mt-3">
+                <section className={modelCard}>
+                  <ModelCardHeading icon={<Language sx={{ fontSize: 17 }} />} title="Web Search" subtitle="Claude looks things up live before answering — real-time facts, cited sources" />
+                  <label className={`${modelRow} cursor-pointer`}>
                     <input
                       type="checkbox"
                       checked={form.web_search_enabled}
@@ -915,7 +969,7 @@ export function SettingsModal() {
                         upd('web_search_enabled')(next)
                         clientLog('settings_web_search_enabled_toggled', { enabled: next })
                       }}
-                      className="mt-0.5 accent-accent"
+                      className={modelSwitch}
                     />
                     <div>
                       <div className="text-sm font-medium text-ink">Enable web search in Ask &amp; Plan mode</div>
@@ -927,17 +981,17 @@ export function SettingsModal() {
                       </div>
                     </div>
                   </label>
-                </div>
+                </section>
 
-                <div className="mt-6 pt-5 border-t border-border">
+                <section className={modelCard}>
                   <OfflineModeHelp />
-                  <label className="flex items-start gap-3 cursor-pointer group mt-3">
+                  <label className={`${modelRow} cursor-pointer`}>
                     <input type="checkbox" checked={form.ollama_enabled} onChange={(e) => upd('ollama_enabled')(e.target.checked)}
-                      className="mt-0.5 accent-accent" />
+                      className={modelSwitch} />
                     <div>
                       <div className="text-sm font-medium text-ink">Enable offline mode (local models via Ollama)</div>
                       <div className="text-xs text-muted mt-0.5">
-                        Local chat and edits (small models: plain chat; optional large model can use read tools). Hover the info icon for details.
+                        Local chat and edits (small models: plain chat; optional large model can use read tools). Use the info icon for details.
                       </div>
                     </div>
                   </label>
@@ -1009,10 +1063,10 @@ export function SettingsModal() {
                       </div>
                     </div>
                   )}
-                </div>
+                </section>
 
                 {!settings?.is_hosted && (
-                  <div className="mt-6 pt-5 border-t border-border">
+                  <div className={modelCard}>
                     <SemanticSearchSection
                       baseUrl={form.ollama_base_url}
                       ollamaSettingsDirty={ollamaSettingsDirty}
@@ -1806,24 +1860,45 @@ function SemanticSearchSection({
 }
 
 function OfflineModeHelp() {
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [pinned, setPinned] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+  const open = !dismissed && (hovered || focused || pinned)
+  useEffect(() => {
+    if (!open) return
+    function dismissOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        setDismissed(true)
+        setPinned(false)
+      }
+    }
+    window.addEventListener('keydown', dismissOnEscape)
+    return () => window.removeEventListener('keydown', dismissOnEscape)
+  }, [open])
   return (
-    <div className="group/help mb-1">
-      <div className="flex items-center gap-1.5">
-        <div className="text-sm font-bold text-ink">Offline Mode</div>
-        <button
-          type="button"
-          aria-label="How offline mode works"
-          className="text-faint hover:text-ink"
-        >
-          <InfoOutlined sx={{ fontSize: 16 }} />
-        </button>
+    <div onPointerEnter={(e) => { if (e.pointerType !== 'touch') { setHovered(true); setDismissed(false) } }} onPointerLeave={() => setHovered(false)}>
+      <div className="flex items-start gap-2.5">
+        <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-surface text-muted"><Memory sx={{ fontSize: 17 }} /></span>
+        <div>
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-sm font-bold text-ink">Offline Mode</h3>
+            <button type="button" aria-label="How offline mode works" aria-expanded={open} aria-controls="settings-offline-help"
+              onFocus={(e) => { if (e.currentTarget.matches(':focus-visible')) { setFocused(true); setDismissed(false) } }}
+              onBlur={() => setFocused(false)}
+              onClick={() => { setDismissed(pinned); setPinned(!pinned) }}
+              className="grid size-7 place-items-center rounded-md border border-accent/30 bg-accent/10 text-accent hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent max-sm:size-9">
+              <InfoOutlined sx={{ fontSize: 16 }} />
+            </button>
+          </div>
+          <div className="mt-0.5 text-xs text-muted">Run fully locally via Ollama — no data leaves your machine</div>
+        </div>
       </div>
-      <div className="text-xs text-muted mt-0.5">Run fully locally via Ollama — no data leaves your machine</div>
       <div
-        role="tooltip"
-        className="hidden group-hover/help:block group-focus-within/help:block mt-2 rounded-lg border border-border bg-surface p-3 text-xs text-muted space-y-2"
+        id="settings-offline-help" role="region" aria-labelledby="settings-offline-help-title" hidden={!open}
+        className="mt-2.5 space-y-2 rounded-lg border border-accent/25 bg-base/70 p-3 text-xs leading-relaxed text-muted"
       >
-        <p className="font-medium text-ink">How to run a local model</p>
+        <p id="settings-offline-help-title" className="font-semibold text-ink">How to run a local model</p>
         <ol className="list-decimal pl-4 space-y-1">
           <li>Turn on offline mode.</li>
           <li>
@@ -1859,6 +1934,60 @@ function OfflineModeHelp() {
   )
 }
 
+function ModelCardHeading({ icon, title, subtitle, accent }: { icon: React.ReactNode; title: string; subtitle: string; accent?: boolean }) {
+  return (
+    <div className="flex items-start gap-2.5">
+      <span className={`grid size-8 shrink-0 place-items-center rounded-lg border ${accent ? 'border-accent/30 bg-accent/10 text-accent' : 'border-border bg-surface text-muted'}`}>{icon}</span>
+      <div className="min-w-0">
+        <h3 className="text-sm font-bold text-ink">{title}</h3>
+        <p className="mt-0.5 text-xs leading-relaxed text-muted">{subtitle}</p>
+      </div>
+    </div>
+  )
+}
+
+type ModelOption = { value: string; label: string; description?: string; cost?: string; disabled?: boolean }
+
+function ModelOptionText({ option }: { option?: ModelOption }) {
+  if (!option) return <span className="text-sm text-muted">No models available</span>
+  return (
+    <span className="flex w-full min-w-0 items-center justify-between gap-3">
+      <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
+        <span className="block text-sm font-semibold text-ink">{option.label}</span>
+        {option.description && <span className="mt-0.5 block text-xs leading-snug text-muted">{option.description}</span>}
+      </span>
+      {option.cost && <span className="shrink-0 rounded-md border border-border bg-overlay px-1.5 py-0.5 text-[11px] font-semibold text-muted" aria-label={`Cost tier ${option.cost}`}>{option.cost}</span>}
+    </span>
+  )
+}
+
+function SettingsModelSelect({ value, onChange, options }: { value: string; onChange: (value: string) => void; options: ModelOption[] }) {
+  // Match the native select's visual fallback without writing it to settings.
+  const shown = options.find(option => option.value === value) ?? options.find(option => !option.disabled)
+  return (
+    <MuiSelect<string> fullWidth displayEmpty labelId="settings-model-label" value={shown?.value ?? ''}
+      onChange={event => onChange(event.target.value)} renderValue={() => <ModelOptionText option={shown} />}
+      sx={{
+        bgcolor: 'rgb(var(--c-base))', color: 'rgb(var(--c-ink))', borderRadius: '8px',
+        '& .MuiSelect-select': { padding: '8px 32px 8px 12px', minHeight: '39px', display: 'flex', alignItems: 'center' },
+        '& .MuiOutlinedInput-notchedOutline': { borderColor: 'rgb(var(--c-border))' },
+        '&:hover .MuiOutlinedInput-notchedOutline, &.Mui-focused .MuiOutlinedInput-notchedOutline': { borderColor: 'rgb(var(--c-accent))' },
+        '& .MuiSelect-icon': { color: 'rgb(var(--c-muted))' },
+      }}
+      MenuProps={{
+        PaperProps: { sx: {
+          bgcolor: 'rgb(var(--c-surface))', color: 'rgb(var(--c-ink))',
+          border: '1px solid rgb(var(--c-border))', borderRadius: '8px', maxHeight: 'min(55dvh, 380px)', maxWidth: 'min(560px, calc(100vw - 32px))',
+          '& .MuiMenuItem-root': { mx: 0.5, borderRadius: '6px', padding: '8px' },
+          '& .MuiMenuItem-root.Mui-selected': { bgcolor: 'rgb(var(--c-accent) / .13)' },
+          '& .MuiMenuItem-root:hover, & .MuiMenuItem-root.Mui-focusVisible': { bgcolor: 'rgb(var(--c-accent) / .19)' },
+        } },
+      }}>
+      {options.map(option => <MenuItem key={option.value} value={option.value} disabled={option.disabled}><ModelOptionText option={option} /></MenuItem>)}
+    </MuiSelect>
+  )
+}
+
 function SectionHeader({ title, subtitle }: { title: string; subtitle?: string }) {
   return (
     <div className="mb-1">
@@ -1877,9 +2006,10 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   )
 }
 
-function Select({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: { value: string; label: string; disabled?: boolean }[] }) {
+function Select({ id, value, onChange, options }: { id?: string; value: string; onChange: (v: string) => void; options: { value: string; label: string; disabled?: boolean }[] }) {
   return (
     <select
+      id={id}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       className="input"
