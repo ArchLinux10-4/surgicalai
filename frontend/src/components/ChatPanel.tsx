@@ -73,6 +73,7 @@ import { thinkingPreview } from '../lib/thinkingPreview'
 import { useStickToBottom } from '../lib/useStickToBottom'
 import { ScrollToLatestButton } from './ScrollToLatestButton'
 import { filterModels } from '../lib/modelSearch'
+import { needsSavedResultAfterStream } from '../lib/pendingQaTurn'
 import { pickHeal } from '../api/qaHeal'
 import {
   applyHidden,
@@ -1939,6 +1940,9 @@ export function ChatPanel() {
     useAppStore.getState().clearPendingPlanQuestions()
     let accumulated = ''
     let gotResult = false
+    // True once a diff-first "pending" card was shown; the turn then ends with
+    // no final result frame (see lib/pendingQaTurn.ts).
+    let sawPendingFrame = false
     let streamModel = ''
 
     // Resolve the outgoing mode fresh from storage, then degrade to the
@@ -1987,6 +1991,7 @@ export function ChatPanel() {
         // frame ends the turn, so the card keeps "Low 0/10" and "still
         // running" after the real 9/10 verdict arrives.
         if (result?.qa_status === 'pending') {
+          sawPendingFrame = true
           setProvisionalEdit(sessionId, result)
           return
         }
@@ -2096,6 +2101,16 @@ export function ChatPanel() {
         if (isFirst) autoRename()
         else api.chat.getSessions().then(setSessions).catch(() => {})
         api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {})
+        // The stream ends after QA with no final result frame, and clearing the
+        // stream above dropped the live QA notes. Without this the card stays
+        // on "Checking…" with Apply disabled until the chat is reloaded. The
+        // server has already saved the merged result, so take that.
+        if (needsSavedResultAfterStream({ sawPendingFrame, gotFinalResult: gotResult })) {
+          api.chat.getMessages(sessionId).then((saved) => {
+            if (saved?.length && useAppStore.getState().activeSessions === sessionId) setMessages(saved)
+            setProvisionalEdit(sessionId, null)
+          }).catch(() => {})
+        }
       },
       (err) => {
         if (streamOutcomeRef.current[sessionId] !== 'stopped') {

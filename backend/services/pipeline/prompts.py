@@ -622,6 +622,10 @@ Check ALL of the following:
 4. COMPLETENESS — is the file complete and functional, or does it have unimplemented stubs,
    TODO placeholders, or missing export statements?
 5. NAMING — does naming follow the conventions in the codebase (camelCase, PascalCase, etc.)?
+6. REQUEST COMPLIANCE — when a USER REQUEST is provided it is the source of truth for what was asked.
+   Every name, path, URL, constant, limit or value the user stated explicitly must appear exactly in the file.
+   A different spelling, name or value is a deviation: quote what the user asked for and what the file has in
+   plan_deviation, and score it 4 or lower.
 
 Return ONLY valid JSON:
 {
@@ -630,7 +634,8 @@ Return ONLY valid JSON:
   "summary": "<one sentence>",
   "import_issues": ["<issue>"],
   "type_errors": ["<error>"],
-  "completeness_issues": ["<issue>"]
+  "completeness_issues": ["<issue>"],
+  "plan_deviation": "<empty string if none, or exact description of the deviation>"
 }
 Score guide: 9-10=safe, 7-8=minor notes, 5-6=warning, ≤4=blocked."""
 

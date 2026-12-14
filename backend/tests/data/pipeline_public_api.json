@@ -904,7 +904,7 @@
  },
  "_run_qa_for_new_file": {
   "type": "function",
-  "signature": "(file_result: dict, codebase_context: str, user_id: str = '') -> dict"
+  "signature": "(file_result: dict, codebase_context: str, user_id: str = '', user_request: str = '') -> dict"
  },
  "_run_tests_inline": {
   "type": "function",
