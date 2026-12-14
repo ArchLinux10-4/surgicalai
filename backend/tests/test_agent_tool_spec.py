@@ -438,3 +438,20 @@ def test_limits_use_the_real_constants():
     assert str(DEFAULT_MAX_TURNS) in text
     assert str(DEFAULT_MAX_TURNS) in NATURAL_SYSTEM
     assert "max 4 search rounds" not in NATURAL_SYSTEM
+
+
+def test_git_cli_text_teaches_sync_discard_and_restore_in_both_forms():
+    from services.agent_tool_spec import git_cli_text
+    tag = git_cli_text("tag")
+    function = git_cli_text("function")
+    for text in (tag, function):
+        assert "git sync" in text
+        assert "git discard -- PATH" in text
+        assert "git discard --all" in text
+        assert "git restore --source=REF -- PATH" in text
+        assert "git stash pop" in text
+        assert "Do not hand the user a git command to run" in text
+        assert "file history tool" in text
+    assert "<git_cli>\ngit sync\n</git_cli>" in tag
+    assert '{"command": "git sync"}' in function
+    assert '{"command": "git discard -- src/App.tsx"}' in function

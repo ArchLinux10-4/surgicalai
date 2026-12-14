@@ -82,7 +82,6 @@ def test_destructive_and_unknown_are_refused():
         "git clean -fd",
         "git checkout file.py",
         "git checkout main",
-        "git restore README",
         "git branch -D old",
         "git push origin +main",
         "git push origin :main",
@@ -1028,3 +1027,368 @@ def test_result_block_for_success_failure_and_deadline():
     assert "failed" in failed
     assert "settings/installations/42" in failed
     assert "feature" in failed
+
+
+# --- sync, discard, restore -------------------------------------------------
+
+
+def _out(cwd, *args):
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _run(command, src, **kwargs):
+    kwargs.setdefault("head_branch", git_cli._head_branch(str(src)))
+    kwargs.setdefault("default_branch", "main")
+    return git_cli.run_git_cli(command, root=str(src), **kwargs)
+
+
+def test_restore_family_levels_and_refusals():
+    assert _level("git sync") == "files"
+    assert _level("git discard --all") == "files"
+    assert _level("git discard -- a.txt b.txt") == "files"
+    assert _level("git discard a.txt") == "files"
+    assert _level("git restore README") == "files"
+    assert _level("git restore --source=HEAD~1 -- README") == "files"
+    assert _level("git restore -s main -- README") == "files"
+    assert _level("git restore .") == "files"
+    assert git_cli.classify("git restore README")["action"] == "restore_files"
+    assert git_cli.classify("git discard --all")["action"] == "discard"
+    assert git_cli.classify("git sync")["action"] == "sync"
+    # Unstaging stays a plain local command.
+    assert _level("git restore --staged README") == "local"
+    for bad in [
+        "git sync now",
+        "git discard",
+        "git discard --all README",
+        "git discard -f README",
+        "git discard -- :(glob)*.py",
+        "git restore -p README",
+        "git restore --source=--bad -- README",
+        "git restore --source=main --all",
+        "git restore --source=main .",
+        "git restore --source -- README",
+        "git restore --source=a..b -- README",
+        "git discard -- ../outside",
+    ]:
+        assert _note(bad), bad
+    # The refusals that remain point at the tools that do the job.
+    for command in ("git reset --hard", "git clean -fd", "git checkout file.py"):
+        assert "git sync" in _note(command), command
+        assert "git discard" in _note(command), command
+        assert "stash" in _note(command), command
+    # Ask and Plan never run them.
+    for command in ("git sync", "git discard --all", "git restore README"):
+        state = git_cli.begin_git_call(command, "ask", 0)
+        assert not state["run"] and not state["needs_approval"], command
+        assert "Ask or Plan" in state["note"]
+    state = git_cli.begin_git_call("git discard --all", "agent", 0)
+    assert state["needs_approval"] and not state["run"]
+    assert git_cli.level_is_worse("local", "files")
+    assert not git_cli.level_is_worse("files", "local")
+
+
+def test_discard_saves_edits_to_a_stash_and_stash_pop_returns_them(tmp_path):
+    src, _bare = _pair(tmp_path)
+    (src / "other.txt").write_text("keep\n", encoding="utf-8")
+    _git(src, "add", "other.txt")
+    _git(src, "commit", "-m", "other")
+    (src / "README").write_text("edited\n", encoding="utf-8")
+    (src / "other.txt").write_text("also edited\n", encoding="utf-8")
+    _git(src, "add", "README")  # staged and then edited again below
+    (src / "README").write_text("edited twice\n", encoding="utf-8")
+
+    out = _run("git discard -- README", src)
+    assert out["exit_code"] == 0, out
+    assert (src / "README").read_text(encoding="utf-8") == "base\n"
+    assert (src / "other.txt").read_text(encoding="utf-8") == "also edited\n"
+    assert _out(src, "diff", "--cached", "--name-only") == ""
+    assert "stash pop" in out["stdout"]
+    assert [s["name"] for s in out["steps"]] == ["stash", "restore", "verify"]
+    assert "surgicalai discard" in _out(src, "stash", "list")
+
+    popped = _run("git stash pop", src)
+    assert popped["exit_code"] == 0, popped
+    assert (src / "README").read_text(encoding="utf-8") in ("edited twice\n", "edited\n")
+
+
+def test_discard_all_restores_tracked_files_and_leaves_untracked(tmp_path):
+    src, _bare = _pair(tmp_path)
+    (src / "README").write_text("edited\n", encoding="utf-8")
+    (src / "scratch.txt").write_text("mine\n", encoding="utf-8")
+    out = _run("git discard --all", src)
+    assert out["exit_code"] == 0, out
+    assert (src / "README").read_text(encoding="utf-8") == "base\n"
+    assert (src / "scratch.txt").exists()
+    assert _out(src, "status", "--porcelain") == "?? scratch.txt"
+
+
+def test_discard_with_nothing_to_discard_makes_no_stash(tmp_path):
+    src, _bare = _pair(tmp_path)
+    out = _run("git discard --all", src)
+    assert out["exit_code"] == 0
+    assert "Nothing to discard" in out["stdout"]
+    assert _out(src, "stash", "list") == ""
+    out = _run("git discard -- README", src)
+    assert out["exit_code"] == 0 and "Nothing to discard" in out["stdout"]
+
+
+def test_discard_explicit_untracked_file_is_recoverable(tmp_path):
+    src, _bare = _pair(tmp_path)
+    (src / "scratch.txt").write_text("mine\n", encoding="utf-8")
+    out = _run("git discard -- scratch.txt", src)
+    assert out["exit_code"] == 0, out
+    assert not (src / "scratch.txt").exists()
+    _run("git stash pop", src)
+    assert (src / "scratch.txt").read_text(encoding="utf-8") == "mine\n"
+
+
+def test_discard_treats_paths_literally(tmp_path):
+    src, _bare = _pair(tmp_path)
+    (src / "a.txt").write_text("a\n", encoding="utf-8")
+    (src / "b.txt").write_text("b\n", encoding="utf-8")
+    _git(src, "add", ".")
+    _git(src, "commit", "-m", "ab")
+    (src / "a.txt").write_text("a2\n", encoding="utf-8")
+    (src / "b.txt").write_text("b2\n", encoding="utf-8")
+    out = _run("git discard -- *.txt", src)
+    assert out["exit_code"] == 0
+    assert "Nothing to discard" in out["stdout"]
+    assert (src / "a.txt").read_text(encoding="utf-8") == "a2\n"
+
+
+def test_discard_a_folder(tmp_path):
+    src, _bare = _pair(tmp_path)
+    (src / "pkg").mkdir()
+    (src / "pkg" / "x.py").write_text("x\n", encoding="utf-8")
+    (src / "pkg" / "y.py").write_text("y\n", encoding="utf-8")
+    _git(src, "add", ".")
+    _git(src, "commit", "-m", "pkg")
+    (src / "pkg" / "x.py").write_text("x2\n", encoding="utf-8")
+    (src / "pkg" / "y.py").write_text("y2\n", encoding="utf-8")
+    (src / "README").write_text("edited\n", encoding="utf-8")
+    out = _run("git discard -- pkg", src)
+    assert out["exit_code"] == 0, out
+    assert (src / "pkg" / "x.py").read_text(encoding="utf-8") == "x\n"
+    assert (src / "pkg" / "y.py").read_text(encoding="utf-8") == "y\n"
+    assert (src / "README").read_text(encoding="utf-8") == "edited\n"
+
+
+def test_restore_a_file_from_an_older_commit(tmp_path):
+    src, _bare = _pair(tmp_path)
+    (src / "README").write_text("v2\n", encoding="utf-8")
+    _git(src, "commit", "-am", "v2")
+    (src / "README").write_text("v3\n", encoding="utf-8")
+    _git(src, "commit", "-am", "v3")
+    (src / "README").write_text("unsaved\n", encoding="utf-8")
+
+    out = _run("git restore --source=HEAD~2 -- README", src)
+    assert out["exit_code"] == 0, out
+    assert (src / "README").read_text(encoding="utf-8") == "base\n"
+    assert "stash" in out["stdout"]
+    assert _out(src, "log", "--format=%s", "-1") == "v3"  # history untouched
+    assert _out(src, "status", "--porcelain") == "M README"
+    # Same again with nothing uncommitted: no stash, still restored.
+    _git(src, "checkout", "--", "README")
+    before = _out(src, "stash", "list")
+    out = _run("git restore -s HEAD~1 -- README", src)
+    assert out["exit_code"] == 0, out
+    assert (src / "README").read_text(encoding="utf-8") == "v2\n"
+    assert _out(src, "stash", "list") == before
+
+
+def test_restore_a_deleted_file_from_history(tmp_path):
+    src, _bare = _pair(tmp_path)
+    (src / "gone.txt").write_text("precious\n", encoding="utf-8")
+    _git(src, "add", ".")
+    _git(src, "commit", "-m", "add gone")
+    _git(src, "rm", "gone.txt")
+    _git(src, "commit", "-m", "delete gone")
+    out = _run("git restore --source=HEAD~1 -- gone.txt", src)
+    assert out["exit_code"] == 0, out
+    assert (src / "gone.txt").read_text(encoding="utf-8") == "precious\n"
+
+
+def test_restore_refuses_bad_source_missing_path_and_ignored_file(tmp_path):
+    src, _bare = _pair(tmp_path)
+    bad = _run("git restore --source=nope -- README", src)
+    assert bad["exit_code"] == 1 and "not a commit" in bad["stderr"]
+    missing = _run("git restore --source=HEAD -- nothere.txt", src)
+    assert missing["exit_code"] == 1 and "None of those paths" in missing["stderr"]
+
+    (src / ".gitignore").write_text("secret.env\n", encoding="utf-8")
+    (src / "secret.env").write_text("old\n", encoding="utf-8")
+    _git(src, "add", ".gitignore")
+    _git(src, "add", "-f", "secret.env")
+    _git(src, "commit", "-m", "oops")
+    _git(src, "rm", "--cached", "secret.env")
+    _git(src, "commit", "-m", "untrack")
+    (src / "secret.env").write_text("REAL\n", encoding="utf-8")
+    blocked = _run("git restore --source=HEAD~1 -- secret.env", src)
+    assert blocked["exit_code"] == 1 and "ignored" in blocked["stderr"]
+    assert (src / "secret.env").read_text(encoding="utf-8") == "REAL\n"
+
+
+def test_restore_family_refuses_during_a_conflicted_merge(tmp_path):
+    src, _bare = _pair(tmp_path)
+    _git(src, "switch", "-c", "feature")
+    (src / "README").write_text("feature\n", encoding="utf-8")
+    _git(src, "commit", "-am", "feature")
+    _git(src, "switch", "main")
+    (src / "README").write_text("main side\n", encoding="utf-8")
+    _git(src, "commit", "-am", "main side")
+    subprocess.run(["git", "merge", "feature"], cwd=src, capture_output=True, text=True)
+    for command in ("git discard --all", "git discard -- README"):
+        out = _run(command, src)
+        assert out["exit_code"] == 1 and "merge --abort" in out["stderr"], command
+    assert "<<<<<<<" in (src / "README").read_text(encoding="utf-8")
+
+
+def _advance_remote(tmp_path, bare, name="new.txt", text="from github\n"):
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", str(bare), str(other))
+    _git(other, "config", "user.email", "test@example.com")
+    _git(other, "config", "user.name", "Test")
+    (other / name).write_text(text, encoding="utf-8")
+    _git(other, "add", name)
+    _git(other, "commit", "-m", "remote work")
+    _git(other, "push", "origin", "main")
+
+
+def test_sync_from_a_dirty_feature_branch_matches_github(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AGENT_ALLOW_FILE_REMOTE", "1")
+    src, bare = _pair(tmp_path)
+    _git(src, "switch", "-c", "feature")
+    (src / "feat.txt").write_text("feature work\n", encoding="utf-8")
+    _git(src, "add", ".")
+    _git(src, "commit", "-m", "feature work")
+    (src / "README").write_text("local edit\n", encoding="utf-8")
+    (src / "scratch.txt").write_text("untracked\n", encoding="utf-8")
+    _advance_remote(tmp_path, bare)
+
+    out = _run("git sync", src, head_branch="feature")
+    assert out["exit_code"] == 0, out
+    assert out["branch"] == "main"
+    assert [s["name"] for s in out["steps"]] == ["fetch", "stash", "branch", "update", "verify"]
+    assert _out(src, "rev-parse", "HEAD") == _out(src, "rev-parse", "origin/main")
+    assert (src / "new.txt").exists()
+    assert (src / "README").read_text(encoding="utf-8") == "base\n"
+    assert (src / "scratch.txt").exists()
+    assert "scratch.txt" in out["stdout"]
+    assert "feature" in out["stdout"]
+    assert "surgicalai sync" in _out(src, "stash", "list")
+    assert _out(src, "log", "--format=%s", "-1", "feature") == "feature work"
+
+    again = _run("git sync", src, head_branch="main")
+    assert again["exit_code"] == 0
+    assert [s["name"] for s in again["steps"]] == ["fetch", "update", "verify"]
+    popped = _run("git stash pop", src, head_branch="main")
+    assert popped["exit_code"] == 0, popped
+    assert (src / "README").read_text(encoding="utf-8") == "local edit\n"
+
+
+def test_sync_refuses_when_default_branch_is_ahead_of_github(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AGENT_ALLOW_FILE_REMOTE", "1")
+    src, _bare = _pair(tmp_path)
+    (src / "unpushed.txt").write_text("mine\n", encoding="utf-8")
+    _git(src, "add", ".")
+    _git(src, "commit", "-m", "unpushed")
+    (src / "README").write_text("dirty\n", encoding="utf-8")
+    out = _run("git sync", src)
+    assert out["exit_code"] == 1
+    assert "1 commit" in out["stderr"] and "git publish" in out["stderr"]
+    assert (src / "README").read_text(encoding="utf-8") == "dirty\n"
+    assert _out(src, "stash", "list") == ""
+    assert (src / "unpushed.txt").exists()
+
+
+def test_sync_reports_fetch_failure_without_touching_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AGENT_ALLOW_FILE_REMOTE", "1")
+    src, bare = _pair(tmp_path)
+    (src / "README").write_text("dirty\n", encoding="utf-8")
+    _git(src, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
+    out = _run("git sync", src)
+    assert out["exit_code"] != 0
+    assert out["steps"][0]["name"] == "fetch" and not out["steps"][0]["ok"]
+    assert (src / "README").read_text(encoding="utf-8") == "dirty\n"
+    assert _out(src, "stash", "list") == ""
+
+
+def test_sync_stops_cleanly_when_an_untracked_file_blocks_the_update(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AGENT_ALLOW_FILE_REMOTE", "1")
+    src, bare = _pair(tmp_path)
+    _advance_remote(tmp_path, bare, name="clash.txt", text="github\n")
+    (src / "clash.txt").write_text("local untracked\n", encoding="utf-8")
+    out = _run("git sync", src)
+    assert out["exit_code"] == 1
+    assert "git discard" in out["stderr"]
+    assert (src / "clash.txt").read_text(encoding="utf-8") == "local untracked\n"
+    discarded = _run("git discard -- clash.txt", src)
+    assert discarded["exit_code"] == 0, discarded
+    retried = _run("git sync", src)
+    assert retried["exit_code"] == 0, retried
+    assert (src / "clash.txt").read_text(encoding="utf-8") == "github\n"
+
+
+def test_discard_card_flow_and_no_card_when_nothing_to_discard(tmp_path, monkeypatch):
+    src, _bare = _pair(tmp_path)
+    monkeypatch.setattr("services.repo_tools.session_repo", lambda sid: _repo(src))
+    (src / "README").write_text("edited\n", encoding="utf-8")
+    inbox = asyncio.Queue()
+
+    async def approve():
+        task = asyncio.create_task(_drain(git_cli.resolve_git_call(
+            "git discard -- README", "agent", 0, inbox,
+            user_id="user-a", session_id="s1", timeout=5,
+        )))
+        await asyncio.sleep(0.2)
+        await inbox.put({"type": "git_cli_response", "action": "approve"})
+        return await task
+
+    events = asyncio.run(approve())
+    card = next(ev for ev in events if ev.get("type") == "git_approval_needed")
+    assert card["level"] == "files"
+    assert "README" in card["summary"] and "stash" in card["summary"]
+    assert events[-1]["run"] is True and events[-1]["ok"] is True
+    assert any(ev.get("type") == "git_step" and ev["name"] == "stash" for ev in events)
+    assert (src / "README").read_text(encoding="utf-8") == "base\n"
+
+    async def nothing():
+        return await _drain(git_cli.resolve_git_call(
+            "git discard --all", "agent", 0, asyncio.Queue(),
+            user_id="user-a", session_id="s1", timeout=1,
+        ))
+
+    events = asyncio.run(nothing())
+    assert not any(ev.get("type") == "git_approval_needed" for ev in events)
+    assert events[-1]["run"] is True and "Nothing to discard" in events[-1]["note"]
+
+
+def test_sync_card_lists_what_will_happen(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AGENT_ALLOW_FILE_REMOTE", "1")
+    src, bare = _pair(tmp_path)
+    monkeypatch.setattr("services.repo_tools.session_repo", lambda sid: _repo(src))
+    _git(src, "switch", "-c", "feature")
+    (src / "README").write_text("edited\n", encoding="utf-8")
+    (src / "scratch.txt").write_text("x\n", encoding="utf-8")
+    inbox = asyncio.Queue()
+
+    async def go():
+        task = asyncio.create_task(_drain(git_cli.resolve_git_call(
+            "git sync", "agent", 0, inbox, user_id="user-a", session_id="s1", timeout=10,
+        )))
+        await asyncio.sleep(0.3)
+        await inbox.put({"type": "git_cli_response", "action": "approve"})
+        return await task
+
+    events = asyncio.run(go())
+    card = next(ev for ev in events if ev.get("type") == "git_approval_needed")
+    assert card["level"] == "files"
+    assert "README" in card["summary"] and "feature" in card["summary"]
+    assert "1 untracked" in card["summary"]
+    done = events[-1]
+    assert done["run"] is True and done["ok"] is True, done
+    assert done["branch"] == "main"
+    result = next(ev for ev in events if ev.get("type") == "git_result")
+    assert "returns you to the default branch" not in result["markdown"]

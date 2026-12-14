@@ -51,9 +51,15 @@ DESTRUCTIVE_NOTE = (
     "This git command can delete work or rewrite history, so it was not run. "
     "Run it yourself in a terminal if you still want it."
 )
+RESTORE_HINT = (
+    " To put this whole folder back in line with GitHub, call git sync. "
+    "To drop edits to some files, call git discard -- PATH. "
+    "To bring a file back from another commit or branch, call git restore --source=REF -- PATH. "
+    "All three save your edits to a stash first, so nothing is lost."
+)
 UNKNOWN_NOTE = (
     "That git command is not available. "
-    "Use status, diff, log, branch, switch, add, commit, push, pull, fetch, or gh pr."
+    "Use status, diff, log, branch, switch, add, commit, push, pull, fetch, sync, discard, or gh pr."
 )
 MERGE_EDIT_NOTE = "Merge commands cannot be edited. Reject this and send a new command."
 REPEAT_STOP_NOTE = (
@@ -63,7 +69,7 @@ MODEL_STOP_NOTE = "Stop. Report this to the user. Do not read or search this app
 
 _last_fail: dict[str, str] = {}
 
-_LEVEL_RANK = {"read": 0, "local": 1, "remote": 2, "merge": 3}
+_LEVEL_RANK = {"read": 0, "local": 1, "files": 2, "remote": 2, "merge": 3}
 _READ_CMDS = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "fetch"}
 _DESTRUCTIVE_CMDS = {
     "reset", "clean", "rebase", "filter-branch", "filter-repo", "gc", "submodule",
@@ -413,7 +419,16 @@ def _classify_git(command: str, argv: list[str], root: str, head: str, default_b
     if any("://" in tok or tok.startswith("git@") for tok in rest):
         return _blank(command, "Only the remote name origin is allowed.", argv)
 
+    if cmd == "sync":
+        if rest:
+            return _blank(command, "git sync takes no arguments.", argv)
+        return _ok(command, "files", "Sync with GitHub", "", argv, "git", "sync")
+    if cmd == "discard":
+        return _classify_restore_files(command, argv, rest)
+
     if cmd in _DESTRUCTIVE_CMDS or cmd in ("config", "tag", "reflog", "cherry-pick", "revert", "rm", "mv", "am"):
+        if cmd in ("reset", "clean"):
+            return _blank(command, DESTRUCTIVE_NOTE + RESTORE_HINT, argv)
         if cmd in _DESTRUCTIVE_CMDS or cmd in ("reset", "clean", "rebase"):
             return _blank(command, DESTRUCTIVE_NOTE, argv)
         if cmd == "config":
@@ -441,7 +456,7 @@ def _classify_git(command: str, argv: list[str], root: str, head: str, default_b
         staged = _has(rest, "--staged", "-S")
         worktree = _has(rest, "--worktree", "-W") or not staged
         if worktree:
-            return _blank(command, DESTRUCTIVE_NOTE, argv)
+            return _classify_restore_files(command, argv, rest)
         return _ok(command, "local", "Unstage files", "", argv, "git", "restore")
     if cmd == "commit":
         if _has(rest, "--amend", "-C", "-c", "-F", "--file"):
@@ -533,11 +548,82 @@ def _classify_switch(command: str, argv: list[str], rest: list[str]) -> dict:
 def _classify_checkout(command: str, argv: list[str], rest: list[str]) -> dict:
     # Only `checkout -b` is a branch create. Every other form can overwrite files.
     if "--" in rest or _has(rest, "-f", "--force", "-B") or not _has(rest, "-b"):
-        return _blank(command, DESTRUCTIVE_NOTE, argv)
+        return _blank(command, DESTRUCTIVE_NOTE + RESTORE_HINT, argv)
     name = _flag_value(rest, "-b")
     if not name:
         return _blank(command, "git checkout -b needs a branch name.", argv)
     return _ok(command, "local", f"Create and switch to {name}", name, argv, "git", "checkout")
+
+
+_REF_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@^~{}\-]*$")
+
+
+def _restore_request(cmd: str, rest: list[str]) -> tuple[bool, list[str], str, str]:
+    """(every, paths, source, error) for ``git discard`` and worktree ``git restore``.
+
+    ``discard`` takes --all or paths. ``restore`` takes paths and an optional
+    --source/-s revision. Every path is a literal path, never a pattern.
+    """
+    every = False
+    paths: list[str] = []
+    source = ""
+    after_dashes = False
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        i += 1
+        if after_dashes:
+            paths.append(tok)
+        elif tok == "--":
+            after_dashes = True
+        elif cmd == "discard" and tok == "--all":
+            every = True
+        elif cmd == "restore" and _flag_name(tok) in ("--source", "-s"):
+            if "=" in tok:
+                source = tok.split("=", 1)[1].strip()
+            elif i < len(rest):
+                source = rest[i].strip()
+                i += 1
+            if not source:
+                return False, [], "", "--source needs a branch, tag, or commit."
+        elif cmd == "restore" and tok in ("-W", "--worktree", "-S", "--staged"):
+            continue
+        elif tok.startswith("-"):
+            if cmd == "restore":
+                return False, [], "", (
+                    f"git restore {tok} is not supported. "
+                    "Use git restore -- PATH, or git restore --source=REF -- PATH."
+                )
+            return False, [], "", f"Unknown flag {tok}. Use git discard --all, or git discard -- PATH."
+        else:
+            paths.append(tok)
+    if any(not p.strip() or p.startswith(":") for p in paths):
+        return False, [], "", "Give plain file or folder paths. Pathspec magic is not allowed."
+    if source and (not _REF_OK.match(source) or ".." in source):
+        return False, [], "", f"{source} is not a valid branch, tag, or commit name."
+    if paths and all(p in (".", "./") for p in paths):
+        paths = []
+        every = True
+    if every and paths:
+        return False, [], "", "Use --all or a list of paths, not both."
+    if every and source:
+        return False, [], "", f"Name the files to restore from {source}. A whole-folder restore is git sync."
+    if not every and not paths:
+        return False, [], "", (
+            "Name the files. Use git discard -- PATH, git discard --all, or git restore --source=REF -- PATH."
+        )
+    return every, paths, source, ""
+
+
+def _classify_restore_files(command: str, argv: list[str], rest: list[str]) -> dict:
+    cmd = argv[1]
+    every, paths, source, err = _restore_request(cmd, rest)
+    if err:
+        return _blank(command, err, argv)
+    target = "all tracked changes" if every else ", ".join(paths)[:120]
+    title = f"Restore from {source}" if source else "Discard changes"
+    action = "discard" if cmd == "discard" else "restore_files"
+    return _ok(command, "files", title, target, argv, "git", action)
 
 
 def _classify_stash(command: str, argv: list[str], rest: list[str]) -> dict:
@@ -1752,6 +1838,434 @@ def run_publish(
         _cleanup_env(env)
 
 
+# --- sync, discard, restore -------------------------------------------------
+#
+# These three put files back the way they were. Each one saves any uncommitted
+# work to a stash before it overwrites anything, so the user can always get it
+# back with git stash pop. They never delete a commit and never touch ignored
+# files (.env, build output).
+
+_UNMERGED = {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
+_MERGE_FIRST = (
+    "A merge is half done in this folder. Finish it, or run git merge --abort, then ask again. "
+    "Nothing was changed."
+)
+
+
+def _literal_env() -> dict:
+    env = _plain_env()
+    env["GIT_LITERAL_PATHSPECS"] = "1"
+    return env
+
+
+def _status_entries(root: str, paths: list[str] | None = None, untracked: bool = True) -> list[tuple[str, str]]:
+    """(XY, path) for each changed file. -z so odd file names survive."""
+    args = ["status", "--porcelain=v1", "-z", "--untracked-files=" + ("all" if untracked else "no")]
+    if paths:
+        args += ["--", *paths]
+    code, out, _err = _git(root, args, env=_literal_env())
+    if code != 0:
+        return []
+    parts = out.split("\0")
+    entries: list[tuple[str, str]] = []
+    i = 0
+    while i < len(parts):
+        item = parts[i]
+        i += 1
+        if len(item) < 4:
+            continue
+        xy, path = item[:2], item[3:]
+        if xy[0] in "RC":
+            i += 1  # the original name of a rename or copy follows
+        entries.append((xy, path))
+    return entries
+
+
+def _change_lines(entries: list[tuple[str, str]], limit: int = 12) -> list[str]:
+    lines = []
+    for xy, path in entries[:limit]:
+        if xy == "??":
+            lines.append(f"{path} (new, not tracked)")
+            continue
+        where = []
+        if xy[0] not in " ?":
+            where.append("staged")
+        if xy[1] not in " ?":
+            where.append("not staged")
+        lines.append(f"{path} ({' and '.join(where) or 'changed'})")
+    if len(entries) > limit:
+        lines.append(f"+{len(entries) - limit} more")
+    return lines
+
+
+def _stash_ref(root: str) -> str:
+    code, out, _err = _git(root, ["rev-parse", "-q", "--verify", "refs/stash"])
+    return out.strip() if code == 0 else ""
+
+
+def _stash_away(
+    root: str, env: dict, kind: str, paths: list[str] | None, with_untracked: bool,
+) -> tuple[bool, str, str]:
+    """Save uncommitted work to a stash. Returns (ok, label, error)."""
+    before = _stash_ref(root)
+    label = f"surgicalai {kind} {time.strftime('%Y-%m-%d %H:%M')}"
+    args = [_git_bin(), "stash", "push", "-m", label]
+    if with_untracked:
+        args.append("--include-untracked")
+    if paths:
+        args += ["--", *paths]
+    code, out, err = _run_argv(args, root, env, _LOCAL_TIMEOUT)
+    if code != 0:
+        return False, label, (err or out).strip() or "git stash failed."
+    if _stash_ref(root) == before:
+        return False, label, "Git did not save the changes to a stash, so nothing was overwritten."
+    return True, label, ""
+
+
+def _parse_ls_tree(out: str) -> dict[str, str]:
+    """{path: blob sha} from ``git ls-tree -r -z``. Links and submodules are skipped."""
+    blobs: dict[str, str] = {}
+    for item in out.split("\0"):
+        meta, _tab, path = item.partition("\t")
+        parts = meta.split()
+        if len(parts) == 3 and parts[1] == "blob" and parts[0] != "120000":
+            blobs[path] = parts[2]
+    return blobs
+
+
+def _blob_mismatches(root: str, env: dict, blobs: dict[str, str]) -> list[str]:
+    """Paths whose working copy is not byte-for-byte the committed blob."""
+    names = [n for n in sorted(blobs) if "\n" not in n]
+    if not names:
+        return []
+    try:
+        proc = subprocess.run(
+            [_git_bin(), "hash-object", "--stdin-paths"],
+            cwd=root, input="\n".join(names) + "\n", capture_output=True, text=True,
+            timeout=_LOCAL_TIMEOUT, shell=False,
+            env={k: v for k, v in env.items() if k != "_surgicalai_tmp"},
+        )
+    except Exception:
+        return names
+    got = (proc.stdout or "").split()
+    if proc.returncode != 0 or len(got) != len(names):
+        return names
+    return [n for n, sha in zip(names, got) if sha != blobs[n]]
+
+
+def _source_note(root: str, sha: str) -> str:
+    code, out, _err = _git(root, ["log", "-1", "--format=%h %s", sha])
+    return out.strip()[:120] if code == 0 else sha[:7]
+
+
+def restore_preview(root: str, command: str) -> tuple[str, bool]:
+    """Card text for discard and restore. The bool means there is nothing to do."""
+    argv = _argv(command)
+    if len(argv) < 2 or not root:
+        return "", False
+    every, paths, source, err = _restore_request(argv[1], argv[2:])
+    if err:
+        return "", False
+    entries = _status_entries(root, None if every else paths, untracked=not every)
+    lines: list[str] = []
+    if source:
+        code, out, _err = _git(root, ["rev-parse", "--verify", "--quiet", f"{source}^{{commit}}"])
+        if code == 0:
+            lines.append(f"Files come from {source}: {_source_note(root, out.strip())}")
+        else:
+            lines.append(f"{source} was not found in this repository.")
+    if entries:
+        lines.append("Your current edits that will be replaced:")
+        lines.extend("  " + ln for ln in _change_lines(entries))
+        lines.append("They are saved to a stash first. git stash pop brings them back.")
+    elif not source:
+        lines.append("No uncommitted changes here. Nothing to discard.")
+    else:
+        lines.append("You have no uncommitted edits to these files.")
+    return "\n".join(lines), (not entries and not source)
+
+
+def sync_preview(root: str, head: str, default: str) -> str:
+    upstream = f"origin/{default}"
+    lines = [f"Fetch origin, then make {default} match {upstream}."]
+    if head and head != default:
+        lines.append(f"Switches from {head} to {default}. Commits on {head} stay on {head}.")
+    elif not head:
+        lines.append(f"Switches from a detached HEAD to {default}.")
+    entries = _status_entries(root, None, untracked=True)
+    tracked = [e for e in entries if e[0] != "??"]
+    untracked = [e for e in entries if e[0] == "??"]
+    if tracked:
+        lines.append(f"{len(tracked)} file(s) with uncommitted edits are saved to a stash first:")
+        lines.extend("  " + ln for ln in _change_lines(tracked))
+    if untracked:
+        lines.append(f"{len(untracked)} untracked file(s) are left where they are.")
+    code, out, _err = _git(root, ["rev-list", "--count", f"{upstream}..{default}"])
+    if code == 0 and out.strip().isdigit() and int(out.strip()) > 0:
+        lines.append(
+            f"{default} has {out.strip()} commit(s) GitHub does not (as of the last fetch). "
+            "Sync stops without changing anything if that is still true."
+        )
+    return "\n".join(lines)
+
+
+def _runner_steps(on_step):
+    steps: list[dict] = []
+
+    def record(step: dict) -> dict:
+        steps.append(step)
+        if on_step:
+            on_step(dict(step))
+        return step
+
+    return steps, record
+
+
+def run_restore(
+    command: str,
+    *,
+    root: str,
+    user_id: str = "",
+    session_id: str = "",
+    repo: dict | None = None,
+    head_branch: str = "",
+    default_branch: str = "",
+    on_step=None,
+) -> dict:
+    """git discard / git restore. Saves edits to a stash, then restores the files."""
+    steps, record = _runner_steps(on_step)
+
+    def fail(name: str, detail: str) -> dict:
+        record(_step(name, False, detail))
+        return {"exit_code": 1, "stdout": "", "stderr": detail, "stop": False, "steps": steps, "verified": []}
+
+    argv = _argv(command)
+    every, paths, source, err = _restore_request(argv[1] if len(argv) > 1 else "", argv[2:])
+    if err:
+        return fail("check", err)
+    env = build_child_env(root)
+    env["GIT_LITERAL_PATHSPECS"] = "1"
+    try:
+        code, _out, _err = _git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        if code != 0:
+            return fail("check", "This repository has no commits yet, so there is nothing to restore to.")
+        src_sha = ""
+        src_label = "the last commit"
+        tree_names: list[str] = []
+        tree_blobs: dict[str, str] = {}
+        if source:
+            code, out, _err = _git(root, ["rev-parse", "--verify", "--quiet", f"{source}^{{commit}}"])
+            if code != 0:
+                return fail(
+                    "check",
+                    f"{source} is not a commit, branch, or tag in this repository. "
+                    "Run git fetch if it is on GitHub.",
+                )
+            src_sha = out.strip()
+            src_label = f"{source} ({src_sha[:7]})"
+            code, out, _err = _git(
+                root, ["ls-tree", "-r", "-z", src_sha, "--", *paths], env=_literal_env(),
+            )
+            tree_blobs = _parse_ls_tree(out) if code == 0 else {}
+            tree_names = sorted(tree_blobs)
+            if not tree_names:
+                return fail(
+                    "check",
+                    f"None of those paths exist in {src_label}. Check the spelling with git ls-files or git log.",
+                )
+            for path in paths:
+                if _git(root, ["check-ignore", "-q", "--", path])[0] == 0:
+                    return fail(
+                        "check",
+                        f"{path} is ignored by git (for example .env or build output). "
+                        "Restoring it would overwrite it with no backup, so nothing was changed.",
+                    )
+        entries = _status_entries(root, None if every else paths, untracked=not every)
+        if any(xy in _UNMERGED for xy, _p in entries):
+            return fail("check", _MERGE_FIRST)
+
+        stashed = ""
+        if entries:
+            with_untracked = any(xy == "??" for xy, _p in entries)
+            ok, label, problem = _stash_away(root, env, "discard", None if every else paths, with_untracked)
+            if not ok:
+                return fail("stash", problem)
+            stashed = label
+            record(_step(
+                "stash", True,
+                f"Saved {len(entries)} changed file(s) to stash \"{label}\". git stash pop brings them back.",
+            ))
+        elif not source:
+            detail = "No uncommitted changes there. Nothing to discard."
+            record(_step("restore", True, detail, skipped=True))
+            return {"exit_code": 0, "stdout": detail, "stderr": "", "stop": False, "steps": steps, "verified": []}
+
+        if source:
+            code, out, err2 = _run_argv(
+                [_git_bin(), "restore", "--source", src_sha, "--worktree", "--overlay", "--", *paths],
+                root, env, _LOCAL_TIMEOUT,
+            )
+            if code != 0:
+                note = (err2 or out).strip() or "git restore failed."
+                if stashed:
+                    note += f" Your edits are safe in stash \"{stashed}\"."
+                return fail("restore", note)
+            record(_step("restore", True, f"Restored {', '.join(paths)[:160]} from {src_label}."))
+            still = _blob_mismatches(root, env, tree_blobs)
+            verified = not still
+            line = (
+                f"Verified: {len(tree_names)} file(s) match {src_label}."
+                if verified else "Still different from the source: " + ", ".join(still[:8])
+            )
+        else:
+            record(_step("restore", True, f"Tracked files now match {src_label}."))
+            left = _status_entries(root, None if every else paths, untracked=not every)
+            verified = not left
+            line = (
+                "Verified: no uncommitted changes remain."
+                if verified else "Still changed: " + ", ".join(p for _x, p in left[:8])
+            )
+        record(_step("verify", verified, line))
+        if not verified:
+            return {
+                "exit_code": 1, "stdout": "", "stderr": line, "stop": False,
+                "steps": steps, "verified": [],
+            }
+        what = "all tracked files" if every else ", ".join(paths)[:160]
+        out_lines = [f"Restored {what} to {src_label}.", line]
+        if stashed:
+            out_lines.append(f"Your previous edits are saved in stash \"{stashed}\". git stash pop brings them back.")
+        return {
+            "exit_code": 0, "stdout": "\n".join(out_lines), "stderr": "", "stop": False,
+            "steps": steps, "verified": [line],
+        }
+    finally:
+        _cleanup_env(env)
+
+
+def run_sync(
+    command: str,
+    *,
+    root: str,
+    user_id: str = "",
+    session_id: str = "",
+    repo: dict | None = None,
+    head_branch: str = "",
+    default_branch: str = "",
+    on_step=None,
+) -> dict:
+    """Fetch, then make the default branch match GitHub. Edits go to a stash first."""
+    steps, record = _runner_steps(on_step)
+    head = head_branch or _head_branch(root)
+    default = default_branch or _default_branch(root, repo)
+    upstream = f"origin/{default}"
+
+    def fail(name: str, detail: str, **extra) -> dict:
+        record(_step(name, False, detail))
+        return {
+            "exit_code": 1, "stdout": "", "stderr": detail, "stop": False,
+            "steps": steps, "verified": [], **extra,
+        }
+
+    if any(xy in _UNMERGED for xy, _p in _status_entries(root, None, untracked=False)):
+        return fail("check", _MERGE_FIRST)
+
+    fetched = run_git_cli(
+        "git fetch origin", root=root, user_id=user_id, session_id=session_id, repo=repo,
+        head_branch=head, default_branch=default,
+    )
+    if fetched.get("exit_code") not in (0, None):
+        detail = (fetched.get("stderr") or fetched.get("stdout") or "git fetch failed.").strip()
+        record(_step("fetch", False, detail, stop=bool(fetched.get("stop"))))
+        return {**fetched, "steps": steps, "verified": []}
+    record(_step("fetch", True, "Fetched origin."))
+
+    code, up_sha, _err = _git(root, ["rev-parse", "--verify", "--quiet", f"refs/remotes/{upstream}^{{commit}}"])
+    if code != 0:
+        return fail("check", f"{upstream} was not found after the fetch. Check that {default} exists on GitHub.")
+    up_sha = up_sha.strip()
+    has_local = _git(root, ["show-ref", "--verify", "--quiet", f"refs/heads/{default}"])[0] == 0
+    if has_local:
+        code, out, _err = _git(root, ["rev-list", "--count", f"{upstream}..{default}"])
+        ahead = int(out.strip()) if code == 0 and out.strip().isdigit() else 0
+        if ahead:
+            return fail(
+                "check",
+                f"{default} has {ahead} commit(s) that GitHub does not have. "
+                "Sync stopped before changing anything, so those commits are safe. "
+                "Run git publish to put them on a branch and open a pull request, "
+                "or ask the user what they want.",
+            )
+
+    env = build_child_env(root)
+    try:
+        tracked = _status_entries(root, None, untracked=False)
+        stashed = ""
+        if tracked:
+            ok, label, problem = _stash_away(root, env, "sync", None, False)
+            if not ok:
+                return fail("stash", problem)
+            stashed = label
+            record(_step(
+                "stash", True,
+                f"Saved {len(tracked)} changed file(s) to stash \"{label}\". git stash pop brings them back.",
+            ))
+        safe = f" Your edits are safe in stash \"{stashed}\"." if stashed else ""
+
+        if head != default:
+            code, out, err = _run_argv([_git_bin(), "switch", default], root, env, _LOCAL_TIMEOUT)
+            if code != 0:
+                return fail("branch", ((err or out).strip() or f"Could not switch to {default}.") + safe)
+            record(_step("branch", True, f"Switched to {default}."))
+
+        code, out, err = _run_argv([_git_bin(), "merge", "--ff-only", upstream], root, env, _LOCAL_TIMEOUT)
+        if code != 0:
+            detail = (err or out).strip() or "Could not fast-forward."
+            if "untracked working tree files" in detail.lower():
+                detail += (
+                    " Move those files, or run git discard -- PATH on them "
+                    "(untracked files are saved to a stash first), then sync again."
+                )
+            return fail("update", detail + safe)
+        tail = (out or "").strip().splitlines()
+        record(_step("update", True, tail[-1] if tail else f"{default} is up to date."))
+
+        code, here, _err = _git(root, ["rev-parse", "HEAD"])
+        verified = code == 0 and here.strip() == up_sha
+        line = (
+            f"Verified: {default} matches {upstream} at {up_sha[:7]}."
+            if verified else f"{default} does not match {upstream} after the update."
+        )
+        record(_step("verify", verified, line))
+        if not verified:
+            return {"exit_code": 1, "stdout": "", "stderr": line + safe, "stop": False, "steps": steps, "verified": []}
+        out_lines = [f"Synced. {line.replace('Verified: ', '')}"]
+        if head != default:
+            out_lines.append(f"You were on {head or 'a detached HEAD'}. Its commits are untouched.")
+            if head:
+                out_lines.append(f"git switch {head} returns to it.")
+        if stashed:
+            out_lines.append(f"Uncommitted edits are saved in stash \"{stashed}\". git stash pop brings them back.")
+        left = [p for xy, p in _status_entries(root, None, untracked=True) if xy == "??"]
+        if left:
+            shown = ", ".join(left[:8]) + (f" (+{len(left) - 8} more)" if len(left) > 8 else "")
+            out_lines.append(f"Untracked files left in place: {shown}")
+        return {
+            "exit_code": 0, "stdout": "\n".join(out_lines), "stderr": "", "stop": False,
+            "steps": steps, "verified": [line], "branch": default,
+        }
+    finally:
+        _cleanup_env(env)
+
+
+_COMPOSITE_RUNNERS = {
+    "publish": run_publish,
+    "sync": run_sync,
+    "discard": run_restore,
+    "restore_files": run_restore,
+}
+
+
 def _first_line(text: str) -> str:
     lines = (text or "").strip().splitlines()
     return lines[0][:240] if lines else ""
@@ -1789,7 +2303,7 @@ def render_git_outcome(entries: list[dict]) -> str:
     if last.get("fix_url") and not last.get("ok"):
         lines.append(f"- Fix: {last['fix_url']}")
     branch = last.get("branch") or ""
-    if branch:
+    if branch and (last.get("command") or "").split()[:2] not in (["git", "sync"], ["git", "discard"], ["git", "restore"]):
         lines.append(f"This folder is on `{branch}`. `git switch main` returns you to the default branch.")
     return "\n".join(lines)
 
@@ -1819,8 +2333,9 @@ def run_git_cli(
     if not root or not os.path.isdir(root):
         return {"exit_code": 1, "stdout": "", "stderr": "This chat has no open folder."}
     action = classified.get("action") or ""
-    if action == "publish":
-        return run_publish(
+    runner = _COMPOSITE_RUNNERS.get(action)
+    if runner is not None:
+        return runner(
             command, root=root, user_id=user_id, session_id=session_id, repo=repo,
             head_branch=head, default_branch=default,
         )
@@ -2376,6 +2891,16 @@ async def resolve_git_call(
     elif state.get("action") == "publish":
         state["title"] = f"Publish {state.get('target') or 'branch'} on {label}"
         state["summary"] = publish_preview(root, state["command"], head, default)
+    elif state.get("action") == "sync" and not state.get("note"):
+        state["title"] = f"Sync {label} with GitHub"
+        state["summary"] = sync_preview(root, head, default)
+    elif state.get("action") in ("discard", "restore_files") and not state.get("note"):
+        summary, nothing = restore_preview(root, state["command"])
+        state["summary"] = summary
+        if nothing and state.get("needs_approval"):
+            # Nothing to overwrite, so there is nothing to approve.
+            state["needs_approval"] = False
+            state["run"] = True
     origin = _origin_url(root) if root else ""
     if state.get("run") or state.get("needs_approval"):
         if "github.com" in origin and state.get("action") in ("push", "pr_create", "pr_ready", "pr_merge", "publish"):
@@ -2445,7 +2970,8 @@ async def resolve_git_call(
     yield {"type": "progress", "content": f"Running {shown[:120] or 'git'}..."}
     started = time.perf_counter()
     streamed_steps = False
-    if state.get("action") == "publish":
+    composite = _COMPOSITE_RUNNERS.get(state.get("action") or "")
+    if composite is not None:
         import queue as _queue
         step_q: _queue.Queue = _queue.Queue()
 
@@ -2453,7 +2979,7 @@ async def resolve_git_call(
             _q.put(dict(step))
 
         task = asyncio.create_task(asyncio.to_thread(
-            run_publish, state["command"],
+            composite, state["command"],
             root=root, user_id=user_id, session_id=session_id or "", repo=repo,
             head_branch=head, default_branch=default, on_step=_on_step,
         ))
@@ -2510,9 +3036,10 @@ async def resolve_git_call(
     }
     ok = out.get("exit_code") in (0, None) and not out.get("stop")
     nxt = _outcome_next(out, ok)
+    now_on = out.get("branch") or head
     done = _done(
         state, run=True, counted=True, note=text, stop=bool(out.get("stop")),
-        branch=head, waited_s=waited, ok=ok, next=nxt,
+        branch=now_on, waited_s=waited, ok=ok, next=nxt,
         steps=out.get("steps") or [], verified=out.get("verified") or [],
         pr_url=out.get("pr_url") or "", commit=out.get("commit") or "",
         detail=(out.get("stderr") or out.get("stdout") or "")[:400],
@@ -2526,7 +3053,7 @@ async def resolve_git_call(
         yield {
             "type": "git_result",
             "ok": ok,
-            "branch": head,
+            "branch": now_on,
             "pr_url": out.get("pr_url") or "",
             "commit": out.get("commit") or "",
             "fix_url": "",

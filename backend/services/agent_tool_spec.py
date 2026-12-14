@@ -535,7 +535,22 @@ def git_cli_text(form="tag") -> str:
         "Never push the default branch. Open a pull request instead. "
         "gh pr merge and git merge always ask the user. You cannot merge until they approve. "
         "Ask and Plan cannot change the repository. "
-        "reset --hard, clean, rebase, force push, and git config are refused. "
+        "reset --hard, clean, rebase, force push, git checkout -- FILE, and git config are refused. "
+        "To put files back, use these three. Each asks the user first and saves uncommitted edits to a stash "
+        "before it overwrites anything, so nothing is lost and git stash pop brings the edits back. "
+        "git sync makes the whole folder match GitHub: it fetches, stashes edits, switches to the default branch, "
+        "and fast-forwards it. It stops without changing anything if the default branch has commits GitHub lacks. "
+        "git discard -- PATH ... throws away edits to those files or folders (they go back to the last commit). "
+        "git discard --all does that for every tracked file and leaves untracked files alone. "
+        "git restore --source=REF -- PATH ... brings a file back from another commit, branch, or tag, "
+        "including a file that was deleted. REF can be HEAD~2, a branch, a tag, or a commit id. "
+        "Paths are literal: wildcards do not expand. Quote a path that has spaces. "
+        "If the user says the folder is out of sync with GitHub, or asks to undo, restore, revert, or discard "
+        "changes, do not stop at the git status. Run git status first, tell the user which files differ, "
+        "then call git sync, git discard, or git restore yourself. "
+        "Do not hand the user a git command to run. "
+        "These cover the open folder on disk. Edits shown in this chat that are not applied yet, and a file's "
+        "saved versions in this chat, are separate: use the file history tool for those. "
         "Branch first. Do not commit on the default branch. "
         "After a merge, git switch to the default branch and git pull --ff-only to sync. "
         "If a pull cannot fast-forward, propose git merge origin/BRANCH. "
@@ -558,6 +573,9 @@ def git_cli_text(form="tag") -> str:
             "<git_cli>\ngit status\n</git_cli>\n"
             "<git_cli>\ngit publish --branch surgicalai/short-name --message \"Why\" --title \"Title\" --body \"What changed\"\n</git_cli>\n"
             "<git_cli>\ngit switch -c surgicalai/short-name\n</git_cli>\n"
+            "<git_cli>\ngit sync\n</git_cli>\n"
+            "<git_cli>\ngit discard -- src/App.tsx\n</git_cli>\n"
+            "<git_cli>\ngit restore --source=HEAD~2 -- src/App.tsx\n</git_cli>\n"
             "<git_cli>\ngh pr create --title \"Title\" --body \"Why\" --base main\n</git_cli>\n"
             "<git_cli>\ngh pr merge 123 --merge\n</git_cli>\n"
             + rules
@@ -567,6 +585,9 @@ def git_cli_text(form="tag") -> str:
         'Call git_cli with {"command": "git status"}. '
         'Example: {"command": "git publish --branch surgicalai/short-name --message \\"Why\\" --title \\"Title\\" --body \\"What changed\\""}. '
         'Example: {"command": "git switch -c surgicalai/short-name"}. '
+        'Example: {"command": "git sync"}. '
+        'Example: {"command": "git discard -- src/App.tsx"}. '
+        'Example: {"command": "git restore --source=HEAD~2 -- src/App.tsx"}. '
         'Example: {"command": "gh pr create --title \\"Title\\" --body \\"Why\\" --base main"}. '
         'Example: {"command": "gh pr merge 123 --merge"}. '
         + rules
