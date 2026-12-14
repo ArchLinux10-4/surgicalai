@@ -285,6 +285,35 @@
   ]
  ],
  [
+  "qa_note",
+  [
+   "change_id",
+   "level",
+   "machine_verified",
+   "message",
+   "qa_result",
+   "type"
+  ]
+ ],
+ [
+  "qa_note",
+  [
+   "change_id",
+   "level",
+   "machine_verified",
+   "message",
+   "qa_result",
+   "type"
+  ]
+ ],
+ [
+  "qa_done",
+  [
+   "risks",
+   "type"
+  ]
+ ],
+ [
   "done",
   [
    "content",

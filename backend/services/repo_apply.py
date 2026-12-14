@@ -23,6 +23,21 @@ def _read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+def _count_symbols(text: str, rel: str) -> int:
+    """Symbols the parser finds in a staged file. 0 when it cannot parse.
+
+    Same count the upload and GitHub paths store, so the file list shows
+    "N sym" for a file from an open folder too. Never raises: a parse
+    failure must not stop a file from being staged.
+    """
+    try:
+        from services.ast_parser import ASTParser
+        return len(ASTParser().parse(text, rel).symbols)
+    except Exception as exc:
+        _dlog("repo_stage_symbol_count_failed", filename=rel, error=str(exc)[:200])
+        return 0
+
+
 def disk_state_for(repo_path: str, root: str, content: str, base_sha: str) -> str:
     """pending, applied, conflict, or missing."""
     if not repo_path or not root:
@@ -190,6 +205,7 @@ def stage_path(session_id: str, user_id: str, repo_id: str, rel_path: str) -> di
     sha = content_sha(text)
     language = _language(rel)
     lines = len(text.splitlines())
+    symbol_count = _count_symbols(text, rel)
     with get_db_ctx() as conn:
         existing = conn.execute(
             "SELECT id, edited FROM session_files WHERE session_id = ? AND filename = ?",
@@ -213,10 +229,10 @@ def stage_path(session_id: str, user_id: str, repo_id: str, rel_path: str) -> di
                 }
             conn.execute(
                 """UPDATE session_files
-                   SET content = ?, language = ?, lines = ?, repo_path = ?, base_sha = ?,
-                       updated_at = CURRENT_TIMESTAMP
+                   SET content = ?, language = ?, lines = ?, symbol_count = ?,
+                       repo_path = ?, base_sha = ?, updated_at = CURRENT_TIMESTAMP
                    WHERE id = ?""",
-                (text, language, lines, rel, sha, file_id),
+                (text, language, lines, symbol_count, rel, sha, file_id),
             )
         else:
             file_id = str(uuid.uuid4())
@@ -224,8 +240,8 @@ def stage_path(session_id: str, user_id: str, repo_id: str, rel_path: str) -> di
                 """INSERT INTO session_files
                    (id, session_id, filename, content, language, lines, symbol_count,
                     file_type, origin, repo_path, base_sha, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, 0, 'code', 'uploaded', ?, ?, CURRENT_TIMESTAMP)""",
-                (file_id, session_id, rel, text, language, lines, rel, sha),
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'code', 'uploaded', ?, ?, CURRENT_TIMESTAMP)""",
+                (file_id, session_id, rel, text, language, lines, symbol_count, rel, sha),
             )
         conn.commit()
     _dlog("repo_file_staged", session_id=session_id, filename=rel)
