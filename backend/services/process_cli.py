@@ -8,11 +8,15 @@ import shlex
 import time
 from typing import Any, AsyncIterator
 
+from services.check_summary import describe_run, failure_lines
 from services.cli_approval import wait_cli_decision
 from services import local_exec
 from services import process_manager as pm
 
 _MAX_APPROVAL_CARDS = 4
+UNTIL_EXIT_DEFAULT_S = 120.0
+UNTIL_EXIT_MAX_S = 300.0
+_UNTIL_EXIT_SLICE_S = 5.0
 _LEVEL_RANK = {"read": 0, "stop": 1, "change": 2, "input": 3}
 
 ASK_PLAN_STOP_NOTE = "Do not call the process tool again this turn. Answer the user now."
@@ -176,7 +180,7 @@ def parse_process_body(body: str) -> dict[str, Any]:
         except ValueError:
             return {"error": "Could not parse the start command."}
         wait_s = float(opts.get("wait") or "8")
-        return {
+        parsed = {
             "action": "start",
             "argv": argv,
             "command": rest,
@@ -184,6 +188,17 @@ def parse_process_body(body: str) -> dict[str, Any]:
             "name": opts.get("name") or "",
             "wait_s": min(20.0, max(0.0, wait_s)),
         }
+        until = (opts.get("until") or "").strip().lower()
+        if until and until != "exit":
+            return {"error": "until must be exit, for example until: exit."}
+        if until == "exit":
+            try:
+                limit = float(opts.get("timeout") or UNTIL_EXIT_DEFAULT_S)
+            except ValueError:
+                return {"error": "timeout must be a number of seconds."}
+            parsed["until_exit"] = True
+            parsed["timeout_s"] = min(UNTIL_EXIT_MAX_S, max(5.0, limit))
+        return parsed
     return {"error": "Unknown action. Use start, read, input, stop, or list."}
 
 
@@ -217,6 +232,8 @@ def begin_process_call(
         "keys": parsed.get("keys", ""),
         "enter": parsed.get("enter", True),
         "name": parsed.get("name", ""),
+        "until_exit": bool(parsed.get("until_exit")),
+        "timeout_s": parsed.get("timeout_s", 0),
     }
     if parsed.get("error"):
         state["note"] = parsed["error"]
@@ -294,6 +311,9 @@ def _rebuild_start_body(state: dict, edited: str) -> str:
         lines.append(f"name: {state['name']}")
     if state.get("wait_s"):
         lines.append(f"wait: {int(state['wait_s'])}")
+    if state.get("until_exit"):
+        lines.append("until: exit")
+        lines.append(f"timeout: {int(state.get('timeout_s') or UNTIL_EXIT_DEFAULT_S)}")
     return "\n".join(lines)
 
 
@@ -493,24 +513,81 @@ async def resolve_process_call(
             )
             if state.get("always"):
                 _remember_always(state, user_id, rules)
-            wait_s = float(state.get("wait_s") or 8)
-            activity = await asyncio.to_thread(pm.wait_for_activity, row["id"], 0, wait_s)
-            out = pm.read_output(row["id"], since=0)
-            pieces = [f"Started process #{row.get('seq_no')} ({row.get('name') or row.get('command')})."]
-            if activity.get("urls"):
-                pieces.append("URLs: " + ", ".join(activity["urls"]))
-            if out.get("plain"):
-                pieces.append(out["text"])
-            note = "\n".join(pieces)
-            counted = True
-            yield {
-                "type": "process_update",
-                "session_id": session_id,
-                "process_id": row["id"],
-                "seq_no": row.get("seq_no"),
-                "status": "running",
-                "urls": activity.get("urls") or [],
-            }
+            if state.get("until_exit"):
+                limit = float(state.get("timeout_s") or UNTIL_EXIT_DEFAULT_S)
+                began = time.perf_counter()
+                result: dict = {"exited": False, "exit_code": None}
+                while True:
+                    left = limit - (time.perf_counter() - began)
+                    if left <= 0:
+                        break
+                    result = await asyncio.to_thread(
+                        pm.wait_for_exit, row["id"], min(_UNTIL_EXIT_SLICE_S, left),
+                    )
+                    if result.get("exited"):
+                        break
+                    yield {
+                        "type": "process_update",
+                        "session_id": session_id,
+                        "process_id": row["id"],
+                        "seq_no": row.get("seq_no"),
+                        "status": "running",
+                    }
+                ran = time.perf_counter() - began
+                # Run time is credited like approval time so a long test run
+                # does not use up the turn's streaming budget.
+                waited += ran
+                tail = await asyncio.to_thread(pm.tail_output, row["id"])
+                note = describe_run(
+                    seq=row.get("seq_no"),
+                    exited=bool(result.get("exited")),
+                    exit_code=result.get("exit_code"),
+                    duration_s=ran,
+                    timeout_s=limit,
+                    plain=tail.get("plain") or "",
+                    truncated=bool(tail.get("truncated")),
+                )
+                counted = True
+                if dlog:
+                    try:
+                        dlog(
+                            "process_until_exit", session_id=session_id,
+                            seq=row.get("seq_no"), command=(state.get("command") or "")[:200],
+                            exited=bool(result.get("exited")), exit_code=result.get("exit_code"),
+                            duration_s=round(ran, 2), timeout_s=limit,
+                            failure_lines=len(failure_lines(tail.get("plain") or "")),
+                        )
+                    except Exception:
+                        pass
+                done_update = {
+                    "type": "process_update",
+                    "session_id": session_id,
+                    "process_id": row["id"],
+                    "seq_no": row.get("seq_no"),
+                    "status": "exited" if result.get("exited") else "running",
+                }
+                if result.get("exited") and result.get("exit_code") is not None:
+                    done_update["exit_code"] = result.get("exit_code")
+                yield done_update
+            else:
+                wait_s = float(state.get("wait_s") or 8)
+                activity = await asyncio.to_thread(pm.wait_for_activity, row["id"], 0, wait_s)
+                out = pm.read_output(row["id"], since=0)
+                pieces = [f"Started process #{row.get('seq_no')} ({row.get('name') or row.get('command')})."]
+                if activity.get("urls"):
+                    pieces.append("URLs: " + ", ".join(activity["urls"]))
+                if out.get("plain"):
+                    pieces.append(out["text"])
+                note = "\n".join(pieces)
+                counted = True
+                yield {
+                    "type": "process_update",
+                    "session_id": session_id,
+                    "process_id": row["id"],
+                    "seq_no": row.get("seq_no"),
+                    "status": "running",
+                    "urls": activity.get("urls") or [],
+                }
         except ValueError as exc:
             note = str(exc)
     elif action == "input":

@@ -608,12 +608,16 @@ def process_text(form="tag") -> str:
         "Use list to see #1, #2 per chat. "
         "Ask and Plan may only list and read. "
         "Read process output in order. When the result says more output is waiting, read again with the given since. "
-        "Do not conclude a server is healthy, failed, or finished from a partial read. Use wait instead of polling."
+        "Do not conclude a server is healthy, failed, or finished from a partial read. Use wait instead of polling. "
+        "For tests, lint, a typecheck, or a build that ends on its own, add the line until: exit after start. "
+        "You then get the exit code, the failing lines, and the end of the output in one result. "
+        "Add timeout: SECONDS for a long run (default 120, most 300)."
     )
     if form == "tag":
         return (
             "How to call the process tool. Emit exactly one tag, then wait.\n"
             "<process_cli>\nstart npm run dev\nname: web\nwait: 8\n</process_cli>\n"
+            "<process_cli>\nstart npm test\nuntil: exit\n</process_cli>\n"
             "<process_cli>\nread 1\nsince: 0\nwait: 10\n</process_cli>\n"
             "<process_cli>\ninput 1 y\n</process_cli>\n"
             "<process_cli>\nstop 1\n</process_cli>\n"
@@ -622,6 +626,7 @@ def process_text(form="tag") -> str:
         )
     return (
         'Call run_process with a single line body such as {"body": "start npm run dev"}. '
+        'For a command that ends on its own, use {"body": "start npm test\\nuntil: exit"}. '
         + rules
     )
 

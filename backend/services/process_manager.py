@@ -666,6 +666,35 @@ def wait_for_activity(
     return {"reason": "timeout", "exit_code": None, "urls": list(lp.urls)}
 
 
+def wait_for_exit(db_id: str, timeout_s: float) -> dict:
+    """Block until the process exits or timeout_s passes.
+
+    Unlike wait_for_activity this ignores output, URLs, and quiet periods, so a
+    test run that pauses is not mistaken for a finished one.
+    """
+    lp = _live.get(db_id)
+    if not lp:
+        row = get_process(db_id)
+        exited = bool(row) and row.get("status") != "running"
+        return {"exited": exited, "exit_code": row.get("exit_code") if row else None}
+    lp.done.wait(timeout=max(0.0, timeout_s))
+    if lp.done.is_set():
+        return {"exited": True, "exit_code": lp.exit_code}
+    return {"exited": False, "exit_code": None}
+
+
+def tail_output(db_id: str, max_bytes: int = READ_OUTPUT_CAP) -> dict:
+    """The last max_bytes of output, ANSI stripped and redacted. Never raises."""
+    lp = _live.get(db_id)
+    if not lp:
+        return {"plain": "", "truncated": False}
+    limit = max(1, min(int(max_bytes), READ_OUTPUT_CAP))
+    since = max(0, lp.byte_seq - limit)
+    raw, _next, _trunc = lp.read_raw(since)
+    plain = _format_read(raw, False, since)["plain"]
+    return {"plain": plain, "truncated": since > 0}
+
+
 def sweep_orphans() -> int:
     killed = 0
     entries = _load_registry()
