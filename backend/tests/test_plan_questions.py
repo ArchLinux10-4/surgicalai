@@ -125,14 +125,22 @@ def test_parse_recommended_must_be_literal_true():
     assert qs[0]["options"][0]["recommended"] is False
 
 
-def test_parse_question_without_three_options_is_dropped():
+def test_parse_question_with_too_few_options_is_dropped():
     qs = parse_plan_questions(_fence({"questions": [
         {"question": "Which DB?"},
+        {"question": "One only?", "options": [{"label": "a"}]},
         {"question": "Keep?", "options": [
             {"label": "a"}, {"label": "b"}, {"label": "c"},
         ]},
     ]}))
     assert [q["question"] for q in qs] == ["Keep?"]
+
+
+def test_parse_two_way_choice_is_kept():
+    qs = parse_plan_questions(_fence({"questions": [
+        {"question": "Web or CLI?", "options": [{"label": "Web"}, {"label": "CLI"}]},
+    ]}))
+    assert qs and [o["label"] for o in qs[0]["options"]] == ["Web", "CLI"]
 
 
 @pytest.mark.parametrize("text", [
@@ -156,9 +164,12 @@ def test_strip_fence():
 
 def test_block_allowed_has_gate_caps_and_exclusivity():
     b = plan_questions_block(True)
-    assert "Default: do NOT ask" in b
-    assert "ALL of these are true" in b
-    assert "at most 5 questions" in b
+    assert "You can ask the user questions" in b
+    assert "interactive card" in b
+    assert "Skip" in b
+    assert "When in doubt on a new or open-ended request, ask" in b
+    assert "Do not ask about style, naming" in b
+    assert "5 at most" in b
     assert "exactly 3" in b
     assert "```plan_questions" in b
     assert "Never both" in b
