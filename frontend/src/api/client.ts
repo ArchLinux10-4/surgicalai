@@ -1229,7 +1229,7 @@ export const api = {
           chunk.type === 'plan_ready' || chunk.type === 'plan_updated' ||
           chunk.type === 'plan_unchanged' || chunk.type === 'plan_locked' ||
           chunk.type === 'plan_coverage' || chunk.type === 'plan_missing' ||
-          chunk.type === 'plan_failed' || chunk.type === 'plan_step' ||
+          chunk.type === 'plan_status' || chunk.type === 'plan_failed' || chunk.type === 'plan_step' ||
           chunk.type === 'plan_step_result' || chunk.type === 'build_paused' ||
           chunk.type === 'build_deferred' || chunk.type === 'build_segment' ||
           chunk.type === 'build_message'

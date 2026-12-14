@@ -135,5 +135,9 @@ export function usePlanBuild(sessionId?: string | null) {
     planBuildError, orphaned, missingFiles: slice?.missingFiles || [],
     planTitle, planPhase, planTasks, planMarkdown: slice?.markdown || '',
     chatTitle: slice?.chatTitle || '',
+    planVersion: slice?.version ?? null,
+    planStatus: slice?.status ?? null,
+    lastUpdate: slice?.lastUpdate ?? null,
+    lastUpdateAt: slice?.lastUpdateAt ?? null,
   }
 }

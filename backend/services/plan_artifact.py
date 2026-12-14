@@ -617,6 +617,195 @@ def supersede_plan_run(run_id: str, session_id: str) -> None:
             update_task(t["id"], status="cancelled", result_summary="superseded")
 
 
+_CHANGE_LIST_CAP = 12
+
+
+def _squash(text: str) -> str:
+    return " ".join((text or "").split())
+
+
+def _step_label(filename: str, symbol: str) -> str:
+    return f"{filename} · {symbol}".strip(" ·")
+
+
+def plan_change_summary(
+    prev_tasks: list[dict],
+    new_steps: list[dict],
+    prev_markdown: str,
+    new_markdown: str,
+    prev_title: str = "",
+    new_title: str = "",
+    prev_version: int | None = None,
+    version: int | None = None,
+) -> dict:
+    """What a plan revision changed, in terms the user can read.
+
+    Steps are matched by (filename, symbol); a matched step whose description
+    differs is "changed". Unmatched old steps are "removed", unmatched new ones
+    "added". ``same`` is True only when nothing the user can see differs, so a
+    model that re-sends the plan unchanged is not reported as an update.
+    """
+    import difflib
+
+    old = [
+        {
+            "filename": t.get("filename") or "",
+            "symbol": t.get("symbol") or "",
+            "description": t.get("detail") or t.get("description") or "",
+        }
+        for t in (prev_tasks or [])
+    ]
+    new = [
+        {
+            "filename": s_.get("filename") or "",
+            "symbol": s_.get("symbol") or "",
+            "description": s_.get("description") or "",
+        }
+        for s_ in (new_steps or [])
+    ]
+
+    matched: dict[int, int] = {}  # new index -> old index
+    used_old: set[int] = set()
+    for ni, n in enumerate(new):
+        nk = _norm_key(n["filename"], n["symbol"])
+        for oi, o in enumerate(old):
+            if oi in used_old:
+                continue
+            if _norm_key(o["filename"], o["symbol"]) == nk:
+                matched[ni] = oi
+                used_old.add(oi)
+                break
+    for ni, n in enumerate(new):
+        if ni in matched:
+            continue
+        nk = _norm_key(n["filename"], n["symbol"])
+        for oi, o in enumerate(old):
+            if oi in used_old:
+                continue
+            if _keys_compatible(_norm_key(o["filename"], o["symbol"]), nk):
+                matched[ni] = oi
+                used_old.add(oi)
+                break
+
+    added = [
+        {"filename": n["filename"], "symbol": n["symbol"], "label": _step_label(n["filename"], n["symbol"])}
+        for ni, n in enumerate(new) if ni not in matched
+    ]
+    removed = [
+        {"filename": o["filename"], "symbol": o["symbol"], "label": _step_label(o["filename"], o["symbol"])}
+        for oi, o in enumerate(old) if oi not in used_old
+    ]
+    changed = []
+    for ni, oi in matched.items():
+        if _squash(new[ni]["description"]) != _squash(old[oi]["description"]):
+            changed.append({
+                "filename": new[ni]["filename"],
+                "symbol": new[ni]["symbol"],
+                "label": _step_label(new[ni]["filename"], new[ni]["symbol"]),
+                "before": old[oi]["description"],
+                "after": new[ni]["description"],
+            })
+    order_old = [matched[ni] for ni in sorted(matched)]
+    reordered = order_old != sorted(order_old)
+
+    a = [l.strip() for l in (prev_markdown or "").splitlines() if l.strip()]
+    b = [l.strip() for l in (new_markdown or "").splitlines() if l.strip()]
+    doc_added = doc_removed = 0
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
+        if tag in ("replace", "delete"):
+            doc_removed += i2 - i1
+        if tag in ("replace", "insert"):
+            doc_added += j2 - j1
+    title_changed = bool(prev_title) and _squash(prev_title) != _squash(new_title)
+
+    same = (
+        not added and not removed and not changed and not reordered
+        and not doc_added and not doc_removed and not title_changed
+    )
+
+    parts = []
+    for n_, word in ((len(added), "added"), (len(changed), "changed"), (len(removed), "removed")):
+        if n_:
+            parts.append(f"{n_} step{'' if n_ == 1 else 's'} {word}")
+    if reordered:
+        parts.append("steps reordered")
+    if doc_added or doc_removed:
+        parts.append(f"write-up edited (+{doc_added} −{doc_removed})")
+    elif title_changed:
+        parts.append("title changed")
+    if not parts and not same:
+        parts.append("plan edited")
+
+    return {
+        "previous_version": prev_version,
+        "version": version,
+        "steps_before": len(old),
+        "steps_after": len(new),
+        "added": added[:_CHANGE_LIST_CAP],
+        "removed": removed[:_CHANGE_LIST_CAP],
+        "changed": changed[:_CHANGE_LIST_CAP],
+        "reordered": reordered,
+        "doc_added": doc_added,
+        "doc_removed": doc_removed,
+        "title_changed": title_changed,
+        "previous_title": prev_title if title_changed else "",
+        "same": same,
+        "summary": ", ".join(parts) if parts else "No changes",
+    }
+
+
+_UNCHANGED_TEXT = {
+    "no_changes": "The model reviewed the plan and made no changes.",
+    "invalid_json": "The model's reply had no valid step list, so the saved plan was kept.",
+    "no_plan_body": "The model returned only a checklist, without the plan write-up, so the saved plan was kept.",
+}
+
+
+def plan_update_note(event: dict | None, *, missing: bool = False) -> dict | None:
+    """The saved, user-facing record of what a Plan turn did to the plan.
+
+    Stored on the assistant message so a reload shows the same "Plan updated"
+    line the live chat did. ``kind`` is one of created, updated, unchanged,
+    kept (model reply could not be used), locked (a build is running) or
+    missing (no plan came back).
+    """
+    if missing and not event:
+        return {
+            "kind": "missing",
+            "text": "The model did not return a plan, so nothing was saved.",
+        }
+    if not event:
+        return None
+    t = event.get("type")
+    change = event.get("change") or None
+    base = {
+        "version": event.get("version"),
+        "title": event.get("title") or "Plan",
+        "plan_id": event.get("plan_id"),
+        "run_id": event.get("run_id"),
+    }
+    if t in ("plan_ready", "plan_updated"):
+        kind = event.get("update_kind") or ("updated" if t == "plan_updated" else "created")
+        return {
+            **base, "kind": kind, "verified": bool(event.get("verified")),
+            "change": change, "text": (change or {}).get("summary") or "",
+        }
+    if t == "plan_unchanged":
+        reason = event.get("reason") or "no_changes"
+        return {
+            **base,
+            "kind": "unchanged" if reason == "no_changes" else "kept",
+            "reason": reason,
+            "text": _UNCHANGED_TEXT.get(reason, "The saved plan was kept."),
+        }
+    if t == "plan_locked":
+        return {
+            **base, "kind": "locked",
+            "text": "A build is running, so the plan can't change until it finishes.",
+        }
+    return None
+
+
 def _plan_unchanged_payload(latest: dict, session_id: str, reason: str) -> dict:
     doc = load_session_plan(session_id)
     payload = {
@@ -683,6 +872,24 @@ def persist_plan_from_assistant_text(
         if doc and plan_body_present(doc.get("markdown") or ""):
             return _plan_unchanged_payload(latest, session_id, "no_plan_body")
 
+    prev_doc = load_session_plan(session_id)
+    prev_tasks = list(latest["tasks"]) if latest else []
+    change = plan_change_summary(
+        prev_tasks, steps,
+        (prev_doc or {}).get("markdown") or "", text or "",
+        prev_title=(prev_doc or {}).get("title") or "",
+        new_title=_title_from_markdown((text or "").strip()),
+        prev_version=(prev_doc or {}).get("version"),
+    )
+    revising = bool(prev_doc and (prev_doc.get("markdown") or "").strip())
+
+    # The model re-sent the plan and nothing the user can see differs. Keep the
+    # run (and its progress) and say so, instead of reporting an "update".
+    if revising and latest and latest["phase"] == "ready" and change["same"]:
+        payload = _plan_unchanged_payload(latest, session_id, "no_changes")
+        payload["change"] = change
+        return payload
+
     event = "plan_ready"
     if latest and latest["phase"] == "ready":
         supersede_plan_run(latest["run_id"], session_id)
@@ -692,6 +899,23 @@ def persist_plan_from_assistant_text(
     created = create_tasks(session_id, run_id, steps_to_task_payloads(steps))
     created = flag_unresolved_plan_steps(session_id, created)
     doc = upsert_session_plan(session_id, text or "", user_id=user_id)
+    change["version"] = doc.get("version") or 1
+
+    # Read it back. "Saved" means the next load of this chat shows the same plan.
+    verified = False
+    try:
+        saved = load_session_plan(session_id)
+        live = latest_plan_run(session_id)
+        verified = bool(
+            saved
+            and (saved.get("markdown") or "").strip() == (doc.get("markdown") or "").strip()
+            and int(saved.get("version") or 0) == int(doc.get("version") or 0)
+            and live and live["run_id"] == run_id
+            and len(live["tasks"]) == len(created)
+        )
+    except Exception:
+        verified = False
+
     return {
         "type": event,
         "plan_id": doc.get("id"),
@@ -701,6 +925,9 @@ def persist_plan_from_assistant_text(
         "markdown": doc.get("markdown") or "",
         "title": doc.get("title") or "Plan",
         "version": doc.get("version") or 1,
+        "update_kind": "updated" if revising else "created",
+        "change": change,
+        "verified": verified,
     }
 
 

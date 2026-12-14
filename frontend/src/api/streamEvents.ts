@@ -44,6 +44,7 @@ export const STREAM_EVENT_TYPES = [
   'plan_locked',
   'plan_missing',
   'plan_questions',
+  'plan_status',
   'plan_ready',
   'plan_step',
   'plan_step_result',

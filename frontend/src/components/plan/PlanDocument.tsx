@@ -7,6 +7,8 @@ import { planAction, planDocumentBody, todoSummary } from '../../lib/planCardMod
 import { usePlanBuild } from '../../lib/usePlanBuild'
 import { useAppStore } from '../../stores/appStore'
 import { TodoRow } from './PlanCard'
+import { rowChangeFor, rowChangeIndex } from '../../lib/planUpdateNote'
+import { PlanLastChange, PlanStatusChip, PlanVersionChip } from './PlanUpdateNote'
 
 const PRIMARY_BTN =
   'shrink-0 whitespace-nowrap text-[12px] font-semibold px-3 py-1.5 rounded-lg text-white bg-accent hover:bg-accent/90 disabled:opacity-50'
@@ -23,15 +25,17 @@ export function PlanDocument({ planId }: { planId: string }) {
   const {
     busy, downloading, continuing, build, stop, download, continueInNewChat,
     planBuildError, orphaned, missingFiles, planTitle, planPhase, planTasks, planMarkdown, chatTitle,
+    planVersion, planStatus, lastUpdate, lastUpdateAt,
   } = usePlanBuild(sessionId)
   const [todosOpen, setTodosOpen] = useState(planPhase !== 'complete')
   useEffect(() => {
     setTodosOpen(planPhase !== 'complete')
   }, [planPhase])
   const body = planDocumentBody(planMarkdown, planTitle)
-  const action = planAction(planPhase, planTasks, busy)
+  const action = planAction(planPhase, planTasks, busy || !!planStatus)
   const summary = todoSummary(planPhase, planTasks)
   const hasTasks = planPhase !== 'idle' && planTasks.length > 0
+  const changeIndex = rowChangeIndex(lastUpdate)
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -40,6 +44,8 @@ export function PlanDocument({ planId }: { planId: string }) {
         <span className="min-w-0 flex-1 truncate text-[12px] text-muted">
           Plan <span className="text-muted/50">›</span> <span className="text-ink">{planTitle || 'Plan'}</span>
         </span>
+        <PlanVersionChip version={planVersion} />
+        <PlanStatusChip status={planStatus} />
         {orphaned ? (
           <button type="button" className={PRIMARY_BTN} disabled={continuing} onClick={() => { void continueInNewChat() }}>
             {continuing ? 'Moving…' : 'Continue in new chat'}
@@ -73,6 +79,7 @@ export function PlanDocument({ planId }: { planId: string }) {
       <div className="min-h-0 flex-1 overflow-y-auto">
         <article className="plan-doc-prose mx-auto max-w-[760px] px-8 py-8 sm:px-10">
           <h1 className="text-ink">{planTitle || 'Plan'}</h1>
+          <PlanLastChange note={lastUpdate} at={lastUpdateAt} />
           {orphaned ? (
             <p className="mt-3 text-[13px] text-muted">
               {chatTitle ? `"${chatTitle}" was deleted. ` : 'This plan\'s chat was deleted. '}
@@ -108,7 +115,7 @@ export function PlanDocument({ planId }: { planId: string }) {
               {todosOpen ? (
                 <ul className="divide-y divide-border/40" role="list">
                   {planTasks.map((task) => (
-                    <TodoRow key={task.id} task={task} phase={planPhase} />
+                    <TodoRow key={task.id} task={task} phase={planPhase} change={rowChangeFor(changeIndex, task)} />
                   ))}
                 </ul>
               ) : null}

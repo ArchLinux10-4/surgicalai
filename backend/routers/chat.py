@@ -907,6 +907,10 @@ def get_messages(session_id: str, request: Request):
                 _pq_meta = _meta.get("plan_questions")
                 if isinstance(_pq_meta, list) and _pq_meta:
                     d["_plan_questions"] = _pq_meta
+                # What a Plan turn did to the plan (created / updated / unchanged...).
+                _pu_meta = _meta.get("plan_update")
+                if isinstance(_pu_meta, dict) and _pu_meta.get("kind"):
+                    d["_plan_update"] = _pu_meta
                 _tt = _meta.get("tool_trail")
                 if isinstance(_tt, list) and _tt:
                     d["_tools"] = _tt
@@ -2214,6 +2218,7 @@ async def smart_stream(req: dict, request: Request):
             from services.tool_activity import ToolTrail as _ToolTrail
             _mode_trail = _ToolTrail()
             _plan_event = None  # plan_ready / plan_updated — set once after persist
+            _plan_missing_sent = False  # a plan_missing event went out this turn
             _plan_needs_retry = False
             _plan_retry_full = False
             from services.tool_markup import strip_dangling_markup
@@ -2244,11 +2249,45 @@ async def smart_stream(req: dict, request: Request):
                     if event and event.get("reason") == "no_plan_body":
                         _dlog("plan_kept_no_body", session_id=session_id,
                               user_id=current_user_id)
+                    if event:
+                        # One user-facing record of what this turn did. The same
+                        # dict is saved on the message, so a reload matches.
+                        from services.plan_artifact import plan_update_note
+                        event["note"] = plan_update_note(event)
                     return event
                 except Exception as _pe:
                     _dlog("sse_plan_persist_error", session_id=session_id,
                           user_id=current_user_id, error=str(_pe))
                     return None
+
+            def _plan_stage(stage: str, text: str, **extra) -> str:
+                """One progress line plus a plan_status frame so the chat and
+                the plan card both show the review -> update -> save flow."""
+                return (
+                    "data: " + _json.dumps({"type": "progress", "content": text}) + "\n\n"
+                    + "data: " + _json.dumps({"type": "plan_status", "stage": stage, **extra}) + "\n\n"
+                )
+
+            _plan_stage_updating_sent = False
+            _plan_revising = False
+            if _eff_mode == "plan":
+                try:
+                    from services.plan_artifact import load_session_plan, latest_plan_run
+                    _prev_doc = load_session_plan(session_id)
+                    if _prev_doc and (_prev_doc.get("markdown") or "").strip():
+                        _plan_revising = True
+                        _prev_run = latest_plan_run(session_id) or {}
+                        _n = len(_prev_run.get("tasks") or [])
+                        _v = _prev_doc.get("version")
+                        yield _plan_stage(
+                            "reviewing",
+                            "Reviewing the current plan"
+                            + (f" (v{_v}" + (f", {_n} step{'s' if _n != 1 else ''}" if _n else "") + ")" if _v else "")
+                            + "...",
+                            version=_v,
+                        )
+                except Exception:
+                    pass
 
             try:
                 # model omitted → run_chat_stream resolves architect_model itself.
@@ -2274,6 +2313,12 @@ async def smart_stream(req: dict, request: Request):
                             _mt = _md.get("type")
                             if _mt == "token":
                                 _mode_collected.append(_md.get("content", ""))
+                                if _eff_mode == "plan" and not _plan_stage_updating_sent:
+                                    _plan_stage_updating_sent = True
+                                    yield _plan_stage(
+                                        "updating",
+                                        "Updating the plan..." if _plan_revising else "Drafting the plan...",
+                                    )
                             elif _mt == "thinking":
                                 _piece = _md.get("content") or ""
                                 if _piece and sum(len(p) for p in _mode_thinking) < 20000:
@@ -2353,6 +2398,7 @@ async def smart_stream(req: dict, request: Request):
                                                     _dlog("plan_fence_retry_skipped_empty",
                                                           session_id=session_id,
                                                           user_id=current_user_id)
+                                                    _plan_missing_sent = True
                                                     yield "data: " + _json.dumps({"type": "plan_missing"}) + "\n\n"
                                                 else:
                                                     _plan_retry_full = not plan_body_present(
@@ -2361,6 +2407,7 @@ async def smart_stream(req: dict, request: Request):
                                                     _forward_done = False
                                                     continue
                                     else:
+                                        yield _plan_stage("saving", "Saving the plan...")
                                         _plan_event = _persist_plan_event(_early)
                                         if _plan_event:
                                             yield "data: " + _json.dumps(_plan_event) + "\n\n"
@@ -2418,10 +2465,12 @@ async def smart_stream(req: dict, request: Request):
                                             "".join(_retry_collected) if _plan_retry_full
                                             else "".join(_mode_collected)
                                         )
+                                        yield _plan_stage("saving", "Saving the plan...")
                                         _plan_event = _persist_plan_event(_plan_text)
                                         if _plan_event:
                                             yield "data: " + _json.dumps(_plan_event) + "\n\n"
                                         else:
+                                            _plan_missing_sent = True
                                             yield "data: " + _json.dumps({
                                                 "type": "plan_missing",
                                             }) + "\n\n"
@@ -2433,6 +2482,7 @@ async def smart_stream(req: dict, request: Request):
                     except Exception as _re:
                         _dlog("sse_plan_fence_retry_error", session_id=session_id,
                               user_id=current_user_id, error=str(_re))
+                        _plan_missing_sent = True
                         yield "data: " + _json.dumps({"type": "plan_missing"}) + "\n\n"
                         yield _phase_done_line()
                         yield "data: " + _json.dumps({"type": "done", "content": ""}) + "\n\n"
@@ -2473,6 +2523,13 @@ async def smart_stream(req: dict, request: Request):
                                 _mode_metadata["plan_run_id"] = _plan_event["run_id"]
                             if _plan_questions:
                                 _mode_metadata["plan_questions"] = _plan_questions
+                            try:
+                                from services.plan_artifact import plan_update_note as _pun
+                                _note = _pun(_plan_event, missing=_plan_missing_sent)
+                                if _note:
+                                    _mode_metadata["plan_update"] = _note
+                            except Exception:
+                                pass
                         _mdb.execute(
                             "INSERT INTO chat_messages (id, session_id, role, content, metadata) "
                             "VALUES (?, ?, ?, ?, ?)",

@@ -29,10 +29,13 @@ test('plan_step_result stamps the matching file and symbol only', () => {
   assert.equal(next.tasks[1].delivered, undefined)
 })
 
-test('plan_questions and plan_missing leave the slice alone', () => {
+test('plan_questions leaves the slice alone; plan_missing leaves the plan alone but records why', () => {
   const next = applyPlanEventToSlice(base, { type: 'plan_questions', questions: [] })
   assert.equal(next, base)
-  assert.equal(applyPlanEventToSlice(base, { type: 'plan_missing' }), base)
+  const missing = applyPlanEventToSlice(base, { type: 'plan_missing' })
+  assert.equal(missing.markdown, base.markdown)
+  assert.deepEqual(missing.tasks, base.tasks)
+  assert.equal(missing.lastUpdate?.kind, 'missing')
 })
 
 test('plan_ready replaces tasks and records the plan id', () => {
