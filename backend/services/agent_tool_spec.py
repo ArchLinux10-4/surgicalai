@@ -525,7 +525,7 @@ def git_cli_text(form="tag") -> str:
         "One command per turn. You get the result next turn. "
         "Reads run immediately, including in Ask and Plan: git status, diff, log, show, "
         "branch with no name, rev-parse, remote -v, ls-files, blame, fetch, "
-        "gh pr view, gh pr list, gh pr checks, and gh auth status. "
+        "gh pr view, gh pr list, gh pr checks, gh release view [TAG], gh release list, and gh auth status. "
         "On a branch that is not the default, Edit and Agent also run these immediately: "
         "git switch, git switch -c, git checkout -b, git branch NAME, git add, "
         "git restore --staged, git commit -m, git stash push, git stash pop, "
