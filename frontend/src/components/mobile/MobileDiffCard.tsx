@@ -86,6 +86,11 @@ function FileCard({
 
   const liveHeals  = useAppStore(s => s.qaHeals?.[sessionId] ?? EMPTY_QA_NOTES)
   const changes    = (fileData.changes || []).map((c: any) => applyQaHeal(c, liveHeals[c?.id]))
+  // The result the user is shown: live note first, then what the card carried.
+  const qaOf = (c: any) => liveNotes[c?.id] || c?.qa_result
+  // A change with no result yet while the review runs is NOT applicable: the
+  // reviewer has not read it and the builder may still fix it.
+  const gateOf = (c: any) => getApplyGate(qaOf(c), { qaPending: qaStatus === 'pending' })
   // file_id recovery net — see InlineDiffCard for the proven failure this
   // closes (empty file_id => `/chat/{sid}/files/` => 307 to the list route =>
   // apply silently does nothing).
@@ -125,12 +130,17 @@ function FileCard({
     if (applying || allApplied) return
     // Option A: never bulk-apply machine hard-stops; LLM-only only if acked.
     const applyChanges = changes.filter((c: any) => {
-      const gate = getApplyGate(c?.qa_result)
+      const gate = gateOf(c)
+      if (gate.kind === 'pending') return false
       if (gate.kind === 'ack_required') return Boolean(llmAck[c?.id])
       return true
     })
     if (applyChanges.length === 0) {
-      const anyHard = changes.some((c: any) => getApplyGate(c?.qa_result).kind === 'hard_stop')
+      if (changes.some((c: any) => gateOf(c).kind === 'pending')) {
+        toast.error('Wait for the review to finish before applying.')
+        return
+      }
+      const anyHard = changes.some((c: any) => gateOf(c).kind === 'hard_stop')
       clientLog('mobile_diff_apply_all_qa_blocked', {
         filename,
         changeCount: changes.length,
@@ -405,10 +415,10 @@ function FileCard({
             onClick={handleApply}
             disabled={applying || (() => {
               const applyable = changes.filter((c: any) => {
-                const gate = getApplyGate(c?.qa_result)
-                if (gate.kind === 'hard_stop') return false
+                const gate = gateOf(c)
+                if (gate.kind === 'pending' || gate.kind === 'hard_stop') return false
                 if (gate.kind === 'ack_required') return Boolean(llmAck[c?.id])
-                return c?.qa_result?.verdict !== 'blocked'
+                return qaOf(c)?.verdict !== 'blocked'
               })
               return applyable.length === 0
             })()}
@@ -456,9 +466,9 @@ function FileCard({
         <p className="mx-3 mb-2 text-[11px] text-warning">QA unfinished</p>
       )}
 
-      {!allApplied && currentChange?.qa_result?.verdict === 'blocked' && (() => {
-        const gate = getApplyGate(currentChange.qa_result)
-        const evidence = provenanceEvidence(currentChange.qa_result, 3)
+      {!allApplied && qaOf(currentChange)?.verdict === 'blocked' && (() => {
+        const gate = gateOf(currentChange)
+        const evidence = provenanceEvidence(qaOf(currentChange), 3)
         return (
           <div className={`mx-3 mb-2 px-2.5 py-2 rounded-lg border text-[10px] ${
             gate.kind === 'hard_stop'

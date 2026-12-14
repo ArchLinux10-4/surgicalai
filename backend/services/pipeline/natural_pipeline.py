@@ -9871,6 +9871,23 @@ async def run_natural_pipeline_stream(
         # ── Correction history: track what each idx tried + why it was rejected ──
         # Key = change index, value = list of {round, code_preview, qa_summary}
         _correction_history: dict[int, list[dict]] = {}
+        # What the reviewer first reported, per change, so the heal outcome log
+        # can say what was wrong, what was tried, and how it ended.
+        _qa_first_review: dict[int, dict] = {
+            _i: {
+                "verdict": _q.get("verdict"),
+                "score": _q.get("qa_score"),
+                "summary": str(_q.get("summary") or "")[:400],
+                "findings": [
+                    str(_f)[:400]
+                    for _k in ("logic_errors", "type_errors", "import_issues")
+                    for _f in (_q.get(_k) or [])
+                ][:6]
+                + ([str(_q["plan_deviation"])[:400]] if _q.get("plan_deviation") else []),
+            }
+            for _i, _q in enumerate(qa_results)
+            if isinstance(_q, dict)
+        }
         # ── Gap A fix (session deb639d1): windowed-correction context widening ──
         # When a windowed splice is rejected for a brace/paren balance failure
         # (see ``_bracket_balance_reason``), the SAME fixed-size window handed
@@ -11721,8 +11738,17 @@ async def run_natural_pipeline_stream(
                                 # `_text_region_L96_150` never appear in real source,
                                 # which silently dropped the real fix (missing await)
                                 # and kept only the import insertion.
+                                #
+                                # Do NOT require corrected_code != _sym_code. _sym_code
+                                # is the ORIGINAL symbol. A builder that moves a new
+                                # function out of the symbol into file_level_insert
+                                # returns the symbol exactly as it was: that means
+                                # "remove what I appended to this symbol", and
+                                # accepting it is what drops the buggy copy. Skipping
+                                # it kept the bug in new_code next to the fixed insert
+                                # (real failed run, sandbox run8 p11_F). A no-op is
+                                # already ignored below (accepted == new_code).
                                 if (corrected_code
-                                        and corrected_code.strip() != (_sym_code or "").strip()
                                         and wrong_symbol_reason(
                                             change_shells[idx]["symbol"].name,
                                             corrected_code, _sym_code) is None
@@ -11855,7 +11881,11 @@ async def run_natural_pipeline_stream(
                             change_shells[idx]["diff"]  = _make_diff(
                                 _sym_code, accepted, change_shells[idx]["symbol"].name
                             )
-                            fixed_indices.append(idx)
+                            # The file-level path may already have queued this
+                            # change; a second entry would pay for a duplicate
+                            # re-review of the same code.
+                            if idx not in fixed_indices:
+                                fixed_indices.append(idx)
                 except Exception as _corr_exc:
                     _dlog("qa_retry_correction_parse_error", session_id=session_id, user_id=user_id,
                           retry_round=_qa_retry_round, idx=idx,
@@ -13274,6 +13304,53 @@ async def run_natural_pipeline_stream(
                               change_shells[_cgi]["symbol"].name for _cgi in _gindices
                           ],
                           user_id=user_id)
+
+        # ── Heal outcome: one line per change that QA flagged ─────────────────
+        # Answers "what did the reviewer say, did the builder get it, did the
+        # re-review agree?" without reading the whole trace.
+        for _ho_i, _ho_first in _qa_first_review.items():
+            if _ho_i >= len(change_shells) or _ho_i >= len(qa_results):
+                continue
+            _ho_flagged = (
+                _ho_first.get("verdict") == "blocked"
+                or (isinstance(_ho_first.get("score"), (int, float)) and _ho_first["score"] <= 7)
+            )
+            _ho_tries = _correction_history.get(_ho_i, [])
+            if not _ho_flagged and not _ho_tries:
+                continue
+            _ho_final = qa_results[_ho_i] if isinstance(qa_results[_ho_i], dict) else {}
+            _ho_score = _ho_final.get("qa_score")
+            _ho_ok = (
+                _ho_final.get("verdict") in ("safe", "warning")
+                and isinstance(_ho_score, (int, float)) and _ho_score >= 8
+            )
+            _ho_state = (
+                "healed" if (_ho_tries and _ho_ok)
+                else "unhealed" if _ho_tries
+                else "not_attempted" if _ho_flagged
+                else "ok"
+            )
+            _dlog("qa_heal_outcome",
+                  session_id=session_id, user_id=user_id,
+                  filename=change_shells[_ho_i]["filename"],
+                  symbol=change_shells[_ho_i]["symbol"].name,
+                  outcome=_ho_state,
+                  rounds_allowed=(_qa_auto_fix_rounds if _qa_diff_first else MAX_QA_RETRIES),
+                  rounds_used=len(_ho_tries),
+                  first_review=_ho_first,
+                  attempts=[
+                      {
+                          "round": _a.get("round"),
+                          "accepted": _a.get("accepted"),
+                          "builder_code_chars": len(_a.get("code_preview") or ""),
+                          "re_review_score": _a.get("qa_score"),
+                          "re_review_summary": str(_a.get("qa_summary") or "")[:300],
+                      }
+                      for _a in _ho_tries
+                  ],
+                  final_verdict=_ho_final.get("verdict"),
+                  final_score=_ho_score,
+                  final_summary=str(_ho_final.get("summary") or "")[:400])
 
         _GATE_MIN = 8
         try:
