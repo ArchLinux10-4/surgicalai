@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Build the Mac app, smoke-test it, and publish the dmg.
 # Version comes from desktop/package.json. Bump that and merge it to main first.
-# Usage: ./scripts/publish-mac-release.sh ["release notes"]
+# Usage: ./scripts/publish-mac-release.sh "release notes"
+# Release notes are required. Users see them in Help -> Check for Updates.
+# You can also set MAC_RELEASE_NOTES instead of passing an argument.
 set -euo pipefail
 
 _src="${BASH_SOURCE[0]}"
@@ -12,6 +14,19 @@ while [ -L "$_src" ]; do
 done
 ROOT="$(cd -P "$(dirname "$_src")/.." && pwd)"
 cd "$ROOT"
+
+NOTES="${1:-${MAC_RELEASE_NOTES:-}}"
+# Trim leading and trailing whitespace.
+NOTES="$(printf '%s' "$NOTES" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+if [ -z "$NOTES" ]; then
+  echo "Release notes are required. Users see them in Help → Check for Updates."
+  echo "Usage: ./scripts/publish-mac-release.sh \"What changed\""
+  exit 1
+fi
+if printf '%s' "$NOTES" | grep -Eq '^Mac release [0-9]+\.[0-9]+\.[0-9]+\.?$'; then
+  echo "Release notes cannot be the generic \"Mac release X.Y.Z.\" text. Say what changed."
+  exit 1
+fi
 
 if [ "$(uname -m)" != "arm64" ]; then
   echo "Apple Silicon (arm64) required."
@@ -30,7 +45,6 @@ fi
 VERSION="$(node -p "require('./desktop/package.json').version")"
 TAG="mac-v${VERSION}"
 DMG="desktop/dist/SurgicalAI-${VERSION}-arm64.dmg"
-NOTES="${1:-${MAC_RELEASE_NOTES:-Mac release ${VERSION}.}}"
 
 if gh release view "$TAG" >/dev/null 2>&1; then
   echo "${TAG} already exists. Bump desktop/package.json and merge that to main first."

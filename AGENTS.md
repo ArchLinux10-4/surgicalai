@@ -34,6 +34,8 @@ Re-publishing the **same** version number with a new dmg does **not** help users
      --target "$(git rev-parse HEAD)" --latest=false \
      --title "SurgicalAI X.Y.Z" --notes "What changed"
    ```
+   **Release notes are mandatory:** say what changed in plain language. Users read them in **Help → Check for Updates**. `./scripts/publish-mac-release.sh "What changed"` refuses to run without notes.
+
    Keep `--latest=false` so the existing `stable` release can keep the GitHub **Latest** badge; Mac clients use the highest `mac-v*` version, not `latest`.
 
 6. **Verify** from an older installed build: **Help → Check for Updates** should offer X.Y.Z and the notes you wrote.
