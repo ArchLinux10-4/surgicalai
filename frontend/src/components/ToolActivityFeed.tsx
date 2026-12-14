@@ -54,6 +54,7 @@ const KIND_CLASS: Record<ToolKind, string> = {
   plans: 'text-accent bg-accent/10',
   browser_agent: 'text-accent bg-accent/10',
   app_capture: 'text-accent bg-accent/10',
+  deploy_watch: 'text-accent bg-accent/10',
 }
 
 const FAMILY_DOT: Record<string, string> = {

@@ -254,6 +254,7 @@ CONTEXT_TAG_KINDS = (
     "websearch", "mcp", "local", "process", "repo", "preview", "sheet", "browser_agent",
     "app_capture",
     "plans",
+    "deploy_watch",
 )
 
 

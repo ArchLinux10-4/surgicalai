@@ -245,6 +245,7 @@ def _ask_plan_build_tool_instructions(
     browser_agent_enabled: bool = False,
     screenshot_app_enabled: bool = False,
     plans_enabled: bool = False,
+    deploy_watch_enabled: bool = False,
 ) -> str:
     """
     Composes the Ask/Plan tool-instructions system-prompt block from
@@ -351,6 +352,10 @@ def _ask_plan_build_tool_instructions(
         from services.agent_tool_spec import plans_text as _plans_text
         tag_blocks.append(_plans_text("tag"))
 
+    if deploy_watch_enabled:
+        from services.deploy_watch.spec import deploy_watch_text as _dw_text
+        tag_blocks.append(_dw_text("tag"))
+
     from services.agent_tool_spec import scope_block as _scope_block
     _scope = _scope_block(
         session_files=has_files, repo=repo_enabled, github=gh_enabled,
@@ -392,6 +397,7 @@ def _ask_plan_strip_tool_tags(text: str) -> str:
     text = re.sub(r'<repo_request>.*?</repo_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<sheet_request>.*?</sheet_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<plans_request>.*?</plans_request>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<deploy_watch>.*?</deploy_watch>', '', text, flags=re.DOTALL)
     return text.strip()
 
 
@@ -887,6 +893,15 @@ async def run_chat_stream(
             _screenshot_app_tools = False
             _dlog("ask_plan_screenshot_app_gate_error", session_id=session_id, user_id=user_id,
                   error=str(_sa_gate_err)[:200])
+    _deploy_watch_tools = False
+    if not _ask_plan_is_ollama:
+        try:
+            from services.deploy_watch.gate import deploy_watch_available as _dw_on
+            _deploy_watch_tools = bool(_dw_on(user_id, chat_model))
+        except Exception as _dw_gate_err:
+            _deploy_watch_tools = False
+            _dlog("ask_plan_deploy_watch_gate_error", session_id=session_id, user_id=user_id,
+                  error=str(_dw_gate_err)[:200])
     _process_tools = False
     if _repo_tools and not _ask_plan_is_ollama:
         try:
@@ -905,7 +920,7 @@ async def run_chat_stream(
         _ask_plan_has_files or _gh_nat_enabled or _aws_connected
         or _oa_search_enabled or _ask_plan_mcp or _repo_tools or _local_tools
         or _process_tools or _ask_plan_sheet_enabled or _browser_agent_tools
-        or _screenshot_app_tools
+        or _screenshot_app_tools or _deploy_watch_tools
     )
     _plans_tools = False
     if user_id and not _ask_plan_is_ollama:
@@ -970,6 +985,7 @@ async def run_chat_stream(
         "local_tools": _local_tools,
         "browser_agent_tools": _browser_agent_tools,
         "screenshot_app_tools": _screenshot_app_tools,
+        "deploy_watch_tools": _deploy_watch_tools,
         "process_tools": _process_tools,
         "ask_plan_sheet_enabled": _ask_plan_sheet_enabled,
         "plans_tools": _plans_tools,
@@ -1069,6 +1085,7 @@ async def run_chat_stream(
                 plans_enabled=_plans_tools,
                 browser_agent_enabled=_browser_agent_tools,
                 screenshot_app_enabled=_screenshot_app_tools,
+                deploy_watch_enabled=_deploy_watch_tools,
                 openai_client=_oa_search_client,
                 web_search_sources=_web_search_sources_final,
                 client_inbox=client_inbox,
@@ -1103,6 +1120,7 @@ async def run_chat_stream(
             _screenshot_app_calls = 0
             _pending_vision_b64 = None
             _process_calls = 0
+            _deploy_watch_calls = 0
             _mcp_calls = 0
             _oa_budget = None
             if _ask_plan_websearch:
@@ -1197,6 +1215,10 @@ async def run_chat_stream(
                     re.search(r'<process_cli>\s*(.*?)\s*</process_cli>', _round_text, re.DOTALL)
                     if _process_tools else None
                 )
+                _deploy_match = (
+                    re.search(r'<deploy_watch>\s*(.*?)\s*</deploy_watch>', _round_text, re.DOTALL)
+                    if _deploy_watch_tools else None
+                )
                 _wr_match = (
                     re.search(
                         r'<web_search_request>\s*(.*?)\s*</web_search_request>',
@@ -1224,7 +1246,7 @@ async def run_chat_stream(
                     and not _hr_match and not _aws_match and not _git_match and not _local_match
                     and not _process_match and not _wr_match
                     and not _mcp_match and not _sheet_match and not _plans_match and not _browser_match
-                    and not _screenshot_match
+                    and not _screenshot_match and not _deploy_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
@@ -1246,7 +1268,7 @@ async def run_chat_stream(
                     _oai_msgs.append({"role": "user", "content": _ASK_PLAN_MALFORMED_NUDGE})
                     continue
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match or _screenshot_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match or _screenshot_match or _deploy_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = _ask_plan_empty_answer()
                     _clean_text = strip_dangling_markup(_clean_text) or _clean_text
@@ -1498,6 +1520,33 @@ async def run_chat_stream(
                     _end = _ask_tracker.end("\n".join(_tool_parts or []))
                     if _end:
                         yield sse(_end)
+                elif _deploy_match:
+                    from services.deploy_watch.runner import resolve_deploy_watch_call as _resolve_deploy
+                    _dw_done = {"note": "", "counted": False}
+                    _ev = _ask_tracker.start("deploy_watch", (_deploy_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _dw_ev in _resolve_deploy(
+                        (_deploy_match.group(1) or "").strip(),
+                        mode or "ask",
+                        _deploy_watch_calls,
+                        user_id=user_id,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                    ):
+                        if _dw_ev.get("type") == "deploy_watch_done":
+                            _dw_done = _dw_ev
+                        else:
+                            _o = _ask_tracker.observe(_dw_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_dw_ev)
+                    if _dw_done.get("counted"):
+                        _deploy_watch_calls += 1
+                    _tool_parts = [_dw_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
                 elif _mcp_match:
                     from services.mcp_client import resolve_mcp_call as _resolve_mcp
                     _mcp_done = {"note": "", "counted": False}
@@ -1739,6 +1788,7 @@ async def run_chat_stream(
             _screenshot_app_calls = 0
             _pending_vision_b64 = None
             _process_calls = 0
+            _deploy_watch_calls = 0
             _mcp_calls = 0
             if steer_inbox is not None:
                 yield sse({"type": "steer_ready"})
@@ -1940,6 +1990,10 @@ async def run_chat_stream(
                     re.search(r'<process_cli>\s*(.*?)\s*</process_cli>', _round_text, re.DOTALL)
                     if _process_tools else None
                 )
+                _deploy_match = (
+                    re.search(r'<deploy_watch>\s*(.*?)\s*</deploy_watch>', _round_text, re.DOTALL)
+                    if _deploy_watch_tools else None
+                )
                 _mcp_match = (
                     re.search(
                         r'<mcp_request>\s*(.*?)\s*</mcp_request>',
@@ -2000,7 +2054,7 @@ async def run_chat_stream(
                     and not _hr_match and not _aws_match and not _git_match and not _local_match
                     and not _process_match and not _wr_match
                     and not _mcp_match and not _sheet_match and not _plans_match and not _browser_match
-                    and not _screenshot_match
+                    and not _screenshot_match and not _deploy_match
                 )
                 _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
@@ -2022,7 +2076,7 @@ async def run_chat_stream(
                     _claude_msgs.append({"role": "user", "content": _ASK_PLAN_MALFORMED_NUDGE})
                     continue
                 if _ask_plan_no_more_tools or _ask_plan_round_cap_hit or _ask_plan_deadline_hit:
-                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match or _screenshot_match) else _round_text
+                    _clean_text = _ask_plan_strip_tool_tags(_round_text) if (_sr_match or _fr_match or _gr_match or _rr_match or _hr_match or _aws_match or _git_match or _local_match or _process_match or _wr_match or _mcp_match or _sheet_match or _plans_match or _browser_match or _screenshot_match or _deploy_match) else _round_text
                     if not _clean_text.strip():
                         _clean_text = _ask_plan_empty_answer(_stop_reason)
                     _clean_text = strip_dangling_markup(_clean_text) or _clean_text
@@ -2210,6 +2264,33 @@ async def run_chat_stream(
                     if _proc_done.get("counted"):
                         _process_calls += 1
                     _tool_parts = [_proc_done.get("note") or ""]
+                    _end = _ask_tracker.end(_tool_parts[0])
+                    if _end:
+                        yield sse(_end)
+                elif _deploy_match:
+                    from services.deploy_watch.runner import resolve_deploy_watch_call as _resolve_deploy
+                    _dw_done = {"note": "", "counted": False}
+                    _ev = _ask_tracker.start("deploy_watch", (_deploy_match.group(1) or "").strip(), turn=_tool_round)
+                    if _ev:
+                        yield sse(_ev)
+                    async for _dw_ev in _resolve_deploy(
+                        (_deploy_match.group(1) or "").strip(),
+                        mode or "ask",
+                        _deploy_watch_calls,
+                        user_id=user_id,
+                        dlog=_dlog,
+                        session_id=session_id or "",
+                    ):
+                        if _dw_ev.get("type") == "deploy_watch_done":
+                            _dw_done = _dw_ev
+                        else:
+                            _o = _ask_tracker.observe(_dw_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_dw_ev)
+                    if _dw_done.get("counted"):
+                        _deploy_watch_calls += 1
+                    _tool_parts = [_dw_done.get("note") or ""]
                     _end = _ask_tracker.end(_tool_parts[0])
                     if _end:
                         yield sse(_end)

@@ -255,6 +255,7 @@ async def run_grok_ask_plan_native_stream(
     process_enabled: bool = False,
     browser_agent_enabled: bool = False,
     screenshot_app_enabled: bool = False,
+    deploy_watch_enabled: bool = False,
     sheet_enabled: bool = False,
     plans_enabled: bool = False,
     openai_client=None,
@@ -291,6 +292,7 @@ async def run_grok_ask_plan_native_stream(
         process_enabled=process_enabled,
         browser_agent_enabled=browser_agent_enabled,
         screenshot_app_enabled=screenshot_app_enabled,
+        deploy_watch_enabled=deploy_watch_enabled,
         sheet_enabled=sheet_enabled,
         plans_enabled=plans_enabled,
         diagram_enabled=(_eff_mode == "ask"),
@@ -313,6 +315,7 @@ async def run_grok_ask_plan_native_stream(
                 process_enabled=process_enabled,
                 browser_agent_enabled=browser_agent_enabled,
                 screenshot_app_enabled=screenshot_app_enabled,
+                deploy_watch_enabled=deploy_watch_enabled,
                 sheet_enabled=sheet_enabled,
                 plans_enabled=plans_enabled,
                 dlog=dlog, session_id=session_id, user_id=user_id,
@@ -359,6 +362,7 @@ async def run_grok_ask_plan_native_stream(
     _browser_agent_calls = 0
     _screenshot_app_calls = 0
     _process_calls = 0
+    _deploy_watch_calls = 0
     _mcp_calls = 0
     _promise_nudged = False
     _prose_break_pending = False
@@ -833,6 +837,23 @@ async def run_grok_ask_plan_native_stream(
                     if _proc_done.get("counted"):
                         _process_calls += 1
                     context_result = _proc_done.get("note") or ""
+                elif tag_kind == "deploy_watch":
+                    from services.deploy_watch.runner import resolve_deploy_watch_call
+                    _dw_done = {"note": "", "counted": False}
+                    async for _dw_ev in resolve_deploy_watch_call(
+                        str(body or ""), mode, _deploy_watch_calls,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "",
+                    ):
+                        if _dw_ev.get("type") == "deploy_watch_done":
+                            _dw_done = _dw_ev
+                        else:
+                            _o = _tracker.observe(_dw_ev)
+                            if _o:
+                                yield _sse(_o)
+                            yield _sse(_dw_ev)
+                    if _dw_done.get("counted"):
+                        _deploy_watch_calls += 1
+                    context_result = _dw_done.get("note") or ""
                 else:
                     yield _sse({"type": "progress", "content": "🔍 Looking at the code…"})
                     context_result = await asyncio.to_thread(

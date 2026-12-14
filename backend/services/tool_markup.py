@@ -20,7 +20,7 @@ TOOL_TAG_NAMES = (
     "aws_cli", "git_cli", "local_cli", "process_cli", "browser_cli",
     "screenshot_app",
     "web_search_request", "mcp_request", "repo_request", "sheet_request",
-    "plans_request",
+    "plans_request", "deploy_watch",
 )
 
 # Tags whose body is one JSON object. Verified only for repo_request

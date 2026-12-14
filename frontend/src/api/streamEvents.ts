@@ -19,6 +19,7 @@ export const STREAM_EVENT_TYPES = [
   'compacting',
   'compacting_done',
   'credit_paused',
+  'deploy_watch_update',
   'done',
   'edit_end',
   'edit_live',
