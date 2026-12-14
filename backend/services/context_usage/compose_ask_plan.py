@@ -374,6 +374,21 @@ def build_ask_plan_system_and_messages(
     if symbol_context:
         system_parts.append(f"\nFocused symbol context:\n```\n{symbol_context}\n```")
 
+    try:
+        from services.domain_guides import domain_guides_block as _domain_guides_block
+        from services.pipeline.chat_stream import _ask_plan_last_user_text as _dg_last_user
+        _dg_msg = _dg_last_user(messages)
+        _dg_paths = [
+            (sf.get("filename") or "")
+            for sf in (session_files or [])
+            if isinstance(sf, dict)
+        ]
+        _domain_block = _domain_guides_block(message=_dg_msg, paths=_dg_paths)
+        if _domain_block:
+            system_parts.append("\n" + _domain_block)
+    except Exception:
+        pass
+
     system_prompt = "\n".join(system_parts)
     all_messages = [{"role": "system", "content": system_prompt}] + list(messages or [])
 

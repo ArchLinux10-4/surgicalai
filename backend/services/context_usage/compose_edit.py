@@ -266,6 +266,20 @@ def compose_edit_count_payload(
     )
     if _nat_has_data_files:
         system_blocks.append({"type": "text", "text": _NATURAL_DATA_SECTION})
+    try:
+        from services.domain_guides import domain_guides_block as _domain_guides_block
+        _domain_block = _domain_guides_block(
+            message=draft or user_request or "",
+            paths=[
+                (sf.get("filename") or "")
+                for sf in (session_files or [])
+                if isinstance(sf, dict)
+            ],
+        )
+        if _domain_block:
+            system_blocks.append({"type": "text", "text": _domain_block})
+    except Exception:
+        pass
 
     result: dict[str, Any] = {
         "provider": "claude" if for_claude else ("openai" if _is_gpt_model(chat_model) else "unknown"),

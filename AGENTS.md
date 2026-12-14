@@ -90,3 +90,12 @@ Rules:
 - Source-reading tests use `backend/tests/pipeline_source.py` (`pipeline_source()` / `pipeline_files()`), not a hard-coded path to a single file.
 - Gate regressions with `scripts/refactor_gate.sh` against the frozen known-failure lists under `backend/tests/data/`.
 - Use `git blame -C -C <file>` to see pre-split authorship (moved lines are detected from `__init__.py` in the generate commit).
+
+## Domain guides (conditional agent prompts)
+
+Area-specific prompt guides live in [`backend/services/domain_guides/`](backend/services/domain_guides/). They are **not** part of always-on prompts (`NATURAL_SYSTEM`, `PLAN_BEST_PRACTICES`, tool specs).
+
+- Injected only when a guide’s match rule fires (`domain_guides_block` → Edit/Agent in `natural_pipeline`, Ask/Plan in `compose_ask_plan`, context meter in `compose_edit`).
+- Unmatched turns get `""` — ordinary coding prompts must stay byte-identical aside from this empty path.
+- Kill switch: setting `domain_guides=off`.
+- Add a guide: new leaf module exporting a `Guide`, append it in `registry._load_guides()`, add cases in `tests/test_domain_guides.py`. Prefer `match="message"` for design/product asks; use `paths` / `message_and_paths` when a future area (e.g. infosec) should key off file paths.
