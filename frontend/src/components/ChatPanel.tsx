@@ -3110,6 +3110,7 @@ export function ChatPanel() {
               >
                 Chat
               </button>
+              <PlanSearchPopover />
               <div className="flex items-end gap-0.5 min-w-0 overflow-x-auto">
                 {planTabs.ids.map((id) => {
                   const meta = planMeta[id]
@@ -3143,7 +3144,6 @@ export function ChatPanel() {
                   )
                 })}
               </div>
-              <PlanSearchPopover />
               {!hosted && (
               <button
                 type="button"
