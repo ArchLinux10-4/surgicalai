@@ -1179,7 +1179,7 @@
  },
  "run_qa_agent": {
   "type": "function",
-  "signature": "(original_code: str, new_code: str, change_description: str, new_logic: str, symbol_path: str, filename: str, other_files_context: str, session_id: str = '', user_id: str = '', architect_risks: list = None, targeted_context: str = '', qa_feedback: dict = None, same_run_context: str = '') -> dict"
+  "signature": "(original_code: str, new_code: str, change_description: str, new_logic: str, symbol_path: str, filename: str, other_files_context: str, session_id: str = '', user_id: str = '', architect_risks: list = None, targeted_context: str = '', qa_feedback: dict = None, same_run_context: str = '', user_request: str = '') -> dict"
  },
  "run_qa_for_changes": {
   "type": "function",

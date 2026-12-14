@@ -785,6 +785,7 @@ async def run_qa_agent(
     targeted_context: str = "",
     qa_feedback: dict = None,
     same_run_context: str = "",
+    user_request: str = "",
 ) -> dict:
     """
     QA agent: verifies Surgeon output before showing diff card to user.
@@ -938,7 +939,19 @@ async def run_qa_agent(
                   error=str(_hist_err)[:200], user_id=user_id)
     # ── END PRE-QA ADDITIVE BLOCK ────────────────────────────────────────────
 
-    user_msg = f"""CHANGE PLAN:
+    # The reviewer must be able to check the change against what the USER asked
+    # for, not only against the build agent's own description of it. A literal the
+    # build agent dropped or mangled (a path, a name, a value) is invisible
+    # otherwise: the description it wrote describes the code it wrote.
+    _req_text = (user_request or "").strip()
+    if len(_req_text) > 6000:
+        _req_text = _req_text[:6000] + "\n...[request truncated]"
+    _request_block = (
+        "USER REQUEST (verbatim; this is what the user actually asked for):\n"
+        f"{_req_text}\n\n"
+    ) if _req_text else ""
+
+    user_msg = f"""{_request_block}CHANGE PLAN:
 Symbol: {symbol_path}
 File: {filename}
 Description: {change_description}

@@ -57,6 +57,7 @@ class ReviewCall:
     same_run: str
     qa_feedback: dict | None
     verdict: dict
+    user_request: str | None = None
 
     @property
     def shown(self) -> str:
@@ -85,6 +86,7 @@ class ScriptedReviewer:
             same_run=kw.get("same_run_context") or "",
             qa_feedback=kw.get("qa_feedback"),
             verdict=verdict,
+            user_request=kw.get("user_request"),
         ))
         return verdict
 
