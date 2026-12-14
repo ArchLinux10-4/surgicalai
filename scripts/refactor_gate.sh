@@ -41,6 +41,24 @@ NEW_R="$(comm -13 "$DATA/known_failures_root.txt" "$TMP/fail_root.txt" || true)"
 FAIL_B="$(wc -l <"$TMP/fail_backend.txt" | tr -d ' ')"
 FAIL_R="$(wc -l <"$TMP/fail_root.txt" | tr -d ' ')"
 
+if [[ "${1:-}" == "--update-baseline" ]]; then
+  # Rewrite the frozen lists and pass floors from THIS run. It prints every
+  # failure it adds or drops so the change is reviewed, not absorbed:
+  # read `git diff backend/tests/data` before committing. Run it on a clean
+  # checkout of the branch whose failures you accept.
+  for name in backend root; do
+    old="$DATA/known_failures_${name}.txt"
+    new="$TMP/fail_${name}.txt"
+    echo "known_failures_${name}.txt: +$(comm -13 "$old" "$new" | wc -l | tr -d ' ') added, -$(comm -23 "$old" "$new" | wc -l | tr -d ' ') removed"
+    comm -13 "$old" "$new" | sed 's/^/  + /'
+    comm -23 "$old" "$new" | sed 's/^/  - /'
+    cp "$new" "$old"
+  done
+  printf 'PASS_BACKEND=%s\nPASS_ROOT=%s\n' "$PASS_B" "$PASS_R" >"$DATA/gate_pass_counts.txt"
+  echo "baseline updated: backend ${PASS_B} passed / ${FAIL_B} failed; root ${PASS_R} passed / ${FAIL_R} failed"
+  exit 0
+fi
+
 ok=1
 if [[ -n "$NEW_B" ]]; then
   echo "NEW backend failures:"

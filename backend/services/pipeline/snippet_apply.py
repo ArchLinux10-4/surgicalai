@@ -2373,14 +2373,18 @@ def _apply_file_level_insertion(change_shells, idx, anchor, insert):
         pass
 
     # Make re-QA aware the companion insertion ships with this change (so it
-    # does not re-block on the same missing import it just added).
+    # does not re-block on the same missing import it just added). The reviewer
+    # must read the WHOLE insert: when the builder's fix lives here (e.g. a
+    # corrected function), a truncated note hides the fixed line and re-review
+    # judges code it cannot see. 8000 chars fits a whole corrected
+    # function and is still bounded for prompt size.
     try:
         change_shells[idx]["same_run"] = (
             (change_shells[idx].get("same_run") or "")
             + "\n  \u2022 [file-level insertion companion in "
             + f"{change_shells[idx]['filename']}] applied together with this change:\n"
             + "    AFTER ANCHOR: " + anchor[:300].replace("\n", "\n    ") + "\n"
-            + "    INSERT:       " + insert[:300].replace("\n", "\n    ")
+            + "    INSERT:       " + insert[:8000].replace("\n", "\n    ")
         )
     except Exception:
         pass

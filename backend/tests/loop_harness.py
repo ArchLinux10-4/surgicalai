@@ -65,7 +65,17 @@ class _FakeStreamCtx:
             yield event
 
     async def get_final_message(self):
-        return types.SimpleNamespace(stop_reason="end_turn", stop_sequence=None)
+        # ``content`` mirrors the SDK message: QA corrections read the text
+        # blocks from the final message instead of iterating the stream.
+        text = "".join(
+            getattr(getattr(e, "delta", None), "text", None) or ""
+            for e in self._events
+        )
+        return types.SimpleNamespace(
+            stop_reason="end_turn", stop_sequence=None,
+            content=[types.SimpleNamespace(type="text", text=text)],
+            usage=types.SimpleNamespace(input_tokens=0, output_tokens=0),
+        )
 
     @property
     def text_stream(self):
