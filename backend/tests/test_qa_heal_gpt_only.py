@@ -45,6 +45,13 @@ class GptClient:
     def _create(self, **kw):
         self.calls.append(kw)
         if kw.get("stream"):
+            if not self._agent:
+                # The completeness check after the last scripted edit: a real
+                # model says the request is covered and calls no tool.
+                return iter([
+                    _OAIChunk(_OAIDelta(content="Every part of the request is covered.")),
+                    _OAIChunk(_OAIDelta(), finish_reason="stop"),
+                ])
             return iter(self._agent.pop(0))
         if not self._fixes:
             raise AssertionError("fix model was called more often than scripted")

@@ -113,8 +113,11 @@ from .model_caps import (
     _max_output_tokens,
 )
 from .plan_window import (
+    PLAN_EXECUTE_MAX_WINDOW,
+    apply_plan_edit_to_content,
     compute_plan_execute_window,
     expand_plan_execute_window_for_declarations,
+    parse_plan_followup_verdict,
 )
 from .prompts import (
     NATURAL_SYSTEM,
@@ -141,6 +144,7 @@ from .snippet_apply import (
     _apply_snippet_to_symbol,
     _augment_windows_with_qa_refs,
     _bracket_balance_reason,
+    _splice_balance_regression_reason,
     _build_cross_edit_context,
     _compute_target_element,
     _extract_local_declared_identifiers,
@@ -526,12 +530,18 @@ async def _execute_single_edit(
     *,
     on_text=None,
     hard_ceiling_s: float | None = None,
+    window_description: str | None = None,
 ) -> str | None:
     """
     Focused single-symbol edit call for Plan→Execute orchestration.
     Sends only the relevant file's content and asks Claude to produce
     exactly ONE <surgical_edit> block. Returns the raw edit JSON string
     or None if the call fails.
+
+    ``window_description`` (follow-up passes): text used ONLY to place the
+    window. The model still reads ``change_description``. A follow-up carries
+    the whole step's wording in the prompt, but only the one remaining part
+    should pull the window, or the generic words win again.
     """
     import json as _json
 
@@ -595,7 +605,7 @@ async def _execute_single_edit(
                     file_lines,
                     target_sym.start_line,
                     target_sym.end_line,
-                    change_description=change_description or "",
+                    change_description=window_description or change_description or "",
                 )
                 # Round7: after capping, pull in declaration sites named (or
                 # camelCase-token-reordered) in the plan item that sit just
@@ -606,7 +616,7 @@ async def _execute_single_edit(
                     _win,
                     target_sym.start_line,
                     target_sym.end_line,
-                    change_description=change_description or "",
+                    change_description=window_description or change_description or "",
                 )
             except Exception as _win_err:
                 # Fail soft to legacy full-symbol+pad — never abort execute.
@@ -872,6 +882,174 @@ async def _execute_single_edit(
         return None
 
 
+_PLAN_FOLLOWUP_SYSTEM = (
+    "You check whether ONE code edit finished a plan step.\n"
+    "A plan step can name several places in a large file: a declaration, the JSX "
+    "that renders it, navigation links, a style rule. The edit may have reached "
+    "only some of them.\n\n"
+    "Compare the step with the edit. Reply with JSON only, nothing else.\n"
+    "- Every place the step names inside the symbol is covered: "
+    '{"complete": true}\n'
+    "- Otherwise: "
+    '{"complete": false, "remaining": [{"what": "one concrete change, naming the '
+    'code it sits next to in backticks"}]}\n\n'
+    "Rules: list at most 3 items, one place each. List only places inside the "
+    "named symbol; other symbols have their own steps. Do not list work the edit "
+    "already did. Do not invent work the step does not ask for. If unsure, "
+    '{"complete": true}.'
+)
+
+
+async def _plan_step_followups(
+    aclient, model: str, *,
+    filename: str, symbol_name: str, description: str,
+    first_raw: str, content: str, symbol_map,
+    user_request: str, chain_seq: int,
+    session_id: str = "", user_id: str = "",
+    budget_s: float = 120.0, on_progress=None,
+):
+    """Finish the parts of a plan step that one focused window could not reach.
+
+    ``content`` is the file AFTER ``first_raw`` was applied. Returns
+    ``(extra_raw_blocks, new_content, status)``. Never raises: a failed judge or
+    pass leaves the first edit exactly as it was. Credit exhaustion and timeouts
+    stop the follow-ups and are reported through ``status``; the next plan step
+    surfaces them itself.
+    """
+    import asyncio as _aio
+    import json as _json
+
+    t0 = time.monotonic()
+
+    def _left() -> float:
+        return max(5.0, budget_s - (time.monotonic() - t0))
+
+    # Only mega-symbols run in a capped window; a small symbol is shown whole.
+    target = None
+    for s_ in getattr(symbol_map, "symbols", None) or []:
+        if symbol_name in (getattr(s_, "full_path", ""), getattr(s_, "name", "")):
+            target = s_
+            break
+    if target is None:
+        return [], content, "symbol_not_in_map"
+    sym_lines = int(target.end_line) - int(target.start_line) + 1
+    if sym_lines <= PLAN_EXECUTE_MAX_WINDOW:
+        return [], content, "small_symbol"
+
+    try:
+        try:
+            first_view = _json.dumps(_json.loads(first_raw), indent=1)[:6000]
+        except Exception:
+            first_view = (first_raw or "")[:6000]
+        msg = await _aio.wait_for(
+            _stream_and_collect(
+                aclient, model=model, max_tokens=700, system=_PLAN_FOLLOWUP_SYSTEM,
+                messages=[{"role": "user", "content": (
+                    f"Symbol: {symbol_name} in {filename}\n\n"
+                    f"Plan step:\n{description}\n\n"
+                    f"The edit made for it:\n{first_view}"
+                )}],
+            ),
+            timeout=_left(),
+        )
+        verdict_text = "".join(
+            getattr(b, "text", "") or ""
+            for b in (getattr(msg, "content", None) or [])
+            if getattr(b, "type", "") == "text"
+        )
+    except _AnthropicCreditExhaustedError:
+        return [], content, "credit_exhausted"
+    except Exception as e:
+        _dlog("plan_followup_judge_error", session_id=session_id, user_id=user_id,
+              filename=filename, symbol=symbol_name, error=str(e)[:200])
+        return [], content, "judge_error"
+
+    parts = parse_plan_followup_verdict(verdict_text)
+    _dlog("plan_followup_verdict", session_id=session_id, user_id=user_id,
+          filename=filename, symbol=symbol_name, remaining=parts,
+          complete=not parts, response_preview=verdict_text[:300])
+    if not parts:
+        return [], content, "complete"
+
+    # Names an earlier edit just created exist in the file only because of that
+    # edit. They say where the work WAS, not where it still is, so they must not
+    # pull the next window back to it.
+    import re as _re
+
+    def _new_names(raw: str) -> set:
+        try:
+            d = _json.loads(raw)
+            old_t = set(_re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", d.get("old_code") or ""))
+            new_t = set(_re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", d.get("new_code") or ""))
+            return new_t - old_t
+        except Exception:
+            return set()
+
+    introduced = _new_names(first_raw)
+
+    extra: list = []
+    cur = content
+    cur_map = symbol_map
+    status = "done"
+    for n, part in enumerate(parts):
+        if on_progress is not None:
+            try:
+                on_progress(f"Finishing the rest of this step ({n + 1}/{len(parts)})...")
+            except Exception:
+                pass
+        # Later passes must see earlier ones: re-parse so symbol lines are current.
+        if n:
+            try:
+                cur_map = parser.parse(cur, filename)
+            except Exception:
+                pass
+        try:
+            raw = await _execute_single_edit(
+                aclient, model, filename, symbol_name,
+                (
+                    f"{part}\n\n(This is one remaining part of the plan step: "
+                    f"{description}\nThe other parts are handled separately or are "
+                    "already in the file shown. Do ONLY this part.)"
+                ),
+                cur, cur_map, user_request, session_id, user_id,
+                max_wait_s=_left(), hard_ceiling_s=_left(),
+                window_description=_re.sub(
+                    r"[A-Za-z_][A-Za-z0-9_]{2,}",
+                    lambda m: "" if m.group(0) in introduced else m.group(0),
+                    part,
+                ),
+            )
+        except _PlanStepTimeout:
+            status = "timeout"
+            break
+        except _AnthropicCreditExhaustedError:
+            status = "credit_exhausted"
+            break
+        except Exception as e:
+            _dlog("plan_followup_pass_error", session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, part=part[:200], error=str(e)[:200])
+            status = "pass_error"
+            continue
+        if not raw:
+            _dlog("plan_followup_no_block", session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, part=part[:200])
+            continue
+        new_content, parsed = apply_plan_edit_to_content(raw, cur)
+        if new_content is None or new_content == cur:
+            _dlog("plan_followup_not_applicable", session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, part=part[:200],
+                  has_old_code=bool(parsed and parsed.get("old_code")))
+            continue
+        parsed["_chain_seq"] = chain_seq
+        extra.append(_json.dumps(parsed))
+        introduced |= _new_names(raw)
+        cur = new_content
+        _dlog("plan_followup_applied", session_id=session_id, user_id=user_id,
+              filename=filename, symbol=symbol_name, part=part[:200],
+              file_len_before=len(content), file_len_after=len(cur))
+    return extra, cur, status
+
+
 async def run_natural_pipeline_stream(
     session_files: list,
     user_request: str,
@@ -986,6 +1164,8 @@ async def run_natural_pipeline_stream(
     # Railway's 15-min SSE limit.  These caps abort the streaming
     # phase early so the pipeline can process whatever it has.
     STREAMING_PHASE_DEADLINE_S = 480   # 8 min max for entire streaming phase (leaves 7 min for QA/fixes)
+    # Completeness checks a native-tool (GPT) agent gets after it records edits.
+    NATIVE_COMPLETENESS_MAX_CHECKS = 8
     STREAMING_THINKING_STALL_S = 120   # 2 min of thinking-only in a round → abort
 
     def _pipeline_over_budget() -> bool:
@@ -2270,6 +2450,11 @@ async def run_natural_pipeline_stream(
         _ran_plans_lookup = False
         _sheet_run_id = uuid.uuid4().hex
         _preflight_rounds = 0
+        # Native-tool completeness pass (GPT). See the block before the preflight
+        # gate. _native_check_pending: the last turn ended with "is every part of
+        # the request covered?". _native_check_rounds counts those checks.
+        _native_check_pending = False
+        _native_check_rounds = 0
 
         def _terminal_followup(note: str) -> str:
             text = note or ""
@@ -3425,6 +3610,16 @@ async def run_natural_pipeline_stream(
                     if _grok_plan_held_writes:
                         for _lev in _live.discard_all("Held until a plan exists"):
                             yield sse(_lev)
+                    if _native_check_pending:
+                        # Answering the completeness check, the model may re-send
+                        # an edit it already made. A second identical block would
+                        # fight the first at resolution time.
+                        _grok_tr.edit_json_strings = [
+                            _r for _r in _grok_tr.edit_json_strings
+                            if _r not in edit_blocks_raw]
+                        _grok_tr.new_file_json_strings = [
+                            _r for _r in _grok_tr.new_file_json_strings
+                            if _r not in new_file_blocks_raw]
                     if _grok_tr.edit_json_strings:
                         edit_blocks_raw.extend(_grok_tr.edit_json_strings)
                     if _grok_tr.new_file_json_strings:
@@ -5153,7 +5348,18 @@ async def run_natural_pipeline_stream(
             _turn_produced = (
                 bool(full_response.strip()) or _has_edits_or_plan or _diagram_turn
             )
-            if not _turn_produced:
+            # The model answered "is every part of the request covered?" with
+            # prose (or nothing) and no new edit: that IS the finish line. It
+            # must not be nudged to "write the edit" it already wrote.
+            _native_check_answered = _native_check_pending and not _has_edits_or_plan
+            if _native_check_answered:
+                _dlog("agent_loop_native_check_complete",
+                      session_id=session_id, user_id=user_id, turn=_turn,
+                      checks=_native_check_rounds,
+                      edit_blocks=len(edit_blocks_raw),
+                      new_file_blocks=len(new_file_blocks_raw),
+                      response_len=len(full_response))
+            if not _turn_produced and not _native_check_answered:
                 _consecutive_empty_turns += 1
                 if _consecutive_empty_turns >= 2:
                     _dlog("agent_loop_empty_exit",
@@ -5187,7 +5393,7 @@ async def run_natural_pipeline_stream(
             # ── Text-only turn: model explained instead of editing ──
             # A question is done on the first prose answer. An edit request
             # still gets one nudge, then stops.
-            if not _has_edits_or_plan and full_response.strip():
+            if not _has_edits_or_plan and full_response.strip() and not _native_check_answered:
                 if (
                     not _wants_edit
                     or (_ran_terminal_tool and _stop_after_command)
@@ -5228,6 +5434,72 @@ async def run_natural_pipeline_stream(
                 current_messages = current_messages + [
                     {"role": "assistant", "content": full_response},
                     {"role": "user", "content": _tool_footer("nudge", _text_nudge)},
+                ]
+                full_response = ""
+                _held = _flush_prose()
+                if _held:
+                    yield sse({"type": "token", "content": _held})
+                continue
+
+            # ── Native-tool completeness pass (GPT) ──────────────────────
+            # Evidence (session f8f0e6bf, real gpt-6.2-sol): asked to rework the
+            # Models section, the agent made ONE write_surgical_edit (it renamed
+            # the data array, and its own description said "leaving Ollama to
+            # the dedicated local panel") and the loop ended right there: any
+            # turn with an edit and no pending tool counted as the whole answer.
+            # The JSX that reads the array was never touched, QA blocked it
+            # (ReferenceError), and the heal loop could not repair a two-site
+            # change. The XML path (Claude) writes every edit in one reply; a
+            # native-tool model usually writes one per turn. Give it the turn
+            # a tool-using agent always gets: acknowledge the edit, ask whether
+            # the request is fully covered, and let it make more calls. It ends
+            # the loop itself by answering in prose (handled above).
+            if (
+                _native_edit_tools
+                and _is_gpt_model(arch_model)
+                and _wants_edit
+                and _new_edits > 0
+                and pending_tool is None
+                and edit_plan_data is None
+                and not _grok_blocked
+                and _grok_native_turn is not None
+                and _native_check_rounds < NATIVE_COMPLETENESS_MAX_CHECKS
+                and not _pipeline_over_budget()
+                and (time.time() - _streaming_t0) < (STREAMING_PHASE_DEADLINE_S - 60)
+                and get_setting("native_edit_completeness_check", "true") != "false"
+            ):
+                _native_check_rounds += 1
+                _native_check_pending = True
+                _consecutive_text_only_turns = 0
+                _consecutive_empty_turns = 0
+                _check_msg = (
+                    "Edit recorded. Before you finish, re-read the user's request. "
+                    "If any part of it is still NOT covered by the edits you have "
+                    "made (another site in the same symbol, a consumer of something "
+                    "you renamed or added, a second file), call write_surgical_edit "
+                    "now for each remaining part. Do not repeat an edit you already "
+                    "made. If every part is covered, reply with one short sentence "
+                    "and make no tool call."
+                )
+                _res_map = _grok_native_turn.get("results_by_id")
+                if isinstance(_res_map, dict):
+                    for _c in _grok_native_turn.get("calls") or []:
+                        if isinstance(_c, dict) and _c.get("name") in (
+                                "write_surgical_edit", "write_new_file") and _c.get("id"):
+                            _res_map[_c["id"]] = _check_msg
+                _dlog("agent_loop_native_check",
+                      session_id=session_id, user_id=user_id, turn=_turn,
+                      check=_native_check_rounds,
+                      max_checks=NATIVE_COMPLETENESS_MAX_CHECKS,
+                      edit_blocks=len(edit_blocks_raw),
+                      new_file_blocks=len(new_file_blocks_raw))
+                yield sse({"type": "progress",
+                           "content": "Checking the edits cover the whole request..."})
+                from services.tool_footer import tool_footer as _tool_footer
+                _assistant_echo = (full_response or "").strip() or "(edit recorded)"
+                current_messages = current_messages + [
+                    {"role": "assistant", "content": _assistant_echo},
+                    {"role": "user", "content": _tool_footer("check", _check_msg)},
                 ]
                 full_response = ""
                 _held = _flush_prose()
@@ -5289,6 +5561,7 @@ async def run_natural_pipeline_stream(
                         skipped=len((_pf_report or {}).get("skipped") or []),
                     )
                     if _pf_decision["action"] == "reject":
+                        _native_check_pending = False
                         _preflight_rounds += 1
                         edit_blocks_raw = _pf_decision["edit_blocks"]
                         new_file_blocks_raw = _pf_decision["new_files"]
@@ -6297,6 +6570,31 @@ async def run_natural_pipeline_stream(
                     continue
 
                 p_smap = symbol_maps_by_name.get(p_filename, (None, None))[0]
+                # An earlier step in this same file already changed the running
+                # text (plan_chain_update). The symbol map was parsed from the
+                # ORIGINAL, so its line numbers are stale, and the window was
+                # placed by them (session f8f0e6bf: step 2 ran on a 2731-line
+                # file with symbol lines from the 2692-line original).
+                try:
+                    _pair_rm = symbol_maps_by_name.get(p_filename, (None, None))
+                    _orig_rm = (
+                        _pair_rm[1].get("content")
+                        if len(_pair_rm) > 1 and isinstance(_pair_rm[1], dict) else None
+                    )
+                    if (
+                        p_smap is not None and p_content and _orig_rm is not None
+                        and p_content != _orig_rm
+                    ):
+                        p_smap = parser.parse(p_content, p_filename)
+                        _dlog("plan_symbol_map_refreshed",
+                              session_id=session_id, user_id=user_id,
+                              filename=p_filename, symbol=p_symbol,
+                              original_lines=len(_orig_rm.splitlines()),
+                              running_lines=len(p_content.splitlines()))
+                except Exception as _rm_err:
+                    _dlog("plan_symbol_map_refresh_error",
+                          session_id=session_id, user_id=user_id,
+                          filename=p_filename, error=str(_rm_err)[:200])
 
                 # ── Plan-execution disconnect checkpoint (session 97224670) ──
                 # Evidence: 3 consecutive Grok attempts each had the client
@@ -6653,6 +6951,54 @@ async def run_natural_pipeline_stream(
                                   session_id=session_id, user_id=user_id,
                                   filename=p_filename, symbol=p_symbol,
                                   error=str(_chain_err))
+
+                        # ── Parts of this step the window could not reach ───
+                        # One window and one block cannot cover a step that
+                        # names several places in a big component. A judge
+                        # call lists what is still undone; each part then gets
+                        # its own pass on the running file. Claude executor
+                        # only (the Grok/GPT fallbacks are unchanged).
+                        _fu_content = file_content_lookup_stream.get(p_filename)
+                        if (
+                            aclient is not None
+                            and get_setting("plan_step_followup", "true") != "false"
+                            and _fu_content
+                            and _fu_content != p_content
+                        ):
+                            _fu_msgs: list = []
+                            _fu_budget = max(
+                                5.0, min(_step_cap * 2, PIPELINE_DEADLINE_S - (time.time() - _pipeline_t0)),
+                            )
+                            _fu_task = asyncio.ensure_future(_plan_step_followups(
+                                aclient, model_for("plan_step"),
+                                filename=p_filename, symbol_name=p_symbol,
+                                description=p_description, first_raw=result_raw,
+                                content=_fu_content, symbol_map=p_smap,
+                                user_request=user_request, chain_seq=plan_idx,
+                                session_id=session_id, user_id=user_id,
+                                budget_s=_fu_budget, on_progress=_fu_msgs.append,
+                            ))
+                            while not _fu_task.done():
+                                await asyncio.wait({_fu_task}, timeout=5)
+                                while _fu_msgs:
+                                    yield sse({"type": "progress", "content": _fu_msgs.pop(0)})
+                            try:
+                                _fu_blocks, _fu_new, _fu_status = _fu_task.result()
+                            except Exception as _fu_err:
+                                _fu_blocks, _fu_new, _fu_status = [], _fu_content, "error"
+                                _dlog("plan_followup_error",
+                                      session_id=session_id, user_id=user_id,
+                                      filename=p_filename, symbol=p_symbol,
+                                      error=str(_fu_err)[:200])
+                            if _fu_blocks:
+                                edit_blocks_raw.extend(_fu_blocks)
+                                file_content_lookup_stream[p_filename] = _fu_new
+                                yield sse({"type": "progress",
+                                           "content": f"✅ {p_symbol}: {len(_fu_blocks)} more part(s) of this step done"})
+                            _dlog("plan_followup_done",
+                                  session_id=session_id, user_id=user_id,
+                                  filename=p_filename, symbol=p_symbol,
+                                  added_blocks=len(_fu_blocks), status=_fu_status)
                     else:
                         try:
                             for _x in _step_discard(
@@ -11464,8 +11810,14 @@ async def run_natural_pipeline_stream(
                                 # (unbalanced braces/parens/brackets) BEFORE it ships
                                 # to tsc — see _bracket_balance_reason docstring for
                                 # the exact logged failure this closes.
+                                # Judge what the splice CHANGED, not the absolute
+                                # balance: the scan cannot read every original (JSX
+                                # copy with a stray "(") and used to veto every
+                                # heal on such a symbol (session f8f0e6bf).
                                 _brace_w = (
-                                    _bracket_balance_reason(_spliced)
+                                    _splice_balance_regression_reason(
+                                        _sym_code, _spliced,
+                                        change_shells[idx].get("filename") or "")
                                     if _frag_w is None else None
                                 )
 
@@ -12784,7 +13136,9 @@ async def run_natural_pipeline_stream(
                     # ships straight to tsc unchecked, same as the
                     # single-window gap this mirrors.
                     _mw_brace = (
-                        _bracket_balance_reason(_mw_running_code)
+                        _splice_balance_regression_reason(
+                            _mw_sym.code, _mw_running_code,
+                            change_shells[_mw_idx].get("filename") or "")
                         if _mw_frag is None else None
                     )
                     if _mw_frag is None and _mw_brace is None:

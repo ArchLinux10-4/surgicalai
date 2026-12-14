@@ -274,11 +274,14 @@ from .json_repair import (  # noqa: F401
 from .plan_window import (  # noqa: F401
     PLAN_EXECUTE_DECL_EXPAND_BUDGET,
     PLAN_EXECUTE_MAX_WINDOW,
+    PLAN_FOLLOWUP_MAX_PARTS,
     _camel_token_permutations,
     _description_idents,
     _find_decl_lines_in_symbol,
+    apply_plan_edit_to_content,
     compute_plan_execute_window,
     expand_plan_execute_window_for_declarations,
+    parse_plan_followup_verdict,
 )
 
 from .qa import (  # noqa: F401
@@ -309,6 +312,7 @@ from .snippet_apply import (  # noqa: F401
     _apply_snippet_to_symbol,
     _augment_windows_with_qa_refs,
     _bracket_balance_reason,
+    _splice_balance_regression_reason,
     _build_cross_edit_context,
     _compute_target_element,
     _delimiter_parity_reason,
@@ -345,6 +349,7 @@ from .natural_pipeline import (  # noqa: F401
     _PlanSymbolNotFound,
     _execute_single_edit,
     _execute_single_new_file,
+    _plan_step_followups,
     _qa_heal_correction_call,
     _qa_heal_correction_model,
     _retry_truncated_edit,
