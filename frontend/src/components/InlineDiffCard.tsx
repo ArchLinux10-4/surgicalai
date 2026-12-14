@@ -230,7 +230,6 @@ function BlastRadius({ change }: { change: any }) {
     ...(change.qa_result?.import_issues || []),
     ...(change.qa_result?.type_errors || []),
   ].filter(Boolean)
-  if (!risks.length) return null
 
   const handleToggle = () => {
     if (!open && btnRef.current) {
@@ -257,6 +256,11 @@ function BlastRadius({ change }: { change: any }) {
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
   }, [open])
+
+  // Must stay below every hook: the early card has no risks and the QA/heal
+  // update adds them, so returning before useEffect changes the hook count
+  // between renders (React error #310 white-screens the app).
+  if (!risks.length) return null
 
   return (
     <span>
@@ -298,8 +302,7 @@ function ConfidenceBadge({ change }: { change: any }) {
   const popupRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ top: 0, left: 0 })
 
-  if (typeof change?.confidence !== 'number') return null
-  const score: number = change.confidence
+  const score: number = change?.confidence
   const color = score >= 8 ? 'text-success bg-success/15 border-success/30'
     : score >= 6 ? 'text-warning bg-warning/15 border-warning/30'
     : 'text-danger bg-danger/15 border-danger/30'
@@ -341,6 +344,11 @@ function ConfidenceBadge({ change }: { change: any }) {
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
   }, [expanded])
+
+  // Must stay below every hook: the early card has no confidence and the
+  // heal update adds it, so returning before useEffect changes the hook count
+  // between renders (React error #310 white-screens the app).
+  if (typeof change?.confidence !== 'number') return null
 
   return (
     <span>

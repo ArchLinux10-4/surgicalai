@@ -10881,7 +10881,14 @@ async def run_natural_pipeline_stream(
                             corr_text, re.DOTALL
                         )
 
-                        if not _sr_match and not _fr_match:
+                        # The build agent uses <repo_request> for repo tools in the main
+                        # turn and can reach for it here too. Corrections have no repo
+                        # tools, so answer it instead of treating the turn as "no edit"
+                        # (proven in a live run: the round was wasted and the card stayed
+                        # blocked one answer away from a fix).
+                        _rr_match = re.search(r'<repo_request>', corr_text)
+
+                        if not _sr_match and not _fr_match and not _rr_match:
                             # Bug fix (session 93f5cff6, all models): a response
                             # that opened <surgical_edit> but never wrote the
                             # closing tag — most likely cut off mid-JSON by an
@@ -11005,6 +11012,20 @@ async def run_natural_pipeline_stream(
                                   react_round=_corr_react_round,
                                   symbol=change_shells[idx]["symbol"].name,
                                   requested=_fr_names[:5])
+
+                        if _rr_match and not _sr_match and not _fr_match:
+                            _react_parts.append(
+                                "Repo tools (<repo_request>) are not available while correcting. "
+                                "Everything you can inspect for this fix is already shown above. "
+                                "To read another session file use <file_request>. If you cannot "
+                                "verify something, write your best corrected <surgical_edit> now "
+                                "and state the assumption in its description."
+                            )
+                            _dlog("qa_retry_correction_repo_request_answered",
+                                  session_id=session_id, user_id=user_id,
+                                  retry_round=_qa_retry_round, idx=idx,
+                                  react_round=_corr_react_round,
+                                  symbol=change_shells[idx]["symbol"].name)
 
                         if not _react_parts:
                             _dlog("qa_retry_correction_no_edit_no_react",
@@ -13656,6 +13677,7 @@ async def run_natural_pipeline_stream(
                                      "language": language, "summary": summary},
                         codebase_context=codebase_ctx,
                         user_id=user_id,
+                        user_request=user_request,
                     )
                     qa_icon = {"safe": "✅", "warning": "⚠️", "blocked": "🚫"}.get(
                         qa.get("verdict", "safe"), "✅"

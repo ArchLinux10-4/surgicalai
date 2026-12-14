@@ -370,7 +370,8 @@ async def run_qa_for_changes(
         return _FALLBACK
 
 
-async def _run_qa_for_new_file(file_result: dict, codebase_context: str, user_id: str = "") -> dict:
+async def _run_qa_for_new_file(file_result: dict, codebase_context: str, user_id: str = "",
+                                 user_request: str = "") -> dict:
     """
     Lightweight QA check for Claude-created new files.
     Returns same shape as run_qa_agent for consistency.
@@ -391,7 +392,17 @@ async def _run_qa_for_new_file(file_result: dict, codebase_context: str, user_id
     filename = file_result.get("filename", "new_file")
     content  = file_result.get("content", "")[:6000]
 
-    user_msg = f"""CODEBASE CONTEXT (imports, types, and API signatures in the project):
+    # Same reason as run_qa_agent: without the user's words the reviewer cannot
+    # notice a name, limit or value the build agent wrote differently.
+    _req_text = (user_request or "").strip()
+    if len(_req_text) > 6000:
+        _req_text = _req_text[:6000] + "\n...[request truncated]"
+    _request_block = (
+        "USER REQUEST (verbatim; this is what the user actually asked for):\n"
+        f"{_req_text}\n\n"
+    ) if _req_text else ""
+
+    user_msg = f"""{_request_block}CODEBASE CONTEXT (imports, types, and API signatures in the project):
 {codebase_context[:3000]}
 
 NEW FILE: {filename}
@@ -441,7 +452,7 @@ Run all 5 checks and return the JSON verdict."""
             "type_errors":          data.get("type_errors", []),
             "completeness_issues":  data.get("completeness_issues", []),
             "downstream_risks":     [],
-            "plan_deviation":       "",
+            "plan_deviation":       data.get("plan_deviation", "") or "",
             "risk_verdicts":        [],
         }
     except Exception as e:
