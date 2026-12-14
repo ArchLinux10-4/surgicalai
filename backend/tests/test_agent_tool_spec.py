@@ -32,6 +32,7 @@ from services.grok_agent_tools import (
     TOOL_REQUEST_SEARCH,
     TOOL_REQUEST_WEB_SEARCH,
     TOOL_USE_BROWSER,
+    TOOL_WATCH_DEPLOY,
     TOOL_WRITE_EDIT_PLAN,
     TOOL_WRITE_NEW_FILE,
     TOOL_WRITE_SURGICAL_EDIT,
@@ -69,6 +70,7 @@ _TOOL_NAMES = {
     TOOL_LOCAL,
     TOOL_PROCESS,
     TOOL_USE_BROWSER,
+    TOOL_WATCH_DEPLOY,
     TOOL_REPORT_BLOCKED,
 }
 
@@ -90,6 +92,7 @@ _TAG_NAMES = {
     "process_cli",
     "browser_cli",
     "blocked",
+    "deploy_watch",
 }
 
 _FLAG_KEYS = (
@@ -104,6 +107,7 @@ _FLAG_KEYS = (
     "local_enabled",
     "process_enabled",
     "browser_agent_enabled",
+    "deploy_watch_enabled",
 )
 
 
@@ -176,6 +180,7 @@ def test_function_name_parity_across_modes_and_flags():
                         "github_enabled", "history_enabled", "preview_enabled",
                         "websearch_enabled", "mcp_enabled", "repo_enabled",
                         "local_enabled", "process_enabled", "browser_agent_enabled",
+                        "deploy_watch_enabled",
                     )
                 })
             )

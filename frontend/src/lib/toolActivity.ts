@@ -7,7 +7,7 @@ import type { PlanHit, ToolActivityEvent, ToolKind, ToolRow, ToolStatus } from '
 const KINDS = new Set<ToolKind>([
   'file', 'search', 'repo', 'github', 'history', 'preview', 'web',
   'git', 'aws', 'mcp', 'edit', 'qa', 'step', 'local', 'process', 'plans',
-  'browser_agent', 'app_capture',
+  'browser_agent', 'app_capture', 'deploy_watch',
 ])
 const PHASE_KINDS = new Set<ToolKind>(['step', 'edit', 'qa'])
 const MAX_ROWS = 40

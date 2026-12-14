@@ -57,6 +57,7 @@ class ComposeParityTests(unittest.TestCase):
                 "local_tools": False,
                 "browser_agent_tools": False,
                 "screenshot_app_tools": False,
+                "deploy_watch_tools": False,
                 "process_tools": False,
                 "ask_plan_sheet_enabled": False,
                 "plans_tools": False,

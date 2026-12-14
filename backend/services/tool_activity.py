@@ -19,7 +19,7 @@ MAX_PREVIEW = 400
 _KINDS = {
     "file", "search", "repo", "github", "history", "preview", "web",
     "git", "aws", "mcp", "edit", "qa", "step", "local", "process", "sheet",
-    "browser_agent", "app_capture", "plans",
+    "browser_agent", "app_capture", "plans", "deploy_watch",
 }
 
 _REDACTIONS = (
@@ -261,6 +261,12 @@ def _describe(kind, data):
     elif ck == "app_capture":
         label, done = "Screenshotting SurgicalAI", "Screenshotted SurgicalAI"
         target = "SurgicalAI UI"
+    elif ck == "deploy_watch":
+        label, done = "Watching the deploy", "Watched the deploy"
+        if isinstance(parsed, dict):
+            target = _clip(str(parsed.get("provider") or parsed.get("action") or ""), MAX_TARGET)
+        else:
+            target = _clip(str(parsed or "")[:MAX_TARGET], MAX_TARGET)
     elif ck == "aws":
         label, done = "Running an AWS command", "Ran an AWS command"
         cmd = parsed if isinstance(parsed, str) else ""
@@ -511,6 +517,12 @@ class ToolTracker:
                 "app_capture_approval_needed",
             ):
                 return {"type": EVENT_TYPE, "id": rid, "phase": "update", "status": "waiting"}
+            if kind == "deploy_watch_update":
+                out = {"type": EVENT_TYPE, "id": rid, "phase": "update", "status": "running"}
+                summary = ev.get("summary")
+                if summary:
+                    out["target"] = summary
+                return out
             if kind in ("git_cli", "aws_cli", "mcp_call", "local_cli", "process_update", "browser_action"):
                 if ev.get("exit_code") is not None:
                     try:

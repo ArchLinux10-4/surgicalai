@@ -136,6 +136,14 @@ def evaluate_ask_plan_gates(
         except Exception:
             _screenshot_app_tools = False
 
+    _deploy_watch_tools = False
+    if not _ask_plan_is_ollama:
+        try:
+            from services.deploy_watch.gate import deploy_watch_available as _dw_on
+            _deploy_watch_tools = bool(_dw_on(user_id, chat_model))
+        except Exception:
+            _deploy_watch_tools = False
+
     _process_tools = False
     if _repo_tools and not _ask_plan_is_ollama:
         try:
@@ -154,7 +162,7 @@ def evaluate_ask_plan_gates(
         _ask_plan_has_files or _gh_nat_enabled or _aws_connected
         or _oa_search_enabled or _ask_plan_mcp or _repo_tools or _local_tools
         or _process_tools or _ask_plan_sheet_enabled or _browser_agent_tools
-        or _screenshot_app_tools
+        or _screenshot_app_tools or _deploy_watch_tools
     )
     _plans_tools = False
     if user_id and not _ask_plan_is_ollama:
@@ -192,6 +200,7 @@ def evaluate_ask_plan_gates(
         "local_tools": _local_tools,
         "browser_agent_tools": _browser_agent_tools,
         "screenshot_app_tools": _screenshot_app_tools,
+        "deploy_watch_tools": _deploy_watch_tools,
         "process_tools": _process_tools,
         "ask_plan_sheet_enabled": _ask_plan_sheet_enabled,
         "plans_tools": _plans_tools,
@@ -243,7 +252,7 @@ def build_ask_plan_system_and_messages(
         or gates["oa_search_enabled"] or gates["ask_plan_mcp"] or gates["repo_tools"]
         or gates["local_tools"] or gates["process_tools"]
         or gates["ask_plan_sheet_enabled"] or gates["browser_agent_tools"]
-        or gates.get("screenshot_app_tools")
+        or gates.get("screenshot_app_tools") or gates.get("deploy_watch_tools")
     )
 
     system_parts = [CHAT_PERSONA]
@@ -315,6 +324,7 @@ def build_ask_plan_system_and_messages(
             browser_agent_enabled=gates["browser_agent_tools"],
             screenshot_app_enabled=bool(gates.get("screenshot_app_tools")),
             plans_enabled=gates["plans_tools"],
+            deploy_watch_enabled=bool(gates.get("deploy_watch_tools")),
         ))
 
     # Research-off hint (same as chat_stream)

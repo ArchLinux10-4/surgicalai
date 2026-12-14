@@ -1730,6 +1730,26 @@ async def run_natural_pipeline_stream(
             _dlog("natural_browser_agent_setup_error", session_id=session_id, user_id=user_id,
                   error=str(_ba_nat_err)[:200])
 
+        # Deploy watch is offered to every online model. A missing token is
+        # reported when the tool runs, not by hiding the tool.
+        _deploy_watch_tools = False
+        _deploy_watch_guidance = ""
+        if not str(arch_model or "").startswith("ollama"):
+            try:
+                from services.deploy_watch.gate import deploy_watch_available as _dw_on
+                from services.deploy_watch.spec import deploy_watch_text as _dw_text
+                _deploy_watch_tools = bool(_dw_on(user_id, arch_model))
+                if _deploy_watch_tools:
+                    TAG_DEFS["deploy_watch"] = {"open": "<deploy_watch>", "close": "</deploy_watch>"}
+                    if not _native_edit_tools:
+                        _deploy_watch_guidance = "\n" + _dw_text("tag") + "\n"
+            except Exception as _dw_nat_err:
+                _deploy_watch_tools = False
+                _deploy_watch_guidance = ""
+                TAG_DEFS.pop("deploy_watch", None)
+                _dlog("natural_deploy_watch_setup_error", session_id=session_id, user_id=user_id,
+                      error=str(_dw_nat_err)[:200])
+
         # ── screenshot_app: picture of SurgicalAI UI (hosted-safe). ──
         _screenshot_app_tools = False
         _screenshot_app_guidance = ""
@@ -1958,6 +1978,7 @@ async def run_natural_pipeline_stream(
                     browser_agent_enabled=_browser_agent_tools,
                     browser_note=_browser_note or "",
                     screenshot_app_enabled=_screenshot_app_tools,
+                    deploy_watch_enabled=_deploy_watch_tools,
                     dlog=_dlog, session_id=session_id, user_id=user_id)
                 _gpt_system_text += _grok_sys_suffix
                 _dlog("natural_native_system_suffix_appended",
@@ -2179,6 +2200,7 @@ async def run_natural_pipeline_stream(
         _github_attempts = 0
         _mcp_calls = 0
         _process_calls = 0
+        _deploy_watch_calls = 0
         _gh_seen: dict = {}
         _gh_read_streak = 0
         # Grok-only deterministic pagination backstop (proven root cause,
@@ -2229,7 +2251,7 @@ async def run_natural_pipeline_stream(
         # freely use every stop tag. GPT's API only accepts the first four
         # (_agent_stop_seqs[:4] below). "preview" is last, so GPT captures it
         # in the stream parser instead of via a stop sequence, same as aws.
-        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent", "app_capture"]
+        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent", "app_capture", "deploy_watch"]
         _agent_stop_seqs = (
             [TAG_DEFS[t]["close"] for t in _stop_tag_order if t in TAG_DEFS]
             if _tag_stop_enabled else []
@@ -2271,6 +2293,8 @@ async def run_natural_pipeline_stream(
                 return ("local", (_block or "").strip())
             if _kind == "process":
                 return ("process", (_block or "").strip())
+            if _kind == "deploy_watch":
+                return ("deploy_watch", (_block or "").strip())
             if _kind == "browser_agent":
                 from services.browser_agent.grammar import parse_body as _ba_parse
                 return ("browser_agent", _ba_parse(_block))
@@ -2329,6 +2353,8 @@ async def run_natural_pipeline_stream(
             _AGENT_INSTRUCTION += "\n" + _browser_note + "\n"
         if _browser_agent_guidance:
             _AGENT_INSTRUCTION += _browser_agent_guidance
+        if _deploy_watch_guidance:
+            _AGENT_INSTRUCTION += _deploy_watch_guidance
         if _screenshot_app_guidance:
             _AGENT_INSTRUCTION += _screenshot_app_guidance
         if _sheet_guidance:
@@ -2354,6 +2380,7 @@ async def run_natural_pipeline_stream(
                 browser_agent_enabled=_browser_agent_tools,
                 browser_note=_browser_note or "",
                 screenshot_app_enabled=_screenshot_app_tools,
+                deploy_watch_enabled=_deploy_watch_tools,
                 dlog=_dlog, session_id=session_id, user_id=user_id)
 
         # Research is off, but the user clearly asked for a web search.
@@ -3167,6 +3194,7 @@ async def run_natural_pipeline_stream(
                         browser_enabled=_browser_tool,
                         browser_agent_enabled=_browser_agent_tools,
                         screenshot_app_enabled=_screenshot_app_tools,
+                        deploy_watch_enabled=_deploy_watch_tools,
                         diagram_enabled=not _wants_edit,
                         dlog=_dlog, session_id=session_id, user_id=user_id)
                     _gpt_call_kwargs["tools"] = _grok_tools
@@ -4701,6 +4729,33 @@ async def run_natural_pipeline_stream(
                         {"role": "user", "content": _terminal_followup(_proc_note)},
                     ]
                     _dispatch_end(True, _proc_note)
+                    continue
+
+                if _kind == "deploy_watch":
+                    from services.deploy_watch.runner import resolve_deploy_watch_call as _resolve_deploy
+                    _dw_body = _data if isinstance(_data, str) else str(_data or "")
+                    _dw_mode = "agent" if is_agent_task else "edit"
+                    _dw_done = {"note": "", "run": True, "counted": False}
+                    async for _dw_ev in _resolve_deploy(
+                        _dw_body, _dw_mode, _deploy_watch_calls,
+                        user_id=user_id, dlog=_dlog, session_id=session_id or "",
+                    ):
+                        if _dw_ev.get("type") == "deploy_watch_done":
+                            _dw_done = _dw_ev
+                        else:
+                            _o = _tool_tracker.observe(_dw_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_dw_ev)
+                    if _dw_done.get("counted"):
+                        _deploy_watch_calls += 1
+                    _ran_terminal_tool = True
+                    _dw_note = _dw_done.get("note") or ""
+                    current_messages = current_messages + [
+                        {"role": "assistant", "content": _assistant_echo},
+                        {"role": "user", "content": _terminal_followup(_dw_note)},
+                    ]
+                    _dispatch_end(True, _dw_note)
                     continue
 
                 if _kind == "browser_agent":

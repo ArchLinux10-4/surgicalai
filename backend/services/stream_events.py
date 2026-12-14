@@ -24,6 +24,7 @@ EVENT_TYPES = frozenset({
     "compacting",
     "compacting_done",
     "credit_paused",
+    "deploy_watch_update",
     "done",
     "edit_end",
     "edit_live",
