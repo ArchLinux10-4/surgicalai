@@ -383,3 +383,81 @@ def test_uninstall_restores_sdk():
     assert Completions.create is not orig
     um.uninstall()
     assert Completions.create is orig
+
+
+# ---------------------------------------------------------------------------
+# OpenAI Responses API, stream=True (GPT Ask / Plan / Agent replies)
+# ---------------------------------------------------------------------------
+
+def _responses_sse(model="gpt-6.2-sol", in_tokens=1000, cached=400, out_tokens=30):
+    def ev(etype, **body):
+        return f"event: {etype}\ndata: " + json.dumps({"type": etype, **body}) + "\n\n"
+
+    final = {
+        "id": "resp_1", "object": "response", "created_at": 1, "status": "completed", "model": model,
+        "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": "ok", "annotations": []}]}],
+        "usage": {"input_tokens": in_tokens, "output_tokens": out_tokens, "total_tokens": in_tokens + out_tokens,
+                  "input_tokens_details": {"cached_tokens": cached},
+                  "output_tokens_details": {"reasoning_tokens": 0}},
+    }
+    parts = [
+        ev("response.created", response={**final, "status": "in_progress", "output": []}),
+        ev("response.output_text.delta", item_id="msg_1", output_index=0, content_index=0, delta="ok"),
+        ev("response.completed", response=final),
+    ]
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content="".join(parts).encode())
+
+
+def test_responses_stream_records_usage_from_the_completed_event(metered):
+    um = metered
+    client = _openai_client(lambda req: _responses_sse())
+    events = list(client.responses.create(model="gpt-6.2-sol", input="hi", stream=True))
+    assert [e.type for e in events][-1] == "response.completed"  # consumer sees every event
+    (r,) = rows(um)
+    assert (r["provider"], r["purpose"], r["status"]) == ("openai", "chat", "ok")
+    assert r["input_tokens"] == 600 and r["cache_read_tokens"] == 400 and r["output_tokens"] == 30
+    assert r["session_id"] == "sess-http"
+
+
+def test_responses_stream_records_once_even_when_the_consumer_keeps_reading(metered):
+    um = metered
+    client = _openai_client(lambda req: _responses_sse())
+    stream = client.responses.create(model="gpt-6.2-sol", input="hi", stream=True)
+    list(stream)
+    list(stream)
+    assert len(rows(um)) == 1
+
+
+def test_responses_stream_works_as_a_context_manager(metered):
+    um = metered
+    client = _openai_client(lambda req: _responses_sse())
+    with client.responses.create(model="gpt-6.2-sol", input="hi", stream=True) as stream:
+        n = sum(1 for _ in stream)
+    assert n == 3
+    assert len(rows(um)) == 1
+
+
+def test_responses_stream_dropped_early_records_nothing_rather_than_zeros(metered):
+    um = metered
+    client = _openai_client(lambda req: _responses_sse())
+    stream = client.responses.create(model="gpt-6.2-sol", input="hi", stream=True)
+    next(iter(stream))  # read one event then walk away
+    assert rows(um) == []
+
+
+def test_async_responses_stream_records_usage(metered):
+    um = metered
+    from openai import AsyncOpenAI
+
+    async def run():
+        client = AsyncOpenAI(api_key="k", base_url="https://api.openai.com/v1", max_retries=0,
+                             http_client=httpx.AsyncClient(
+                                 transport=httpx.MockTransport(lambda req: _responses_sse())))
+        stream = await client.responses.create(model="gpt-6.2-sol", input="hi", stream=True)
+        return [e async for e in stream]
+
+    events = asyncio.run(run())
+    assert events[-1].type == "response.completed"
+    (r,) = rows(um)
+    assert r["input_tokens"] == 600 and r["cache_read_tokens"] == 400

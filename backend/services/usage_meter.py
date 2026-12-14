@@ -748,6 +748,116 @@ class _OpenAIStreamProxy:
         return self._stream.__exit__(exc_type, exc, tb)
 
 
+def _as_obj(value):
+    """Dicts (tests, raw events) become attribute-style objects; others pass through."""
+    if isinstance(value, dict):
+        from types import SimpleNamespace
+        return SimpleNamespace(**{k: _as_obj(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return [_as_obj(v) for v in value]
+    return value
+
+
+_RESPONSES_TERMINAL = ("response.completed", "response.incomplete")
+
+
+def _responses_terminal_response(event):
+    """The finished Response carried by a terminal stream event, else None."""
+    etype = event.get("type") if isinstance(event, dict) else getattr(event, "type", "")
+    if etype not in _RESPONSES_TERMINAL:
+        return None
+    resp = event.get("response") if isinstance(event, dict) else getattr(event, "response", None)
+    return _as_obj(resp) if resp is not None else None
+
+
+class _ResponsesStreamProxy:
+    """Passes a Responses ``stream=True`` iterator through unchanged and
+    records usage from its terminal event.
+
+    A raw event stream has no ``.usage`` object, so the plain wrapper cannot
+    see it; the finished Response arrives on ``response.completed``.
+    """
+
+    def __init__(self, stream, record_fn):
+        self._stream = stream
+        self._record_fn = record_fn
+        self._it = None
+        self._done = False
+
+    def _observe(self, event) -> None:
+        if self._done:
+            return
+        resp = _responses_terminal_response(event)
+        if resp is not None:
+            self._done = True
+            try:
+                self._record_fn(resp)
+            except Exception:
+                pass
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._it is None:
+            self._it = iter(self._stream)
+        event = next(self._it)
+        self._observe(event)
+        return event
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+    def close(self):
+        return self._stream.close()
+
+    def __enter__(self):
+        self._stream.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return self._stream.__exit__(exc_type, exc, tb)
+
+
+class _ResponsesAsyncStreamProxy:
+    def __init__(self, stream, record_fn):
+        self._stream = stream
+        self._record_fn = record_fn
+        self._done = False
+
+    def _observe(self, event) -> None:
+        if self._done:
+            return
+        resp = _responses_terminal_response(event)
+        if resp is not None:
+            self._done = True
+            try:
+                self._record_fn(resp)
+            except Exception:
+                pass
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        event = await self._stream.__anext__()
+        self._observe(event)
+        return event
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+    async def close(self):
+        return await self._stream.close()
+
+    async def __aenter__(self):
+        await self._stream.__aenter__()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return await self._stream.__aexit__(exc_type, exc, tb)
+
+
 # ---------------------------------------------------------------------------
 # install()
 # ---------------------------------------------------------------------------
@@ -981,13 +1091,20 @@ def install(targets: dict | None = None) -> None:
                     "latency_ms": int((time.monotonic() - t0) * 1000),
                 }, ctx)
 
+            def _is_finished(resp) -> bool:
+                return isinstance(getattr(resp, "output", None), (list, tuple))
+
             def wrapper(self, **kwargs):
                 ctx = snapshot_usage_context()
                 model = str(kwargs.get("model", ""))
                 t0 = time.monotonic()
                 resp = orig(self, **kwargs)
-                if not kwargs.get("stream"):  # raw event streams carry no .usage object
-                    _one(resp, ctx, model, t0)
+                if kwargs.get("stream") and not _is_finished(resp):
+                    # A live event stream has no .usage; read it off the
+                    # terminal response.completed event instead.
+                    return _ResponsesStreamProxy(
+                        resp, lambda r: _one(r, ctx, model, t0))
+                _one(resp, ctx, model, t0)
                 return resp
 
             async def awrapper(self, **kwargs):
@@ -995,8 +1112,10 @@ def install(targets: dict | None = None) -> None:
                 model = str(kwargs.get("model", ""))
                 t0 = time.monotonic()
                 resp = await orig(self, **kwargs)
-                if not kwargs.get("stream"):
-                    _one(resp, ctx, model, t0)
+                if kwargs.get("stream") and not _is_finished(resp):
+                    return _ResponsesAsyncStreamProxy(
+                        resp, lambda r: _one(r, ctx, model, t0))
+                _one(resp, ctx, model, t0)
                 return resp
 
             return awrapper if is_async else wrapper
