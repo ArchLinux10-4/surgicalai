@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createAgentCommands } from '../src/agentCommands.mjs'
+import { BLANK_PAGE_ERROR, createAgentCommands } from '../src/agentCommands.mjs'
 import { createCommandHandler } from '../src/commands.mjs'
 
 function fakeTabs({ attached = true, reply } = {}) {
@@ -93,4 +93,29 @@ test('zero tabs throws NOT_RUNNING (agent sees this after session tear-down)', a
     () => createAgentCommands(tabs).get('agentEval')({ expression: '1' }),
     /NOT_RUNNING/,
   )
+})
+
+
+function tabWith(webContents) {
+  const sent = []
+  const debuggerStub = { isAttached: () => true, sendCommand: async (m, p) => { sent.push([m, p]); return { result: { value: 1 } } } }
+  return { tabs: { active: 0, tabs: [{ view: { webContents: { debugger: debuggerStub, ...webContents } } }] }, sent }
+}
+
+test('agentEval on a tab that never loaded answers at once and never touches the debugger', async () => {
+  const { tabs, sent } = tabWith({ getURL: () => '', isLoading: () => false })
+  assert.deepEqual(await createAgentCommands(tabs).get('agentEval')({ expression: '1' }), { error: BLANK_PAGE_ERROR })
+  assert.equal(sent.length, 0)
+})
+
+test('agentEval still runs while the first page is loading, on committed pages, and on about:blank', async () => {
+  for (const wc of [
+    { getURL: () => '', isLoading: () => true },
+    { getURL: () => 'https://a.com/', isLoading: () => false },
+    { getURL: () => 'about:blank', isLoading: () => false },
+  ]) {
+    const { tabs, sent } = tabWith(wc)
+    assert.deepEqual(await createAgentCommands(tabs).get('agentEval')({ expression: '1' }), { value: 1 })
+    assert.equal(sent.length, 1)
+  }
 })

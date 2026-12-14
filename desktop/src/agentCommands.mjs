@@ -9,10 +9,21 @@ function debuggerFor(tabs, index) {
   return dbg
 }
 
+/** A tab that never loaded anything has no document, so Runtime.evaluate on it never answers. */
+function neverLoaded(tabs, index) {
+  const wc = tabs.tabs?.[index ?? tabs.active]?.view?.webContents
+  if (!wc || typeof wc.getURL !== 'function') return false
+  return wc.getURL() === '' && !(typeof wc.isLoading === 'function' && wc.isLoading())
+}
+
+export const BLANK_PAGE_ERROR = 'BLANK_PAGE: this tab has no page loaded yet. Use navigate with a URL first.'
+
 export function createAgentCommands(tabs) {
   return new Map([
     ['agentEval', async (args) => {
       const dbg = debuggerFor(tabs, args.tab)
+      // Answer at once instead of letting the bridge time out after 7 to 12 seconds.
+      if (neverLoaded(tabs, args.tab)) return { error: BLANK_PAGE_ERROR }
       const res = await dbg.sendCommand('Runtime.evaluate', {
         expression: String(args.expression || ''),
         returnByValue: true,
