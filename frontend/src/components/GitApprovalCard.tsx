@@ -11,6 +11,11 @@ const PILLS: Record<string, { label: string; className: string; hint: string }> 
     className: 'bg-accent/15 text-accent',
     hint: 'This changes the local branch or index. It does not push.',
   },
+  files: {
+    label: 'Files',
+    className: 'bg-[#ff9900]/15 text-[#ff9900]',
+    hint: 'This overwrites files in your folder. Your edits are saved to a stash first. It runs after you approve it.',
+  },
   remote: {
     label: 'Remote',
     className: 'bg-[#ff9900]/15 text-[#ff9900]',
