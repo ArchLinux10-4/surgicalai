@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { introMarkup, introScript } from './splashIntro.mjs'
 
 const splashLogo = `data:image/svg+xml;base64,${readFileSync(new URL('./surgical-ai-logo.svg', import.meta.url)).toString('base64')}`
 
@@ -90,7 +91,48 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;')
 }
 
+/** Startup splash with the intro animation; the status text appears once it ends. */
+function introSplashPage(title, body) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SurgicalAI</title>
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #0d1117; color: #e6edf3; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  #intro { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; }
+  #status {
+    position: fixed; left: 0; right: 0; top: calc(50% + 150px * var(--s, 1));
+    text-align: center; padding: 0 24px; opacity: 0; transition: opacity 0.4s ease;
+  }
+  #status.on { opacity: 1; }
+  #status h1 { margin: 0 0 6px; font-size: 18px; font-weight: 650; letter-spacing: -0.02em; }
+  #status p { margin: 0; color: #8b949e; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+  .spin {
+    width: 20px; height: 20px; margin: 18px auto 0;
+    border: 2px solid #30363d; border-top-color: #58a6ff; border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  ${introMarkup()}
+  <div id="status" role="status">
+    <h1>${escapeHtml(title)}</h1>
+    <p>${escapeHtml(body)}</p>
+    <div class="spin" role="progressbar" aria-label="Loading"></div>
+  </div>
+  <noscript><style>#status { opacity: 1; }</style></noscript>
+  <script>${introScript()}</script>
+</body>
+</html>`
+}
+
 export function splashPage(title, body, { busy = false } = {}) {
+  if (busy) return introSplashPage(title, body)
   const spinner = busy
     ? '<div class="spin" role="progressbar" aria-label="Loading"></div>'
     : ''

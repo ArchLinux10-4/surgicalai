@@ -22,17 +22,40 @@ import {
   toViewBounds,
   userAgentForUrl,
 } from '../src/pure.mjs'
+import { INTRO_MIN_HOLD_MS, INTRO_MS, introLayers } from '../src/splashIntro.mjs'
 
 test('splashPage uses utf-8 and the system font', () => {
-  const html = splashPage('Starting SurgicalAI', 'Line one\n<script>', { busy: true })
+  const html = splashPage('Could not start', 'Line one\n<script>')
   assert.match(html, /charset="utf-8"/)
   assert.match(html, /-apple-system/)
-  assert.match(html, /Starting SurgicalAI/)
+  assert.match(html, /Could not start/)
   const logo = html.match(/<img class="mark" src="data:image\/svg\+xml;base64,([^"]+)"[^>]*alt="Surgical AI"/)[1]
   assert.match(Buffer.from(logo, 'base64').toString(), /viewBox="0 0 770 227"/)
   assert.match(html, /&lt;script&gt;/)
-  assert.match(html, /class="spin"/)
+  assert.doesNotMatch(html, /class="spin"/)
+  assert.doesNotMatch(html, /<canvas/)
   assert.doesNotMatch(html, /\u2026/)
+})
+
+test('busy splashPage plays the startup intro and keeps the status text', () => {
+  const html = splashPage('Starting SurgicalAI', 'Version 1.\n<b>x</b>', { busy: true })
+  assert.match(html, /charset="utf-8"/)
+  assert.match(html, /<canvas id="intro"/)
+  assert.match(html, /Starting SurgicalAI/)
+  assert.match(html, /&lt;b&gt;x&lt;\/b&gt;/)
+  assert.match(html, /class="spin"/)
+  assert.match(html, /prefers-reduced-motion/)
+  assert.doesNotMatch(html, /<b>x<\/b>/)
+  assert.doesNotMatch(html, /\u2026/)
+})
+
+test('intro is under three seconds and built from the shipped logo', () => {
+  assert.ok(INTRO_MS <= 3000)
+  assert.ok(INTRO_MIN_HOLD_MS >= INTRO_MS)
+  const layers = introLayers()
+  assert.equal(layers.length, 10)
+  assert.match(layers[0], /^<path /)
+  assert.match(layers[9], /^<g /)
 })
 
 test('toViewBounds scales by zoom', () => {

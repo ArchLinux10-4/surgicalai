@@ -17,6 +17,7 @@ import { reapAgentProcesses } from './processReaper.mjs'
 import { TabManager } from './tabs.mjs'
 import { createCommandHandler } from './commands.mjs'
 import { isAllowedUrl, resolveMicAccess, splashPage } from './pure.mjs'
+import { INTRO_MIN_HOLD_MS } from './splashIntro.mjs'
 import {
   PORT,
   pruneBackups,
@@ -89,7 +90,10 @@ ipcMain.on('app:isPackaged', (event) => {
   event.returnValue = event.sender === win?.webContents ? PACKAGED : false
 })
 
+let introShownAt = 0
+
 function showDataPage(title, body, { busy = false } = {}) {
+  if (busy && !introShownAt) introShownAt = Date.now()
   const html = splashPage(title, body, { busy })
   win?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
 }
@@ -412,6 +416,11 @@ async function bootPackaged() {
     }
   }
 
+  // Let the startup intro finish before the app UI replaces it.
+  const held = Date.now() - introShownAt
+  if (introShownAt && !smokeModeActive() && held < INTRO_MIN_HOLD_MS) {
+    await new Promise((resolve) => setTimeout(resolve, INTRO_MIN_HOLD_MS - held))
+  }
   loadUi()
 }
 
