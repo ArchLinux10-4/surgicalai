@@ -345,6 +345,8 @@ from .natural_pipeline import (  # noqa: F401
     _PlanSymbolNotFound,
     _execute_single_edit,
     _execute_single_new_file,
+    _qa_heal_correction_call,
+    _qa_heal_correction_model,
     _retry_truncated_edit,
     _retry_truncated_newfile,
     run_natural_pipeline_stream,

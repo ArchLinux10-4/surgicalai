@@ -163,7 +163,8 @@ class HealTrace:
 
 
 async def run_heal_scenario(monkeypatch, *, request, files, rounds, reviewer,
-                            settings=None) -> HealTrace:
+                            settings=None, family="claude", client=None,
+                            has_anthropic_key=True) -> HealTrace:
     from services import pipeline
 
     monkeypatch.setattr(pipeline, "run_qa_agent", reviewer)
@@ -176,7 +177,8 @@ async def run_heal_scenario(monkeypatch, *, request, files, rounds, reviewer,
     st.update(settings or {})
     client, events = await _run(
         monkeypatch, request, rounds=rounds, session_files=files,
-        logs=logs, settings=st,
+        logs=logs, settings=st, family=family, client=client,
+        has_anthropic_key=has_anthropic_key,
     )
     return HealTrace(events=events, logs=logs, reviewer=reviewer, client=client)
 

@@ -4,6 +4,7 @@
     "qa_second_opinion": "claude-sonnet-5-5",
     "qa_integration": "claude-sonnet-5-5",
     "qa_correction": "claude-sonnet-5-5",
+    "qa_correction_openai": "gpt-5.6-terra",
     "plan_step": "claude-sonnet-5-5",
     "qa_refusal_fallback": "claude-sonnet-5",
     "qa_openai_fallback": "gpt-5.6-terra",
