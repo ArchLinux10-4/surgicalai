@@ -20,12 +20,12 @@ The code is already on `main`. Run one of these from the repo root.
 | You want | Run this |
 |---|---|
 | Pick an action from a menu (recommended) | `./scripts/menu.sh` |
-| Mac app: build, test, and publish the dmg | `./scripts/publish-mac-release.sh` |
+| Mac app: build, test, and publish the dmg | `./scripts/publish-mac-release.sh "What changed"` |
 | Docker: pull GitHub `main`, then rebuild | `./docker-pull-github-and-rebuild.sh` |
 | Docker: rebuild the code already in this folder | `./docker-rebuild-local.sh` |
 | Website (Vercel and Railway) | No script. Merging to `main` updates it. |
 
-`./scripts/publish-mac-release.sh` reads the version from `desktop/package.json`. Bump that and merge it before you run the script. You can pass notes: `./scripts/publish-mac-release.sh "What changed"`.
+`./scripts/publish-mac-release.sh` reads the version from `desktop/package.json`. Bump that and merge it before you run the script. **Release notes are required.** Pass them as the argument: `./scripts/publish-mac-release.sh "What changed"` (or set `MAC_RELEASE_NOTES`). The script refuses an empty note or the generic "Mac release X.Y.Z." text, because users read the notes in **Help → Check for Updates**.
 
 `./docker-pull-github-and-rebuild.sh` stops if you are not on `main` or you have uncommitted changes. `./docker-rebuild-local.sh` does not pull. Both keep accounts, keys, and settings.
 
@@ -106,7 +106,7 @@ Then load the Vercel site and confirm the new feature works against the hosted b
 
 ## Mac app
 
-Run `./scripts/publish-mac-release.sh`. It does the build, the smoke test, and the GitHub release. The steps below are what that script runs.
+Run `./scripts/publish-mac-release.sh "What changed"` (notes are required). It does the build, the smoke test, and the GitHub release. The steps below are what that script runs.
 
 The full checklist is in [AGENTS.md](AGENTS.md#shipping-changes-to-the-native-mac-app). That file is the source of truth. This section is the short version.
 
@@ -123,6 +123,7 @@ The full checklist is in [AGENTS.md](AGENTS.md#shipping-changes-to-the-native-ma
      --target "$(git rev-parse HEAD)" --latest=false \
      --title "SurgicalAI X.Y.Z" --notes "What changed"
    ```
+   Always write real release notes. Users see them in the update dialog.
 5. Verify from an older installed build: **Help → Check for Updates** must offer X.Y.Z with your notes.
 
 Notes:
