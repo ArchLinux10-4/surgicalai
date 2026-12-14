@@ -15,6 +15,7 @@ import shutil
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -249,15 +250,56 @@ def extract_url(plain: str) -> str | None:
     return url
 
 
+_LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+_probe_errors: dict[str, str] = {}
+
+
+def _loopback_tls_context(url: str):
+    """An unverified TLS context for https URLs on this machine, else None.
+
+    A dev server with a local certificate (mkcert, self-signed) is reachable
+    in the browser, but this process only trusts the system CA bundle. The
+    probe only asks "is something accepting connections", and the host is
+    always loopback, so the certificate check adds nothing here. Plain http
+    and every non-loopback host keep the default behaviour.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
+    if parts.scheme != "https" or (parts.hostname or "").lower() not in _LOOPBACK_HOSTS:
+        return None
+    import ssl
+    return ssl._create_unverified_context()
+
+
+def describe_url(url: str) -> str:
+    """scheme://host:port only. The path and query can carry tokens."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = f":{parts.port}" if parts.port else ""
+        return f"{parts.scheme}://{parts.hostname or ''}{port}"
+    except ValueError:
+        return ""
+
+
 def probe_ready(url: str, timeout_s: float) -> bool:
     deadline = time.time() + max(0.0, timeout_s)
+    context = _loopback_tls_context(url)
     while time.time() < deadline:
         try:
-            urllib.request.urlopen(url, timeout=2)
+            if context is None:
+                urllib.request.urlopen(url, timeout=2)
+            else:
+                urllib.request.urlopen(url, timeout=2, context=context)
+            _probe_errors.pop(url, None)
             return True
         except urllib.error.HTTPError:
+            _probe_errors.pop(url, None)
             return True
-        except Exception:
+        except Exception as exc:
+            reason = getattr(exc, "reason", None)
+            _probe_errors[url] = type(reason if reason is not None else exc).__name__
             time.sleep(0.5)
     return False
 
@@ -834,6 +876,13 @@ def _run(job: _Job) -> None:
                 pm.stop(job.dev_id, "user")
                 return
             pm.stop(job.dev_id, "user")
+            _log(
+                "project_preview",
+                phase="probe_failed",
+                session_id=job.session_id,
+                target=describe_url(url),
+                error=_probe_errors.pop(url, ""),
+            )
             _fail(job, "not_reachable", tail_log(job.dev_id))
             return
         if job.cancel.is_set() or job.phase == "stopped":
