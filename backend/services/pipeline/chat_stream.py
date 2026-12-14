@@ -403,6 +403,45 @@ _ASK_PLAN_MALFORMED_NUDGE = (
 )
 
 
+# Claude only. Ask/Plan gives Claude its repo/file/git tools as text tags, and the
+# only native tool in the request is Anthropic's web_search. With that one native
+# tool present Claude sometimes (a) calls tools by name that were never declared,
+# which arrives as tool_use blocks with no text, or (b) calls web_search with a
+# dummy query ("placeholder", "noop") just to keep going.
+_CLAUDE_TAG_TOOLS_NOTE = (
+    "How tools work here: every tool except web_search is a text tag you write "
+    "in your reply, such as <repo_request>{\"tool\":\"search_repo\",...}</repo_request>. "
+    "They are not native tool calls, so never call them by name. "
+    "web_search is the only native tool. Use it only when the user's question "
+    "needs current information from the public web, and give it a real query "
+    "taken from the question. Never call it as a placeholder, a test, or a way "
+    "to keep going. To read or search the repository, use the tags."
+)
+_CLAUDE_UNDECLARED_TOOL_RESULT = (
+    "That is not a native tool, so nothing ran. Write the call as a text tag in "
+    'your reply instead, for example <repo_request>{"tool":"search_repo",...}'
+    "</repo_request>, or write your final answer with no tool call."
+)
+
+
+def _claude_undeclared_tool_results(content) -> list:
+    """tool_result blocks answering every client-side tool_use in a Claude reply.
+
+    Only ever used for tool_use blocks the request never declared. Server tool
+    blocks (web_search) are not included; Anthropic already answered those.
+    """
+    out = []
+    for b in (content or []):
+        if getattr(b, "type", "") == "tool_use":
+            out.append({
+                "type": "tool_result",
+                "tool_use_id": getattr(b, "id", ""),
+                "content": _CLAUDE_UNDECLARED_TOOL_RESULT,
+                "is_error": True,
+            })
+    return out
+
+
 def _ask_plan_execute_tool_round(
     *, sr_match, fr_match, gr_match, hr_match=None, aws_match=None, rr_match=None,
     sheet_match=None,
@@ -1659,21 +1698,38 @@ async def run_chat_stream(
             # (not replaced) with the legacy global toggle so nobody who
             # already relies on that loses it -- this only adds the second,
             # per-message path the caller (chat.py) now also offers.
+            _ws_global_setting = get_setting("web_search_enabled", "false").lower() == "true"
             _web_search_enabled = (
                 mode in ("ask", "plan")
-                and (
-                    web_search_enabled
-                    or get_setting("web_search_enabled", "false").lower() == "true"
-                )
+                and (web_search_enabled or _ws_global_setting)
             )
             _ws_tracker = (
                 _ClaudeWebSearchStreamTracker(session_id=session_id, user_id=user_id)
                 if _web_search_enabled else None
             )
+            if _web_search_enabled and _ask_plan_tools_enabled:
+                _sys_text = (_sys_text + "\n\n" if _sys_text else "") + _CLAUDE_TAG_TOOLS_NOTE
             if _web_search_enabled:
                 _dlog("claude_web_search_enabled_for_turn", session_id=session_id,
                       user_id=user_id, model=chat_model, mode=mode,
-                      via_per_message_checkbox=bool(web_search_enabled))
+                      via_per_message_checkbox=bool(web_search_enabled),
+                      via_global_setting=_ws_global_setting,
+                      checkbox_off_but_search_on=bool(not web_search_enabled and _ws_global_setting))
+            _last_user_preview = ""
+            for _m in reversed(_claude_msgs):
+                if _m.get("role") == "user":
+                    _c = _m.get("content")
+                    _last_user_preview = (_c if isinstance(_c, str) else str(_c))[:160]
+                    break
+            _dlog("ask_plan_claude_turn_setup", session_id=session_id, user_id=user_id,
+                  model=chat_model, mode=mode, msg_count=len(_claude_msgs),
+                  system_chars=len(_sys_text or ""),
+                  last_user_chars=len(_last_user_preview),
+                  last_user_head=_last_user_preview,
+                  gates={k: bool(v) for k, v in _ask_plan_gates.items()
+                         if isinstance(v, (bool, int, str, list, dict, type(None)))
+                         and k not in ("max_rounds", "gh_known_repos", "gh_session_target")},
+                  max_rounds=_ASK_PLAN_MAX_ROUNDS)
 
             _tool_round = 0
             _aws_calls = 0
@@ -1689,6 +1745,7 @@ async def run_chat_stream(
             from services.tool_activity import ToolTracker as _ToolTracker
             _ask_tracker = _ToolTracker(agent=chat_model, dlog=_dlog)
             _ask_plan_empty_retries = 0
+            _ask_plan_undeclared_replies = 0
             _ask_plan_malformed_retries = 0
             _ask_plan_low_effort = False
             while True:
@@ -1730,12 +1787,25 @@ async def run_chat_stream(
                     _claude_kwargs["output_config"] = {"effort": "low"}
                 if _web_search_enabled:
                     _claude_kwargs["tools"] = [_build_claude_web_search_tool()]
+                _tail = _claude_msgs[-1] if _claude_msgs else {}
+                _tail_c = _tail.get("content")
                 _dlog("run_chat_stream_claude", model=chat_model, user_id=user_id,
                       session_id=session_id, tool_round=_tool_round,
                       tools_enabled=_ask_plan_tools_enabled,
-                      web_search_enabled=_web_search_enabled)
+                      web_search_enabled=_web_search_enabled,
+                      declared_tools=[t.get("name") for t in (_claude_kwargs.get("tools") or [])],
+                      msg_count=len(_claude_msgs),
+                      tail_role=_tail.get("role"),
+                      tail_chars=len(_tail_c) if isinstance(_tail_c, str) else None,
+                      tail_head=(_tail_c[:200] if isinstance(_tail_c, str) else None),
+                      low_effort=_ask_plan_low_effort,
+                      empty_retries=_ask_plan_empty_retries,
+                      thinking=bool(_claude_kwargs.get("thinking")),
+                      effort=(_claude_kwargs.get("output_config") or {}).get("effort"))
                 in_thinking = False
                 _round_text = ""
+                _round_thinking_chars = 0
+                _round_thinking_head = ""
                 _stop_reason = None
                 _final_msg = None
                 async with aclient.messages.stream(**_claude_kwargs) as _cstream:
@@ -1773,6 +1843,9 @@ async def run_chat_stream(
                                 thinking_chunk = getattr(delta, "thinking", None)
                                 text_chunk = getattr(delta, "text", None)
                                 if thinking_chunk:
+                                    _round_thinking_chars += len(thinking_chunk)
+                                    if len(_round_thinking_head) < 400:
+                                        _round_thinking_head += thinking_chunk
                                     yield sse({"type": "thinking", "content": thinking_chunk})
                                 elif text_chunk:
                                     _round_text += text_chunk
@@ -1796,7 +1869,22 @@ async def run_chat_stream(
                       tool_round=_tool_round, stop_reason=_stop_reason,
                       text_chars=len(_round_text),
                       block_types=[getattr(b, "type", "?")
-                                   for b in (getattr(_final_msg, "content", None) or [])])
+                                   for b in (getattr(_final_msg, "content", None) or [])],
+                      tool_use_names=[getattr(b, "name", "?")
+                                      for b in (getattr(_final_msg, "content", None) or [])
+                                      if getattr(b, "type", "") == "tool_use"],
+                      tool_use_inputs=[str(getattr(b, "input", ""))[:200]
+                                       for b in (getattr(_final_msg, "content", None) or [])
+                                       if getattr(b, "type", "") == "tool_use"],
+                      server_tool_queries=[str((getattr(b, "input", None) or {}).get("query", ""))[:120]
+                                           if isinstance(getattr(b, "input", None), dict) else ""
+                                           for b in (getattr(_final_msg, "content", None) or [])
+                                           if getattr(b, "type", "") == "server_tool_use"],
+                      text_head=_round_text[:300],
+                      thinking_chars=_round_thinking_chars,
+                      thinking_head=_round_thinking_head[:400],
+                      input_tokens=getattr(getattr(_final_msg, "usage", None), "input_tokens", None),
+                      output_tokens=getattr(getattr(_final_msg, "usage", None), "output_tokens", None))
 
                 if _ws_tracker is not None:
                     _web_search_sources_final = _ws_tracker.get_sources()
@@ -1867,6 +1955,24 @@ async def run_chat_stream(
                     if _plans_tools else None
                 )
 
+                _undeclared_results = (
+                    _claude_undeclared_tool_results(getattr(_final_msg, "content", None))
+                    if (_stop_reason == "tool_use" and not _round_text.strip()
+                        and _final_msg is not None) else []
+                )
+                if _undeclared_results and _ask_plan_undeclared_replies < 3:
+                    # Claude called tools by name that were never declared. Answer
+                    # each one with an error that points to the tag form, so the
+                    # next round differs from the last instead of repeating it.
+                    _ask_plan_undeclared_replies += 1
+                    _claude_msgs.append({"role": "assistant", "content": _final_msg.content})
+                    _claude_msgs.append({"role": "user", "content": _undeclared_results})
+                    _dlog("ask_plan_claude_undeclared_tool_use", session_id=session_id,
+                          user_id=user_id, tool_round=_tool_round,
+                          attempt=_ask_plan_undeclared_replies,
+                          names=[getattr(b, "name", "?") for b in _final_msg.content
+                                 if getattr(b, "type", "") == "tool_use"])
+                    continue
                 if not _round_text.strip() and _stop_reason != "refusal":
                     if _stop_reason == "pause_turn" and _final_msg is not None:
                         _claude_msgs.append({"role": "assistant", "content": _final_msg.content})
@@ -1881,7 +1987,12 @@ async def run_chat_stream(
                         _ask_plan_low_effort = True
                         _dlog("ask_plan_claude_empty_round_retry", session_id=session_id,
                               user_id=user_id, tool_round=_tool_round,
-                              attempt=_ask_plan_empty_retries, stop_reason=_stop_reason)
+                              attempt=_ask_plan_empty_retries, stop_reason=_stop_reason,
+                              reason=("native_tool_use_not_declared"
+                                      if _stop_reason == "tool_use" else "no_text"),
+                              resends_identical_messages=True,
+                              block_types=[getattr(b, "type", "?")
+                                           for b in (getattr(_final_msg, "content", None) or [])])
                         continue
                 _ask_plan_elapsed = time.time() - _ask_plan_t0
                 _ask_plan_no_more_tools = (
