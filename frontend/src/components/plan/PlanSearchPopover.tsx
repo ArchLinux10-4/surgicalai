@@ -93,22 +93,31 @@ export function PlanSearchPopover() {
 
   const footer = useMemo(() => `${openIds.length}/${MAX_OPEN_PLAN_TABS} open`, [openIds.length])
 
+  const tabClass = open
+    ? 'relative bg-base text-ink after:absolute after:inset-x-0 after:-bottom-px after:h-px after:bg-base'
+    : 'text-muted hover:text-ink hover:bg-overlay/60'
+
   return (
-    <div className="relative self-center mb-1">
+    <div className="relative shrink-0">
       <button
         type="button"
-        title="Search my plans"
-        aria-label="Search my plans"
+        title="Search and open your plans"
+        aria-label="Plans — search and open"
+        aria-expanded={open}
+        aria-haspopup="dialog"
         onClick={() => setOpen((v) => !v)}
-        className="text-muted hover:text-ink px-1"
+        className={`h-7 px-2.5 rounded-t-md text-[12px] font-semibold inline-flex items-center gap-1.5 max-w-[180px] ${tabClass}`}
       >
-        <Search sx={{ fontSize: 14 }} />
+        <span>Plans</span>
+        <Search sx={{ fontSize: 14 }} className="opacity-80" aria-hidden />
       </button>
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={close} />
           <div
             className="absolute left-0 top-full mt-1 z-50 bg-surface border border-border rounded-lg shadow-xl w-[320px] max-h-[360px] flex flex-col overflow-hidden"
+            role="dialog"
+            aria-label="Search plans"
             onKeyDown={onKeyDown}
           >
             <div className="shrink-0 flex items-center gap-1 px-2 py-1.5 border-b border-border">
