@@ -1540,6 +1540,33 @@ async def run_natural_pipeline_stream(
                   data_file_count=sum(1 for sf in session_files
                                       if sf.get("file_type") in ("csv", "excel", "text")))
 
+        # ── Domain guides (conditional; empty on ordinary turns) ──────────
+        try:
+            from services.domain_guides import domain_guides_block as _domain_guides_block
+            _guide_paths = [
+                (sf.get("filename") or "")
+                for sf in (session_files or [])
+                if isinstance(sf, dict)
+            ]
+            _domain_block = _domain_guides_block(
+                message=user_request or "",
+                paths=_guide_paths,
+            )
+            if _domain_block:
+                system_prompt.append({"type": "text", "text": _domain_block})
+                _dlog(
+                    "domain_guides_injected",
+                    session_id=session_id,
+                    user_id=user_id,
+                    chars=len(_domain_block),
+                )
+        except Exception as _dg_err:
+            _dlog(
+                "domain_guides_error",
+                session_id=session_id,
+                user_id=user_id,
+                error=str(_dg_err)[:200],
+            )
 
         # ── GitHub natural-chat tag (flag-gated, per-user) ─────────────────
         # Only active when github_context_tools_enabled=true AND the GitHub
