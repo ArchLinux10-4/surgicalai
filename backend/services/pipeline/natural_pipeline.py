@@ -9468,6 +9468,7 @@ async def run_natural_pipeline_stream(
                 targeted_context=cs["targeted_ctx"],
                 qa_feedback=None,
                 same_run_context=cs["same_run"],
+                user_request=user_request,
             ))
             for cs in change_shells
         ]
@@ -9985,6 +9986,7 @@ async def run_natural_pipeline_stream(
                         targeted_context=change_shells[idx]["targeted_ctx"],
                         qa_feedback=None,
                         same_run_context=change_shells[idx]["same_run"],
+                        user_request=user_request,
                     )))
                     for idx in _unscored
                 ]
@@ -12889,6 +12891,7 @@ async def run_natural_pipeline_stream(
                     targeted_context=change_shells[idx]["targeted_ctx"],
                     qa_feedback=qa_results[idx],   # pass prior QA so it knows what to watch for
                     same_run_context=change_shells[idx]["same_run"],
+                    user_request=user_request,
                 )))
                 for idx in fixed_indices
             ]

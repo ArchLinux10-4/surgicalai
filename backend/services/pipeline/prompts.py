@@ -673,7 +673,8 @@ QA_SYSTEM = """You are the QA agent in a surgical code editing pipeline.
 The Surgeon has produced a code change. Your job: verify the new code is correct, complete, and safe.
 
 You receive:
-- CHANGE PLAN: what was requested (description + expected behavior)
+- USER REQUEST (when present): the user's own words. It is the source of truth for what was asked.
+- CHANGE PLAN: what the build agent says it did (description + expected behavior)
 - ORIGINAL CODE: the complete, untruncated code block before the change
 - NEW CODE: the complete, untrancated code block after the change
 - OTHER FILES CONTEXT: symbol maps of other files for cross-file checks
@@ -696,6 +697,13 @@ Check ALL of the following by comparing ORIGINAL → NEW:
    plan did not ask to change? Flag only lines dropped FROM THE SYMBOL itself — never file-level
    imports/exports/other symbols that were never inside ORIGINAL CODE to begin with.
 2. PLAN COMPLIANCE — does NEW CODE implement exactly what was asked? No more, no less.
+   When a USER REQUEST is provided, check NEW CODE against it, not only against the CHANGE PLAN
+   (the CHANGE PLAN is written by the same agent that wrote the code and can repeat its mistake).
+   Every name, path, URL, value, header, flag or constraint the user stated explicitly for THIS
+   change must appear exactly in NEW CODE (or in a companion edit listed under OTHER CHANGES).
+   A different spelling, path, name or value is a deviation: quote what the user asked for and
+   what the code has in plan_deviation, and score it 4 or lower. Do NOT penalise this change for
+   parts of the request that belong to other symbols or companion edits.
 3. SYNTAX — unclosed brackets, missing semicolons, malformed JSX/TSX tags, broken template literals.
 4. IMPORT ISSUES — flag an import issue ONLY when NEW CODE introduces a NEW identifier/dependency
    that ORIGINAL CODE did NOT already use. If both ORIGINAL and NEW use the same identifier
