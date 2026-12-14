@@ -1966,7 +1966,7 @@ def _fragment_reason(symbol_code: str, new_code: str):
     )
 
 
-def _bracket_balance_reason(code: str) -> Optional[str]:
+def _bracket_balance_reason(code: str, filename: str = "", net_only: bool = False) -> Optional[str]:
     """
     Cheap, deterministic brace/paren/bracket balance scan — string/comment
     aware — used to catch a corrupted splice BEFORE it burns a whole tsc
@@ -1995,21 +1995,48 @@ def _bracket_balance_reason(code: str) -> Optional[str]:
     claims to be; it exists to reject an obviously-corrupted splice earlier and
     for less cost than a full tsc invocation, not to replace tsc.
 
+    Reading code the way a compiler does (session f8f0e6bf, LandingPage.tsx):
+    a plain "every quote opens a string" scan reads an apostrophe in JSX copy
+    ("If it doesn't match exactly") as the start of a string, swallows the
+    code that follows, and flips quote parity for the rest of the symbol. The
+    UNTOUCHED 2018-line component then "failed balance", so every heal splice
+    on it was rejected no matter what the model wrote. 17 of the 226 compiling
+    TS/TSX files in this repo tripped it. So:
+
+    * a ' or " string must close on the SAME line (a lone quote is text);
+    * Python triple-quoted strings are read as one string;
+    * with a JS/TS ``filename``: an apostrophe right after a word character
+      is JSX text, ``#`` is not a comment, and regex literals are skipped.
+
+    Pass ``filename`` when you have it. Without it the scan keeps the
+    language-agnostic behaviour (``#`` starts a comment).
+
+    ``net_only=True`` skips validation and returns ``{"(": n, "[": n, "{": n}``
+    (openers minus closers, same string/comment rules). Used to compare what a
+    splice CHANGED when the surrounding code is one the scan cannot read.
+
     Returns a guidance string when unbalanced, else ``None``.
     """
     if not code:
-        return None
+        return {"(": 0, "[": 0, "{": 0} if net_only else None
 
     PAIRS = {")": "(", "]": "[", "}": "{"}
     OPENERS = set(PAIRS.values())
     CLOSERS = set(PAIRS.keys())
 
+    _fn = (filename or "").lower()
+    js_like = _fn.endswith((
+        ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts",
+        ".vue", ".svelte",
+    ))
+
     stack: list = []
+    net = {"(": 0, "[": 0, "{": 0}
     i = 0
     n = len(code)
     in_line_comment = False
     in_block_comment = False
-    str_char = None  # active string delimiter, or None
+    str_char = None  # active multi-line delimiter (` or a triple quote), or None
 
     while i < n:
         ch = code[i]
@@ -2033,6 +2060,13 @@ def _bracket_balance_reason(code: str) -> Optional[str]:
             if ch == "\\":
                 i += 2  # skip escaped char
                 continue
+            if len(str_char) == 3:
+                if code.startswith(str_char, i):
+                    str_char = None
+                    i += 3
+                    continue
+                i += 1
+                continue
             if ch == str_char:
                 str_char = None
             i += 1
@@ -2047,20 +2081,85 @@ def _bracket_balance_reason(code: str) -> Optional[str]:
             in_block_comment = True
             i += 2
             continue
-        if ch == "#":
+        if ch == "#" and not js_like:
             in_line_comment = True  # Python/shell-style line comment
             i += 1
             continue
+        if js_like and ch == "/":
+            # Regex literal (``/'/g``, ``/[()]/``): only where a regex can
+            # start, and only if it closes on this line.
+            k = i - 1
+            while k >= 0 and code[k] in " \t":
+                k -= 1
+            prev = code[k] if k >= 0 else ""
+            tail = code[max(0, k - 9):k + 1]
+            can_start = (
+                prev in ("(", ",", "=", ":", "[", "!", "&", "|", "?", "{", ";")
+                or tail.endswith("=>")
+                or re.search(r"(?:^|[^\w$])(?:return|typeof|case|void|delete|throw|in|of)$", tail)
+                is not None
+            )
+            if can_start and prev != "":
+                j = i + 1
+                in_class = False
+                closed = False
+                while j < n and code[j] != "\n":
+                    c2 = code[j]
+                    if c2 == "\\":
+                        j += 2
+                        continue
+                    if c2 == "[":
+                        in_class = True
+                    elif c2 == "]":
+                        in_class = False
+                    elif c2 == "/" and not in_class:
+                        closed = True
+                        break
+                    j += 1
+                if closed:
+                    i = j + 1
+                    while i < n and code[i].isalpha():
+                        i += 1  # flags
+                    continue
         if ch in ("'", '"', "`"):
-            str_char = ch
-            i += 1
+            if ch == "`":
+                str_char = ch
+                i += 1
+                continue
+            if not js_like and code.startswith(ch * 3, i):
+                str_char = ch * 3
+                i += 3
+                continue
+            if (ch == "'" and js_like and i > 0
+                    and (code[i - 1].isalnum() or code[i - 1] in "_$")):
+                i += 1  # apostrophe in JSX text ("doesn't"), not a string
+                continue
+            # A ' or " string must close on this line; otherwise the quote is
+            # plain text (JSX copy) and must not swallow the code after it.
+            j = i + 1
+            closed = False
+            while j < n and code[j] != "\n":
+                c2 = code[j]
+                if c2 == "\\":
+                    j += 2
+                    continue
+                if c2 == ch:
+                    closed = True
+                    break
+                j += 1
+            i = j + 1 if closed else i + 1
             continue
         if ch in OPENERS:
             stack.append(ch)
+            net[ch] += 1
             i += 1
             continue
         if ch in CLOSERS:
             expected = PAIRS[ch]
+            if net_only:
+                net[expected] -= 1
+                i += 1
+                continue
             if not stack:
                 return (
                     f"unmatched closing '{ch}' with no open bracket on the stack — "
@@ -2076,12 +2175,56 @@ def _bracket_balance_reason(code: str) -> Optional[str]:
             continue
         i += 1
 
+    if net_only:
+        return net
     if stack:
         return (
             f"{len(stack)} unclosed bracket(s) at end of spliced result "
             f"({''.join(stack)}) — the spliced result is structurally unbalanced."
         )
     return None
+
+
+def _splice_balance_regression_reason(original: str, result: str, filename: str = "") -> Optional[str]:
+    """Return a reason only when a splice makes the brackets WORSE than before.
+
+    The heal loop used to ask the absolute question "is the spliced symbol
+    balanced?". The scan is a proxy, not a parser, so any construct it cannot
+    read in the ORIGINAL code (JSX copy that shows ``return (`` as text, say)
+    made EVERY correction on that symbol "unbalanced" — proven on the
+    untouched LandingPage component in session f8f0e6bf, where three heal
+    rounds all died on it. The right question is the one
+    ``_post_splice_structure_reason`` already asks for edits: did the splice
+    introduce an imbalance that was not there?
+
+    * result balanced                          -> None
+    * original balanced, result is not         -> the result's reason
+    * both flagged (the scan cannot read the original): compare the bracket
+      NET of just the lines the splice changed. Same net -> the splice left the
+      structure alone -> None. Different net -> the result's reason.
+    """
+    br_res = _bracket_balance_reason(result or "", filename)
+    if not br_res:
+        return None
+    br_orig = _bracket_balance_reason(original or "", filename)
+    if not br_orig:
+        return br_res
+    a = (original or "").split("\n")
+    b = (result or "").split("\n")
+    head = 0
+    limit = min(len(a), len(b))
+    while head < limit and a[head] == b[head]:
+        head += 1
+    tail = 0
+    while tail < limit - head and a[-1 - tail] == b[-1 - tail]:
+        tail += 1
+    old_mid = "\n".join(a[head:len(a) - tail])
+    new_mid = "\n".join(b[head:len(b) - tail])
+    same_net = (
+        _bracket_balance_reason(old_mid, filename, net_only=True)
+        == _bracket_balance_reason(new_mid, filename, net_only=True)
+    )
+    return None if same_net else br_res
 
 
 # ---------------------------------------------------------------------------
@@ -2228,12 +2371,12 @@ def _superseded_tail_reason(symbol_code: str, old_code: str, new_code: str):
     return None
 
 
-def _post_splice_structure_reason(symbol_code: str, result: str):
+def _post_splice_structure_reason(symbol_code: str, result: str, filename: str = ""):
     """Reject when the spliced result is structurally worse than the original."""
     if not result:
         return "post_splice_structure: empty result"
-    br_sym = _bracket_balance_reason(symbol_code or "")
-    br_res = _bracket_balance_reason(result)
+    br_sym = _bracket_balance_reason(symbol_code or "", filename)
+    br_res = _bracket_balance_reason(result, filename)
     if br_res and not br_sym:
         return f"post_splice_structure: {br_res}"
     # Closer-duplication is handled by ``_superseded_tail_reason`` (requires
@@ -2259,7 +2402,7 @@ def _finalize_snippet_apply(
     for reason in (
         _delimiter_parity_reason(old_code, new_code, lang_hint),
         _superseded_tail_reason(symbol_code, old_code, new_code),
-        _post_splice_structure_reason(symbol_code, result),
+        _post_splice_structure_reason(symbol_code, result, lang_hint),
     ):
         if reason:
             failures.append(reason)

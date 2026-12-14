@@ -79,12 +79,24 @@ def compute_plan_execute_window(
     if terms:
         # Prefer densest local cluster via a sliding 40-line score inside symbol.
         span = min(40, max(1, symbol_lines))
-        scores = [0] * symbol_lines
+        scores = [0.0] * symbol_lines
+        lowered = []
         for i, abs_i in enumerate(range(ss - 1, min(se, total))):
             if i >= symbol_lines:
                 break
-            ll = (file_lines[abs_i] if abs_i < total else "").lower()
-            scores[i] = sum(1 for t in terms if t in ll)
+            lowered.append((file_lines[abs_i] if abs_i < total else "").lower())
+        # A term that is on one line says where the step is. A term that is
+        # on a hundred lines ("section", "claude" in a landing page) says
+        # nothing, but used to outvote the one that mattered (session
+        # f8f0e6bf: the window sat at the densest run of "claude"/"section"
+        # and missed both `MultiAgentShowcase` and the nav). Weight each
+        # term by 1/sqrt(lines it appears on).
+        weight = {}
+        for t in terms:
+            df = sum(1 for ll in lowered if t in ll)
+            weight[t] = (1.0 / (df ** 0.5)) if df else 0.0
+        for i, ll in enumerate(lowered):
+            scores[i] = sum(weight[t] for t in terms if t in ll)
         if any(scores):
             term_hit = True
             cur = sum(scores[:span])
@@ -330,3 +342,74 @@ def expand_plan_execute_window_for_declarations(
         decl_expand_lines=we - ws,
     )
     return out
+
+
+# ── Plan-step follow-up (parts of one step the single window could not reach) ──
+#
+# Session f8f0e6bf (Landing page "supported models" section). Plan step 2 read:
+# "After `MultiAgentShowcase`, render the ... section. Add Models links to desktop
+# and mobile navigation using `closeMobileMenu` ...". Those are four places in one
+# 2000-line component, ~1000 lines apart. The step runs as ONE focused window and
+# ONE <surgical_edit>, so the model added the array it could see (next to
+# `closeMobileMenu`), the step was logged ``plan_execute_success``, and the JSX
+# that reads the array was never written. QA then called it partial, and the heal
+# loop cannot invent a section nobody wrote.
+#
+# A cheap judge call decides whether the step's edit covered everything the step
+# names. Anything left becomes its own single-window pass, centred on that part.
+
+PLAN_FOLLOWUP_MAX_PARTS = 3
+
+
+def parse_plan_followup_verdict(text: str, max_parts: int = PLAN_FOLLOWUP_MAX_PARTS) -> list:
+    """Parts of the step the judge says are still undone. ``[]`` means done.
+
+    Reads the first JSON object in ``text``. Anything unreadable counts as
+    "complete": a judge that cannot answer must never trigger extra edits.
+    """
+    import json as _json
+
+    if not text:
+        return []
+    start = text.find("{")
+    if start == -1:
+        return []
+    obj = None
+    try:
+        obj, _end = _json.JSONDecoder().raw_decode(text[start:])
+    except ValueError:
+        return []
+    if not isinstance(obj, dict) or obj.get("complete") is not False:
+        return []
+    out: list = []
+    for item in obj.get("remaining") or []:
+        what = item.get("what") if isinstance(item, dict) else item
+        if isinstance(what, str) and what.strip() and what.strip() not in out:
+            out.append(what.strip())
+        if len(out) >= max_parts:
+            break
+    return out
+
+
+def apply_plan_edit_to_content(raw: str, content: str):
+    """Apply one plan-step edit (old_code -> new_code) to the running file text.
+
+    Returns ``(new_content, parsed_edit)``; ``new_content`` is ``None`` when the
+    edit cannot be applied by exact text match. Follow-up passes only use this
+    exact-match form, so a miss means "drop the block", never "guess".
+    """
+    import json as _json
+
+    try:
+        parsed = _json.loads(raw)
+    except (TypeError, ValueError):
+        return None, None
+    if not isinstance(parsed, dict):
+        return None, None
+    old = parsed.get("old_code")
+    new = parsed.get("new_code")
+    if not isinstance(old, str) or not old or not isinstance(new, str):
+        return None, parsed
+    if old not in (content or ""):
+        return None, parsed
+    return content.replace(old, new, 1), parsed

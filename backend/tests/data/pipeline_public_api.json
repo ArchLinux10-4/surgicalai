@@ -93,6 +93,9 @@
  "PLAN_EXECUTE_MAX_WINDOW": {
   "type": "int"
  },
+ "PLAN_FOLLOWUP_MAX_PARTS": {
+  "type": "int"
+ },
  "Path": {
   "type": "type"
  },
@@ -361,7 +364,7 @@
  },
  "_bracket_balance_reason": {
   "type": "function",
-  "signature": "(code: str) -> Optional[str]"
+  "signature": "(code: str, filename: str = '', net_only: bool = False) -> Optional[str]"
  },
  "_build_architect_checkpoint_resolved": {
   "type": "function",
@@ -472,7 +475,7 @@
  },
  "_execute_single_edit": {
   "type": "function",
-  "signature": "(aclient, model: str, filename: str, symbol_name: str, change_description: str, file_content: str, symbol_map, user_request: str, session_id: str = '', user_id: str = '', max_wait_s: float = 120.0, *, on_text=None, hard_ceiling_s: float | None = None) -> str | None"
+  "signature": "(aclient, model: str, filename: str, symbol_name: str, change_description: str, file_content: str, symbol_map, user_request: str, session_id: str = '', user_id: str = '', max_wait_s: float = 120.0, *, on_text=None, hard_ceiling_s: float | None = None, window_description: str | None = None) -> str | None"
  },
  "_execute_single_new_file": {
   "type": "function",
@@ -836,9 +839,13 @@
   "type": "function",
   "signature": "(span_lines: int, new_code: str, old_code: Optional[str], file_content: str) -> str"
  },
+ "_plan_step_followups": {
+  "type": "function",
+  "signature": "(aclient, model: str, *, filename: str, symbol_name: str, description: str, first_raw: str, content: str, symbol_map, user_request: str, chain_seq: int, session_id: str = '', user_id: str = '', budget_s: float = 120.0, on_progress=None)"
+ },
  "_post_splice_structure_reason": {
   "type": "function",
-  "signature": "(symbol_code: str, result: str)"
+  "signature": "(symbol_code: str, result: str, filename: str = '')"
  },
  "_qa_fallback_from_prose": {
   "type": "function",
@@ -954,6 +961,10 @@
   "type": "function",
   "signature": "(fname: str, content: str, smap, user_request: str, max_code_lines: int = 300) -> str"
  },
+ "_splice_balance_regression_reason": {
+  "type": "function",
+  "signature": "(original: str, result: str, filename: str = '') -> Optional[str]"
+ },
  "_sse_line": {
   "type": "function",
   "signature": "(obj) -> str"
@@ -1002,6 +1013,10 @@
  "analyze_multi_file": {
   "type": "function",
   "signature": "(file_paths: list, file_contents: dict, user_request: str, session_id=None, user_id: str = '')"
+ },
+ "apply_plan_edit_to_content": {
+  "type": "function",
+  "signature": "(raw: str, content: str)"
  },
  "ast": {
   "type": "module"
@@ -1129,6 +1144,10 @@
  "openai_prompt_cache_kwargs": {
   "type": "function",
   "signature": "(model: str, session_id: str = '') -> dict"
+ },
+ "parse_plan_followup_verdict": {
+  "type": "function",
+  "signature": "(text: str, max_parts: int = 3) -> list"
  },
  "parser": {
   "type": "ASTParser"
