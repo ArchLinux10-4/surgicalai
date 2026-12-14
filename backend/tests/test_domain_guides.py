@@ -28,6 +28,12 @@ def test_ordinary_coding_request_injects_nothing():
         "change the database schema design",
         "design a REST endpoint for uploads",
         "update the button click handler",
+        "fix failing test in tests/ui/test_login.py",
+        "why is the ui test flaky",
+        "run the UI tests",
+        "update the readme layout section",
+        "the guid column is null",
+        "add a ui_kit import",
     ):
         assert select_guides(message=msg) == []
         assert domain_guides_block(message=msg) == ""
@@ -45,8 +51,11 @@ def test_ux_ui_requests_select_frontend_guide():
         "improve the UX of the plan search control",
         "redesign the settings modal UI",
         "update the GUI for the chat header",
-        "make the layout clearer for the Plans tab",
+        "update the UI.",
+        "the ui is confusing",
+        "make the UX clearer for the Plans tab",
         "polish the visual design of the sidebar",
+        "change the appearance of the send button",
     )
     for msg in samples:
         picked = select_guides(message=msg)

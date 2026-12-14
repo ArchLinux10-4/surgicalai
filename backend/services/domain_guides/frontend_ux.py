@@ -8,7 +8,12 @@ from .registry import Guide
 # Imperative / explicit design asks. Bare nouns like "button" or "frontend"
 # alone are intentionally absent so bugfixes and API work stay clean.
 _PATTERNS = (
-    re.compile(r"\b(?:ux|ui|gui)\b", re.I),
+    # Bare UI/UX/GUI, but not a path or identifier part (tests/ui/x.py, web-ui,
+    # ui_kit) and not a test target ("ui tests", "ui spec").
+    re.compile(
+        r"(?<![\w/.\-])(?:ux|ui|gui)(?![\w/\-]|\.\w|\s+(?:tests?|specs?|suites?|snapshots?|e2e)\b)",
+        re.I,
+    ),
     re.compile(r"\buser\s+(?:interface|experience)\b", re.I),
     re.compile(r"\blook\s+and\s+feel\b", re.I),
     re.compile(r"\b(?:redesign|restyle|rebrand)\b", re.I),
@@ -21,9 +26,10 @@ _PATTERNS = (
         re.I,
     ),
     re.compile(r"\b(?:frontend|ui|ux)\s+(?:layout|polish)\b", re.I),
+    # "layout" and "styling" alone are ambiguous (file layout, code styling),
+    # so they are not triggers.
     re.compile(
-        r"\b(?:make|improve|update|fix|change|polish)\b.{0,48}\b"
-        r"(?:layout|styling|appearance|visuals?|ui|ux|gui)\b",
+        r"\b(?:make|improve|update|fix|change|polish)\b.{0,48}\b(?:appearance|visuals?)\b",
         re.I,
     ),
 )
