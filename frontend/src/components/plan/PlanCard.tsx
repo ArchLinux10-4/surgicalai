@@ -14,6 +14,8 @@ import {
 } from '../../lib/planCardModel'
 import { usePlanBuild } from '../../lib/usePlanBuild'
 import { AssistantMarkdown } from '../AssistantMarkdown'
+import { rowChangeFor, rowChangeIndex, type RowChange } from '../../lib/planUpdateNote'
+import { PlanLastChange, PlanStatusChip, PlanVersionChip } from './PlanUpdateNote'
 import type { PlanTask } from '../../types'
 
 const PRIMARY_BTN =
@@ -59,7 +61,7 @@ export function RowIcon({ state }: { state: ReturnType<typeof rowState> }) {
   )
 }
 
-export function TodoRow({ task, phase }: { task: PlanTask; phase: string }) {
+export function TodoRow({ task, phase, change }: { task: PlanTask; phase: string; change?: RowChange | null }) {
   const state = rowState(task, phase as any)
   const note = rowNote(task, state)
   const file = basename(task.filename)
@@ -72,6 +74,15 @@ export function TodoRow({ task, phase }: { task: PlanTask; phase: string }) {
         <div className="min-w-0 flex-1">
           <div className="flex items-start gap-2">
             <span className="text-[13px] text-ink leading-snug">{rowText(task)}</span>
+            {change ? (
+              <span
+                className={`shrink-0 self-center rounded px-1.5 py-px text-[9px] font-semibold uppercase tracking-wide ${
+                  change === 'added' ? 'bg-success/15 text-success' : 'bg-accent/15 text-accent'
+                }`}
+              >
+                {change === 'added' ? 'New' : 'Edited'}
+              </span>
+            ) : null}
             {file ? (
               <span className="ml-auto shrink-0 font-mono text-[10px] text-muted truncate max-w-[38%]" title={task.filename}>
                 {file}
@@ -96,6 +107,7 @@ export function PlanCard({ sessionId, defaultDocOpen = false }: { sessionId: str
   const {
     busy, downloading, continuing, build, stop, download, continueInNewChat,
     planBuildError, orphaned, missingFiles, planTitle, planPhase, planTasks, planMarkdown, chatTitle,
+    planVersion, planStatus, lastUpdate, lastUpdateAt,
   } = usePlanBuild(sessionId)
   const [docOpen, setDocOpen] = useState(defaultDocOpen)
   const [todosOpen, setTodosOpen] = useState(planPhase !== 'complete')
@@ -109,16 +121,19 @@ export function PlanCard({ sessionId, defaultDocOpen = false }: { sessionId: str
   const hasTasks = planPhase !== 'idle' && planTasks.length > 0
   if (planPhase === 'idle' || (!hasTasks && !hasDoc)) return null
 
-  const action = planAction(planPhase, planTasks, busy)
+  const action = planAction(planPhase, planTasks, busy || !!planStatus)
   const overview = planOverview(planMarkdown)
   const body = planBody(planMarkdown)
   const summary = todoSummary(planPhase, planTasks)
+  const changeIndex = rowChangeIndex(lastUpdate)
 
   return (
     <div className="mx-3 mb-2 rounded-xl border border-border bg-surface overflow-hidden animate-slide-up motion-reduce:animate-none">
       <div className="flex items-center gap-2 px-3 py-2.5 border-b border-border/60">
         <DescriptionOutlined sx={{ fontSize: 16 }} className="text-muted shrink-0" aria-hidden />
         <span className="text-[11px] font-medium text-muted uppercase tracking-wide">Plan</span>
+        <PlanVersionChip version={planVersion} />
+        <PlanStatusChip status={planStatus} />
         {orphaned ? (
           <span className="text-[10px] text-muted">chat deleted</span>
         ) : null}
@@ -173,6 +188,7 @@ export function PlanCard({ sessionId, defaultDocOpen = false }: { sessionId: str
         {overview ? (
           <p className="mt-1.5 text-[13px] text-muted leading-snug line-clamp-3">{overview}</p>
         ) : null}
+        <PlanLastChange note={lastUpdate} at={lastUpdateAt} />
         {body ? (
           <button
             type="button"
@@ -219,7 +235,7 @@ export function PlanCard({ sessionId, defaultDocOpen = false }: { sessionId: str
           {todosOpen ? (
             <ul className="divide-y divide-border/40" role="list">
               {planTasks.map((t) => (
-                <TodoRow key={t.id} task={t} phase={planPhase} />
+                <TodoRow key={t.id} task={t} phase={planPhase} change={rowChangeFor(changeIndex, t)} />
               ))}
             </ul>
           ) : null}

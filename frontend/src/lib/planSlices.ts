@@ -1,6 +1,7 @@
 /** One plan document per chat session. Events never touch another session's slice. */
 
 import type { PlanPhase, PlanTask } from '../types'
+import { asPlanStatus, noteFromPlanEvent, type PlanStatus, type PlanUpdateNote } from './planUpdateNote.ts'
 
 export interface PlanSlice {
   planId: string | null
@@ -14,6 +15,11 @@ export interface PlanSlice {
   orphaned: boolean
   chatTitle: string
   missingFiles: string[]
+  /** Live stage while a Plan turn runs (reviewing, updating, saving). Null otherwise. */
+  status: PlanStatus | null
+  /** What the most recent Plan turn did to the plan, from the server. */
+  lastUpdate: PlanUpdateNote | null
+  lastUpdateAt: number | null
 }
 
 export interface PlanPayload {
@@ -42,6 +48,9 @@ export function emptyPlanSlice(sessionId: string): PlanSlice {
     orphaned: false,
     chatTitle: '',
     missingFiles: [],
+    status: null,
+    lastUpdate: null,
+    lastUpdateAt: null,
   }
 }
 
@@ -115,28 +124,38 @@ export function applyPlanEventToSlice(slice: PlanSlice, event: any): PlanSlice {
       }),
     }
   }
-  if (t === 'plan_questions' || t === 'plan_missing') return slice
+  if (t === 'plan_questions') return slice
+  if (t === 'plan_status') return { ...slice, status: asPlanStatus(event) }
+  if (t === 'plan_missing') {
+    return { ...slice, status: null, lastUpdate: noteFromPlanEvent(event), lastUpdateAt: Date.now() }
+  }
   const patch = docPatch(slice, event)
   if (t === 'plan_ready' || t === 'plan_updated' || t === 'plan_coverage' || t === 'plan_failed') {
     const incoming = Array.isArray(event.tasks) ? event.tasks : []
     const tasks = (t === 'plan_coverage' || t === 'plan_failed')
       ? keepDelivered(slice.tasks, incoming)
       : incoming
+    const note = (t === 'plan_ready' || t === 'plan_updated') ? noteFromPlanEvent(event) : null
     return {
       ...slice,
       ...patch,
       runId: event.run_id || null,
       tasks,
       phase: asPhase(event.phase, 'ready'),
+      status: null,
+      ...(note ? { lastUpdate: note, lastUpdateAt: Date.now() } : {}),
     }
   }
   if (t === 'plan_unchanged' || t === 'plan_locked') {
+    const note = noteFromPlanEvent(event)
     return {
       ...slice,
       ...patch,
       runId: event.run_id || null,
       tasks: Array.isArray(event.tasks) ? event.tasks : [],
       phase: asPhase(event.phase, t === 'plan_locked' ? 'implementing' : 'ready'),
+      status: null,
+      ...(note ? { lastUpdate: note, lastUpdateAt: Date.now() } : {}),
     }
   }
   return slice
@@ -162,4 +181,19 @@ export function sliceFromPayload(sessionId: string, payload: PlanPayload | null 
     chatTitle: payload.chat_title || '',
     missingFiles: Array.isArray(payload.missing_files) ? payload.missing_files : [],
   }
+}
+
+function norm(text: string | undefined): string {
+  return (text || '').replace(/\s+/g, ' ').trim()
+}
+
+/** True when what the screen holds is what the server saved. */
+export function planMatchesServer(
+  slice: Pick<PlanSlice, 'version' | 'markdown' | 'tasks'> | undefined,
+  server: PlanPayload | null | undefined,
+): boolean {
+  if (!slice || !server) return false
+  if ((slice.version ?? null) !== (server.version ?? null)) return false
+  if (norm(slice.markdown) !== norm(server.markdown)) return false
+  return (slice.tasks || []).length === (server.tasks || []).length
 }

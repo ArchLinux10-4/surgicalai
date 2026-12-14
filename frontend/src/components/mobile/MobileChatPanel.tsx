@@ -45,6 +45,9 @@ import { AgentMissionControl } from '../AgentMissionControl'
 import { PlanTab } from '../plan/PlanTab'
 import { usePlanTabPersistence } from '../plan/usePlanTabPersistence'
 import { emptyPlanSlice, sliceFromPayload } from '../../lib/planSlices'
+import { asPlanUpdateNote, noteFromPlanEvent, replacesReplyText, type PlanUpdateNote } from '../../lib/planUpdateNote'
+import { reconcilePlanAfterTurn } from '../../lib/planReconcile'
+import { PlanUpdateCard } from '../plan/PlanUpdateNote'
 import { planTabAfterSessionSwitch } from '../../lib/planView'
 import { isPlanReply } from '../../lib/planCardModel'
 import { AwsTerminalDock } from '../AwsTerminalDock'
@@ -285,6 +288,27 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
     return null
   }
 
+  const planNote = !isUser && !msg.message_type ? asPlanUpdateNote(msg._plan_update) : null
+  const openPlanFromChat = () => {
+    const id = planNote?.plan_id || planSlice?.planId
+    if (!id) return
+    const result = useAppStore.getState().openPlanTab(id)
+    if (result === 'full') toast.info('Close a plan tab first (5 max)')
+  }
+
+  if (planNote && replacesReplyText(planNote.kind)) {
+    return (
+      <div className="flex items-start gap-2.5 px-4 py-3">
+        <div className="w-7 h-7 rounded-full bg-[rgba(74,222,128,0.12)] border border-[rgba(74,222,128,0.25)] flex items-center justify-center flex-shrink-0 mt-0.5">
+          <span className="text-[#4ade80] text-[10px] font-bold">AI</span>
+        </div>
+        <div className="min-w-0 flex-1">
+          <PlanUpdateCard note={planNote} onOpen={openPlanFromChat} compact />
+        </div>
+      </div>
+    )
+  }
+
   if (!isUser && !msg.message_type && isPlanReply(msg.content || '', planMarkdown)) {
     return (
       <div className="flex items-start gap-2.5 px-4 py-3">
@@ -424,6 +448,7 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
         )}
 
         <PlanLinkCards hits={planHitsFromRows(msg._tools, msg.content || '')} />
+        {planNote && !replacesReplyText(planNote.kind) ? <PlanUpdateCard note={planNote} compact /> : null}
       </div>
     </div>
   )
@@ -1059,6 +1084,7 @@ export function MobileChatPanel() {
 
     let accumulated  = ''
     let gotResult    = false
+    const planUpdate: { current: PlanUpdateNote | null } = { current: null }
 
     // ── v1.4 per-task execution ───────────────────────────────────────────
     // /smart-stream now ends right after planning. Each task then runs in its
@@ -1284,6 +1310,7 @@ export function MobileChatPanel() {
         stopStream()
         thinkingTextRef.current = ''
         setThinkingText('')
+        applyPlanEvent(sessionId, { type: 'plan_status', stage: 'idle' })
         if (fullText.trim() || _tools?.length) {
           addMessage({
             id: Date.now().toString() + '_ai',
@@ -1295,7 +1322,9 @@ export function MobileChatPanel() {
             _thinking,
             _tools,
             _sources: webSearchSourcesRef.current.length ? [...webSearchSourcesRef.current] : undefined,
+            _plan_update: planUpdate.current || undefined,
           } as any)
+          if (planUpdate.current && planUpdate.current.kind !== 'locked') void reconcilePlanAfterTurn(sessionId)
         } else {
           addMessage({
             id: Date.now().toString() + '_dropped',
@@ -1314,6 +1343,7 @@ export function MobileChatPanel() {
         // Preserve whatever was streamed before the connection error — same
         // long-term fix as manual stop: nothing streamed is silently dropped.
         useAppStore.getState().stopToolActivity(sessionId)
+        applyPlanEvent(sessionId, { type: 'plan_status', stage: 'idle' })
         const _tools = snapshotTools(sessionId)
         dropToolActivity(sessionId)
         if ((accumulated.trim() || thinkingTextRef.current.trim() || _tools?.length) && !gotResult) {
@@ -1459,6 +1489,8 @@ export function MobileChatPanel() {
       (event) => {
         applyPlanEvent(sessionId, event)
         handleBuildEvent(sessionId, event)
+        const planNoteNow = noteFromPlanEvent(event)
+        if (planNoteNow) planUpdate.current = planNoteNow
         if (event?.type === 'plan_unchanged' && event.reason === 'invalid_json') {
           toast.error('Plan not updated', 'The model did not emit a valid implementation_plan. Previous checklist kept.')
         }

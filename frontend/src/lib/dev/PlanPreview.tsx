@@ -5,6 +5,8 @@ import { PlanTab } from '../../components/plan/PlanTab'
 import { PlanWorkspace } from '../../components/plan/PlanWorkspace'
 import { AgentTimeline } from '../../components/plan/AgentTimeline'
 import { PlanQuestionsCard } from '../../components/PlanQuestionsCard'
+import { PlanUpdateCard } from '../../components/plan/PlanUpdateNote'
+import type { PlanUpdateNote } from '../planUpdateNote'
 import { useAppStore } from '../../stores/appStore'
 import { useBuildStore } from '../../buildux/buildStore'
 import type { TimelineSegment } from '../streamTimeline'
@@ -15,7 +17,7 @@ import type { PlanSlice } from '../planSlices'
 const PREVIEW_SESSION = 'preview-session'
 const PREVIEW_PLAN = 'preview-plan'
 
-function show(phase: PlanPhase, tasks: PlanTask[], markdown = DOC) {
+function show(phase: PlanPhase, tasks: PlanTask[], markdown = DOC, extra: Partial<PlanSlice> = {}) {
   const slice: PlanSlice = {
     planId: PREVIEW_PLAN,
     sessionId: PREVIEW_SESSION,
@@ -28,6 +30,10 @@ function show(phase: PlanPhase, tasks: PlanTask[], markdown = DOC) {
     orphaned: false,
     chatTitle: '',
     missingFiles: [],
+    status: null,
+    lastUpdate: null,
+    lastUpdateAt: null,
+    ...extra,
   }
   useAppStore.setState({
     plansBySession: { [PREVIEW_SESSION]: slice },
@@ -58,12 +64,47 @@ function task(partial: Partial<PlanTask> & Pick<PlanTask, 'id' | 'status'>): Pla
   }
 }
 
+const UPDATED_NOTE: PlanUpdateNote = {
+  kind: 'updated',
+  version: 3,
+  title: 'Add dark mode',
+  verified: true,
+  change: {
+    previous_version: 2,
+    version: 3,
+    steps_before: 2,
+    steps_after: 3,
+    added: [{ label: 'theme.ts · persist', filename: 'theme.ts', symbol: 'persist' }],
+    changed: [{ label: 'Header.tsx · Toggle', filename: 'Header.tsx', symbol: 'Toggle', before: 'Add toggle to header', after: 'Add toggle to header, with a tooltip' }],
+    removed: [],
+    summary: '1 step added, 1 changed',
+  },
+}
+
+const NOTE_FIXTURES: PlanUpdateNote[] = [
+  { kind: 'created', version: 1, title: 'Add dark mode', verified: true, change: { steps_after: 3 } },
+  UPDATED_NOTE,
+  { kind: 'unchanged', version: 3, title: 'Add dark mode' },
+  { kind: 'kept', reason: 'invalid_json', text: "The model's reply had no valid step list, so the saved plan was kept." },
+  { kind: 'locked', text: "A build is running, so the plan can't change until it finishes." },
+  { kind: 'missing', text: 'The model did not return a plan, so nothing was saved.' },
+]
+
 const FIXTURES: Record<string, () => void> = {
   ready: () => show('ready', [
     task({ id: '1', status: 'pending', detail: 'Create theme store', filename: 'theme.ts' }),
     task({ id: '2', status: 'pending', detail: 'Add toggle to header', filename: 'Header.tsx' }),
     task({ id: '3', status: 'pending', detail: 'Persist preference', filename: 'theme.ts' }),
   ]),
+  reviewing: () => show('ready', [
+    task({ id: '1', status: 'pending', detail: 'Create theme store', filename: 'theme.ts' }),
+    task({ id: '2', status: 'pending', detail: 'Add toggle to header', filename: 'Header.tsx' }),
+  ], DOC, { version: 2, status: { stage: 'reviewing', version: 2 } }),
+  updated: () => show('ready', [
+    task({ id: '1', status: 'pending', detail: 'Create theme store', filename: 'theme.ts', symbol: 'store' }),
+    task({ id: '2', status: 'pending', detail: 'Add toggle to header, with a tooltip', filename: 'Header.tsx', symbol: 'Toggle' }),
+    task({ id: '3', status: 'pending', detail: 'Persist preference', filename: 'theme.ts', symbol: 'persist' }),
+  ], DOC, { version: 3, lastUpdate: UPDATED_NOTE, lastUpdateAt: Date.now() }),
   building: () => show('implementing', [
     task({ id: '1', status: 'done', detail: 'Create theme store', filename: 'theme.ts', delivered: true, added: 12, removed: 0 }),
     task({ id: '2', status: 'running', detail: 'Add toggle to header', filename: 'Header.tsx' }),
@@ -89,7 +130,7 @@ const QUESTION_FIXTURE = [
   { id: 'q3', question: 'Anything else to consider?', options: [] },
 ]
 
-const SCENARIOS = ['ready', 'building', 'partial', 'failed', 'complete', 'questions'] as const
+const SCENARIOS = ['ready', 'reviewing', 'updated', 'notes', 'building', 'partial', 'failed', 'complete', 'questions'] as const
 
 export default function PlanPreview() {
   const [scenario, setScenario] = useState<(typeof SCENARIOS)[number]>('ready')
@@ -102,7 +143,7 @@ export default function PlanPreview() {
   }, [theme])
 
   useEffect(() => {
-    if (scenario === 'questions') {
+    if (scenario === 'questions' || scenario === 'notes') {
       show('idle', [], '')
       return
     }
@@ -211,7 +252,11 @@ export default function PlanPreview() {
         </button>
       </div>
       <div className={`mx-auto flex h-[calc(100vh-42px)] flex-col overflow-hidden border-x border-border ${width === 'phone' ? 'w-[390px]' : 'w-full max-w-[1280px]'}`}>
-        {scenario === 'questions' ? (
+        {scenario === 'notes' ? (
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4">
+            {NOTE_FIXTURES.map((n) => <PlanUpdateCard key={n.kind} note={n} onOpen={() => {}} />)}
+          </div>
+        ) : scenario === 'questions' ? (
           <div className="min-h-0 flex-1 overflow-y-auto py-4">
             <PlanQuestionsCard questions={QUESTION_FIXTURE} onSubmit={() => {}} />
           </div>

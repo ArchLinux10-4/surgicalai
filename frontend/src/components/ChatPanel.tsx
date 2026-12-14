@@ -41,6 +41,9 @@ import { focusPlanSession } from '../lib/openPlan'
 import { planTabAfterSessionSwitch, showBuildLiveStack } from '../lib/planView'
 import { usePlanTabPersistence } from './plan/usePlanTabPersistence'
 import { emptyPlanSlice, sliceFromPayload } from '../lib/planSlices'
+import { asPlanUpdateNote, noteFromPlanEvent, replacesReplyText, type PlanUpdateNote } from '../lib/planUpdateNote'
+import { reconcilePlanAfterTurn } from '../lib/planReconcile'
+import { PlanUpdateCard } from './plan/PlanUpdateNote'
 import { ChangesStatusBar } from './ChangesStatusBar'
 import { BrowserTab } from '../browser/BrowserTab'
 import { BrowserApplyReload } from '../browser/BrowserApplyReload'
@@ -263,6 +266,31 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
     return null
   }
 
+  const planNote = msg.role === 'assistant' && !msg.message_type ? asPlanUpdateNote(msg._plan_update) : null
+  const openPlanFromChat = () => {
+    const id = planNote?.plan_id || useAppStore.getState().plansBySession[sessionId]?.planId
+    if (!id) return
+    const result = useAppStore.getState().openPlanTab(id)
+    if (result === 'full') toast.info('Close a plan tab first (5 max)')
+    else void focusPlanSession(id)
+  }
+
+  // A plan turn that saved (or confirmed) the plan: show what happened, not the whole document again.
+  if (planNote && replacesReplyText(planNote.kind)) {
+    return (
+      <div className="px-4 py-3 group">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 mb-1">
+            <span className="text-[12px] font-semibold text-ink/80">SurgicalAI</span>
+            {msg._model && <span className="text-[9px] font-mono text-muted/60 bg-overlay/50 px-1.5 py-0.5 rounded">{msg._model}</span>}
+            <span className="text-[10px] text-faint opacity-0 group-hover:opacity-100 transition-opacity">{time}</span>
+          </div>
+          <PlanUpdateCard note={planNote} onOpen={openPlanFromChat} />
+        </div>
+      </div>
+    )
+  }
+
   if (msg.role === 'assistant' && !msg.message_type && isPlanReply(msg.content || '', planMarkdown)) {
     return (
       <div className="px-4 py-3 group">
@@ -460,6 +488,9 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
 
         {/* Plans the agent found. Drawn from the tool row, so they show even when the reply has no link. */}
         <PlanLinkCards hits={planHitsFromRows(msg._tools, msg.content || '')} />
+
+        {/* A plan turn that could not save: say so, and say the old plan is still current. */}
+        {planNote && !replacesReplyText(planNote.kind) ? <PlanUpdateCard note={planNote} /> : null}
 
         {/* Copy button — hover-reveal, bottom-right of AI bubble */}
         {!isUser && msg.content && (
@@ -1944,6 +1975,7 @@ export function ChatPanel() {
     // no final result frame (see lib/pendingQaTurn.ts).
     let sawPendingFrame = false
     let streamModel = ''
+    const planUpdate: { current: PlanUpdateNote | null } = { current: null }
 
     // Resolve the outgoing mode fresh from storage, then degrade to the
     // offline set (Edit/Ask) when on a local model so Qwen is never asked to
@@ -2074,6 +2106,7 @@ export function ChatPanel() {
         const _sources = webSearchSourcesRef.current.length ? [...webSearchSourcesRef.current] : undefined
         setWebSearchLive(null)
         if (_sources) clientLog('web_search_sources_attached_to_message', { sourceCount: _sources.length }, sessionId)
+        applyPlanEvent(sessionId, { type: 'plan_status', stage: 'idle' })
         if (fullText.trim() || _tools?.length) {
           addMessage({
             id: Date.now().toString() + '_ai',
@@ -2086,7 +2119,9 @@ export function ChatPanel() {
             _tools,
             _model: streamModel || 'N/A',
             _sources,
+            _plan_update: planUpdate.current || undefined,
           } as any)
+          if (planUpdate.current && planUpdate.current.kind !== 'locked') void reconcilePlanAfterTurn(sessionId)
         } else if (streamOutcomeRef.current[sessionId] !== 'stopped') {
           addMessage({
             id: Date.now().toString() + '_dropped',
@@ -2119,6 +2154,7 @@ export function ChatPanel() {
         }
         clearStaleFileRequest(sessionId)
         useAppStore.getState().stopToolActivity(sessionId)
+        applyPlanEvent(sessionId, { type: 'plan_status', stage: 'idle' })
         const _tools = snapshotTools(sessionId)
         if ((accumulated.trim() || thinkingTextRef.current.trim() || _tools?.length) && !gotResult) {
           addMessage({
@@ -2291,6 +2327,8 @@ export function ChatPanel() {
       (event) => {
         applyPlanEvent(sessionId, event)
         handleBuildEvent(sessionId, event)
+        const planNoteNow = noteFromPlanEvent(event)
+        if (planNoteNow) planUpdate.current = planNoteNow
         if (event?.type === 'plan_unchanged' && event.reason === 'invalid_json') {
           toast.error('Plan not updated', 'The model did not emit a valid implementation_plan. Previous checklist kept.')
         }
