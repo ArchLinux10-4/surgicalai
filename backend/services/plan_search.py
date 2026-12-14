@@ -150,7 +150,7 @@ def get_owned_plan(user_id: str, plan_id: str) -> dict | None:
         return None
     sql = (
         "SELECT sp.id, sp.session_id, sp.user_id, sp.title, sp.markdown, sp.version, "
-        "sp.created_at, sp.updated_at, sp.chat_title, "
+        "sp.created_at, sp.updated_at, sp.chat_title, sp.repository_id, "
         "cs.id AS live_id, cs.title AS live_title "
         + _FROM
         + "WHERE sp.id = ? AND " + _OWNER
@@ -202,6 +202,32 @@ def missing_plan_files(session_id: str, tasks: list, orphaned: bool) -> list[str
     return missing
 
 
+def plan_folder(user_id: str, repo_id: str | None) -> dict:
+    """The folder a plan was written for, and whether it can be reopened now.
+
+    Available means the repository is still opened by this user (not removed)
+    and its directory still exists. Hosted installs have no local folders.
+    """
+    none = {"repository_id": "", "repository_name": "", "repository_available": False}
+    repo_id = (repo_id or "").strip()
+    if not user_id or not repo_id:
+        return none
+    import database
+    if database.USE_POSTGRES:
+        return none
+    from services.repositories import get_owned
+    repo = get_owned(user_id, repo_id, include_removed=True)
+    if not repo:
+        return {**none, "repository_id": repo_id}
+    root = repo.get("root_path") or ""
+    available = not repo.get("removed_at") and bool(root) and os.path.isdir(root)
+    return {
+        "repository_id": repo_id,
+        "repository_name": repo.get("name") or "",
+        "repository_available": available,
+    }
+
+
 def plan_detail(user_id: str, plan_id: str) -> dict | None:
     plan = get_owned_plan(user_id, plan_id)
     if not plan:
@@ -209,6 +235,7 @@ def plan_detail(user_id: str, plan_id: str) -> dict | None:
     progress = _progress(plan.get("session_id") or "")
     tasks = [serialize_plan_task(t) for t in progress["tasks"]]
     return {
+        **plan_folder(user_id, plan.get("repository_id")),
         "plan_id": plan["id"],
         "session_id": plan.get("session_id"),
         "chat_title": plan.get("chat_title") or "",
@@ -227,6 +254,45 @@ def plan_detail(user_id: str, plan_id: str) -> dict | None:
     }
 
 
+_PHASE_TEXT = {
+    "idle": "no steps saved",
+    "ready": "not built yet",
+    "implementing": "building now",
+    "blocked": "build stopped with blocked steps",
+    "complete": "build finished",
+}
+_MAX_STATUS_STEPS = 40
+
+
+def build_status_text(progress: dict) -> str:
+    """Build state and per-step status for a read result. Empty with no steps."""
+    tasks = progress.get("tasks") or []
+    if not tasks:
+        return ""
+    counts: dict[str, int] = {}
+    for t in tasks:
+        key = (t.get("status") or "pending")
+        counts[key] = counts.get(key, 0) + 1
+    tally = ", ".join(f"{n} {k}" for k, n in sorted(counts.items()))
+    phase = progress.get("phase") or "idle"
+    lines = [f"Build status: {_PHASE_TEXT.get(phase, phase)} ({tally})."]
+    for i, t in enumerate(tasks[:_MAX_STATUS_STEPS], 1):
+        target = one_line(t.get("filename"))
+        if t.get("symbol"):
+            target = f"{target} · {one_line(t.get('symbol'))}" if target else one_line(t.get("symbol"))
+        detail = one_line(t.get("detail") or t.get("title"))[:200]
+        note = one_line(t.get("result_summary"))[:160]
+        line = f"{i}. [{t.get('status') or 'pending'}] {target or 'step'}"
+        if detail:
+            line += f" — {detail}"
+        if note and (t.get("status") or "") in ("error", "blocked", "cancelled"):
+            line += f" (result: {note})"
+        lines.append(line)
+    if len(tasks) > _MAX_STATUS_STEPS:
+        lines.append(f"… {len(tasks) - _MAX_STATUS_STEPS} more steps")
+    return "\n".join(lines)
+
+
 def execute_plans_request(user_id: str, payload: dict) -> str:
     """Text the model sees. Unknown or foreign ids say 'No such plan'."""
     if not user_id:
@@ -237,7 +303,9 @@ def execute_plans_request(user_id: str, payload: dict) -> str:
         if not plan:
             return "No such plan."
         md = plan.get("markdown") or ""
-        return f"[{link_title(plan.get('title'))}](#plan/{plan['id']})\n\n{md}"
+        status = build_status_text(_progress(plan.get("session_id") or ""))
+        head = f"[{link_title(plan.get('title'))}](#plan/{plan['id']})\n\n"
+        return head + (status + "\n\n" if status else "") + md
     query = "" if action == "list" else str((payload or {}).get("query") or "")
     rows = list_user_plans(user_id, query, limit=10)
     if not rows:

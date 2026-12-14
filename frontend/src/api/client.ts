@@ -549,11 +549,17 @@ export const api = {
         title: string
         version: number | null
         missing_files: string[]
+        repository_id?: string
+        repository_name?: string
+        repository_available?: boolean
       }>(`/chat/plans/${encodeURIComponent(planId)}`),
-    continuePlan: (planId: string) =>
-      request<{ session_id: string; plan_id: string }>(
+    continuePlan: (planId: string, repositoryId?: string) =>
+      request<{ session_id: string; plan_id: string; repository_id: string | null }>(
         `/chat/plans/${encodeURIComponent(planId)}/continue`,
-        { method: 'POST' },
+        {
+          method: 'POST',
+          ...(repositoryId ? { body: JSON.stringify({ repository_id: repositoryId }) } : {}),
+        },
       ),
     exportPlan: async (sessionId: string, filename = 'plan.md', planId?: string) => {
       const query = planId

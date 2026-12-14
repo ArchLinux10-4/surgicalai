@@ -23,7 +23,7 @@ export function PlanDocument({ planId }: { planId: string }) {
   const meta = useAppStore((s) => s.planMeta[planId])
   const sessionId = meta?.sessionId || null
   const {
-    busy, downloading, continuing, build, stop, download, continueInNewChat,
+    busy, downloading, continuing, build, stop, download, continueInNewChat, continueHint, continueBlocked,
     planBuildError, orphaned, missingFiles, planTitle, planPhase, planTasks, planMarkdown, chatTitle,
     planVersion, planStatus, lastUpdate, lastUpdateAt,
   } = usePlanBuild(sessionId)
@@ -47,7 +47,7 @@ export function PlanDocument({ planId }: { planId: string }) {
         <PlanVersionChip version={planVersion} />
         <PlanStatusChip status={planStatus} />
         {orphaned ? (
-          <button type="button" className={PRIMARY_BTN} disabled={continuing} onClick={() => { void continueInNewChat() }}>
+          <button type="button" className={PRIMARY_BTN} disabled={continuing || continueBlocked} title={continueHint || undefined} onClick={() => { void continueInNewChat() }}>
             {continuing ? 'Moving…' : 'Continue in new chat'}
           </button>
         ) : null}
@@ -84,6 +84,7 @@ export function PlanDocument({ planId }: { planId: string }) {
             <p className="mt-3 text-[13px] text-muted">
               {chatTitle ? `"${chatTitle}" was deleted. ` : 'This plan\'s chat was deleted. '}
               Continue in a new chat, attach the files, then Build.
+              {continueHint ? ` ${continueHint}` : ''}
             </p>
           ) : null}
           {!orphaned && missingFiles.length > 0 ? (

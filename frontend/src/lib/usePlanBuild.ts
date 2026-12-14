@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../api/client'
 import { toast } from './toast'
 import { handleBuildEvent } from './planBuildAttach'
 import { canStartBuild } from './planBuildGate'
+import { continueNote, continueTarget } from './planContinueTarget'
 import { useAppStore } from '../stores/appStore'
 
 const buildControllers = new Map<string, AbortController>()
+const folderLookups = new Set<string>()
 
 export function buildInFlightSessions(): ReadonlySet<string> {
   return new Set(buildControllers.keys())
@@ -26,6 +28,30 @@ export function usePlanBuild(sessionId?: string | null) {
   const clearPlanBuildError = useAppStore((s) => s.clearPlanBuildError)
   const [downloading, setDownloading] = useState(false)
   const [continuing, setContinuing] = useState(false)
+  const repositories = useAppStore((s) => s.repositories)
+  const activeRepositoryId = useAppStore(
+    (s) => (s.sessions as any[]).find((x) => x.id === s.activeSessions)?.repository_id || null,
+  )
+  const folder = slice?.folder
+  const target = continueTarget(folder, activeRepositoryId, repositories)
+  const continueHint = orphaned ? continueNote(target) : ''
+
+  // A chat deleted while its plan was open never learned the plan's folder.
+  // Ask the server once; the deleted chat's folder was saved on the plan.
+  useEffect(() => {
+    if (!orphaned || !planId || !sid || folder !== undefined || folderLookups.has(planId)) return
+    folderLookups.add(planId)
+    api.chat.getPlan(planId).then((doc) => {
+      const cur = useAppStore.getState().plansBySession[sid]
+      if (!cur || cur.folder !== undefined) return
+      useAppStore.getState().setPlanSlice(sid, {
+        ...cur,
+        folder: doc.repository_id
+          ? { id: doc.repository_id, name: doc.repository_name || '', available: !!doc.repository_available }
+          : null,
+      })
+    }).catch(() => { folderLookups.delete(planId) })
+  }, [orphaned, planId, sid, folder])
 
   const busy = !!sid && (buildControllers.has(sid) || planPhase === 'implementing')
   const planBuildError = useAppStore((s) => (sid ? (s.planBuildErrorBySession[sid] || '') : ''))
@@ -114,9 +140,16 @@ export function usePlanBuild(sessionId?: string | null) {
 
   const continueInNewChat = async () => {
     if (!planId || continuing) return
+    if (target.kind === 'folder_unavailable') {
+      toast.error('Could not continue', continueNote(target))
+      return
+    }
     setContinuing(true)
     try {
-      const moved = await api.chat.continuePlan(planId)
+      const moved = await api.chat.continuePlan(
+        planId,
+        target.kind === 'active_chat_folder' ? target.repositoryId : undefined,
+      )
       const state = useAppStore.getState()
       state.rekeyPlanSlice(sid, moved.session_id)
       const sessions = await api.chat.getSessions()
@@ -132,6 +165,7 @@ export function usePlanBuild(sessionId?: string | null) {
 
   return {
     busy, downloading, continuing, build, stop, download, continueInNewChat,
+    continueHint, continueBlocked: target.kind === 'folder_unavailable',
     planBuildError, orphaned, missingFiles: slice?.missingFiles || [],
     planTitle, planPhase, planTasks, planMarkdown: slice?.markdown || '',
     chatTitle: slice?.chatTitle || '',

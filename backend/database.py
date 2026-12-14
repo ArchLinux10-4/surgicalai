@@ -733,6 +733,10 @@ def _init_sqlite():
     sp_cols = [row[1] for row in cur.execute("PRAGMA table_info(session_plans)").fetchall()]
     if sp_cols and "chat_title" not in sp_cols:
         cur.execute("ALTER TABLE session_plans ADD COLUMN chat_title TEXT DEFAULT ''")
+    # repository_id is snapshotted with chat_title when the chat is deleted, so
+    # "Continue in new chat" can reopen the plan's own folder.
+    if sp_cols and "repository_id" not in sp_cols:
+        cur.execute("ALTER TABLE session_plans ADD COLUMN repository_id TEXT")
 
     # debug_events — persistent pipeline debug log (survives deploys/restarts)
     cur.execute("""
@@ -1216,6 +1220,9 @@ def _init_postgres():
         """)
         conn.execute(
             "ALTER TABLE session_plans ADD COLUMN IF NOT EXISTS chat_title TEXT DEFAULT ''"
+        )
+        conn.execute(
+            "ALTER TABLE session_plans ADD COLUMN IF NOT EXISTS repository_id TEXT"
         )
         # debug_events — persistent pipeline debug log (survives deploys/restarts)
         conn.execute("""

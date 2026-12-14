@@ -1,9 +1,11 @@
 """Chat router — standard AI chat with file context."""
 import asyncio
+import os
 import uuid
 import json
 import time
-from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from typing import Optional
+from fastapi import APIRouter, Body, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from models.schemas import ChatRequest, NewSessionRequest, ChatSession
 from database import get_db, get_db_ctx, get_setting, set_setting, get_user_api_key, GLOBAL_MEMORY_KEY
@@ -1182,16 +1184,20 @@ def _preserve_plans_and_stop_build(conn, session_id: str) -> None:
     except Exception:
         pass
     row = conn.execute(
-        "SELECT user_id, title FROM chat_sessions WHERE id = ?", (session_id,),
+        "SELECT user_id, title, repository_id FROM chat_sessions WHERE id = ?", (session_id,),
     ).fetchone()
     if not row:
         return
     owner = (row["user_id"] or "") or None
+    # The folder is copied too, so a plan whose chat is gone can still be
+    # continued in the folder it was written for. A chat with no folder keeps
+    # whatever the plan already had.
     conn.execute(
         "UPDATE session_plans SET "
         "user_id = CASE WHEN COALESCE(user_id, '') = '' THEN ? ELSE user_id END, "
-        "chat_title = ? WHERE session_id = ?",
-        (owner, row["title"] or "", session_id),
+        "chat_title = ?, "
+        "repository_id = COALESCE(?, repository_id) WHERE session_id = ?",
+        (owner, row["title"] or "", (row["repository_id"] or "") or None, session_id),
     )
 
 
@@ -1457,12 +1463,21 @@ def get_plan(plan_id: str, request: Request):
 
 
 @router.post("/plans/{plan_id}/continue")
-def continue_plan_in_new_chat(plan_id: str, request: Request):
-    """Move an orphaned plan into a fresh chat so it can be built again."""
+def continue_plan_in_new_chat(
+    plan_id: str, request: Request, body: Optional[dict] = Body(default=None),
+):
+    """Move an orphaned plan into a fresh chat so it can be built again.
+
+    The new chat opens in the plan's own folder when it is still available.
+    A plan with no saved folder (its chat was deleted before folders were
+    saved) uses the optional body.repository_id, which the caller takes from
+    the chat the user is in. A saved folder that is gone is refused rather
+    than swapped for another one.
+    """
     user_id = get_request_user_id(request)
     if not user_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    from services.plan_search import get_owned_plan
+    from services.plan_search import get_owned_plan, plan_folder
     from services.plan_artifact import latest_plan_run
     plan = get_owned_plan(user_id, plan_id)
     if not plan:
@@ -1476,16 +1491,43 @@ def continue_plan_in_new_chat(plan_id: str, request: Request):
     latest = latest_plan_run(old)
     if latest and latest["phase"] == "implementing":
         raise HTTPException(status_code=409, detail="Plan is still building")
+    folder = plan_folder(user_id, plan.get("repository_id"))
+    repo_id: Optional[str] = None
+    if folder["repository_id"]:
+        if not folder["repository_available"]:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "repo_unavailable",
+                    "message": (
+                        f'This plan was written for "{folder["repository_name"] or "its folder"}", '
+                        "which is not open. Open that folder, then continue."
+                    ),
+                    "repository_id": folder["repository_id"],
+                    "repository_name": folder["repository_name"],
+                },
+            )
+        repo_id = folder["repository_id"]
+    else:
+        asked = str((body or {}).get("repository_id") or "").strip()
+        if asked:
+            from services.repositories import get_owned
+            chosen = get_owned(user_id, asked)
+            root = (chosen or {}).get("root_path") or ""
+            if not chosen or not root or not os.path.isdir(root):
+                raise HTTPException(status_code=404, detail="Repository not found")
+            repo_id = asked
     new_id = str(uuid.uuid4())
     title = ("Plan: " + (plan.get("title") or "Plan"))[:80]
     with get_db_ctx() as conn:
         conn.execute(
-            "INSERT INTO chat_sessions (id, title, model, user_id) VALUES (?, ?, ?, ?)",
-            (new_id, title, get_setting("architect_model", "gpt-4.1"), user_id),
+            "INSERT INTO chat_sessions (id, title, model, user_id, repository_id) VALUES (?, ?, ?, ?, ?)",
+            (new_id, title, get_setting("architect_model", "gpt-4.1"), user_id, repo_id),
         )
         conn.execute(
-            "UPDATE session_plans SET session_id = ?, chat_title = '' WHERE id = ?",
-            (new_id, plan_id),
+            "UPDATE session_plans SET session_id = ?, chat_title = '', "
+            "repository_id = COALESCE(?, repository_id) WHERE id = ?",
+            (new_id, repo_id, plan_id),
         )
         conn.execute(
             "UPDATE session_plan_revisions SET session_id = ? WHERE plan_id = ?",
@@ -1496,7 +1538,20 @@ def continue_plan_in_new_chat(plan_id: str, request: Request):
             (new_id, old),
         )
         conn.commit()
-    return {"session_id": new_id, "plan_id": plan_id}
+    if repo_id:
+        # Same GitHub target a normal new chat in this folder gets. Best effort:
+        # the plan is already moved, so a failure here must not undo it.
+        try:
+            from services.repositories import get_owned
+            from services.github_natural_tag import set_session_target_if_empty
+            repo = get_owned(user_id, repo_id)
+            if repo and repo.get("github_owner") and repo.get("github_repo") and repo.get("default_branch"):
+                set_session_target_if_empty(
+                    new_id, repo["github_owner"], repo["github_repo"], repo["default_branch"],
+                )
+        except Exception:
+            pass
+    return {"session_id": new_id, "plan_id": plan_id, "repository_id": repo_id}
 
 
 @router.post("/plans/implement")

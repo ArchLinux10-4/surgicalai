@@ -105,7 +105,7 @@ export function TodoRow({ task, phase, change }: { task: PlanTask; phase: string
 
 export function PlanCard({ sessionId, defaultDocOpen = false }: { sessionId: string | null; defaultDocOpen?: boolean }) {
   const {
-    busy, downloading, continuing, build, stop, download, continueInNewChat,
+    busy, downloading, continuing, build, stop, download, continueInNewChat, continueHint, continueBlocked,
     planBuildError, orphaned, missingFiles, planTitle, planPhase, planTasks, planMarkdown, chatTitle,
     planVersion, planStatus, lastUpdate, lastUpdateAt,
   } = usePlanBuild(sessionId)
@@ -139,7 +139,7 @@ export function PlanCard({ sessionId, defaultDocOpen = false }: { sessionId: str
         ) : null}
         <span className="flex-1" />
         {orphaned ? (
-          <button type="button" className={PRIMARY_BTN} disabled={continuing} onClick={() => { void continueInNewChat() }}>
+          <button type="button" className={PRIMARY_BTN} disabled={continuing || continueBlocked} title={continueHint || undefined} onClick={() => { void continueInNewChat() }}>
             {continuing ? 'Moving…' : 'Continue in new chat'}
           </button>
         ) : null}
@@ -177,6 +177,7 @@ export function PlanCard({ sessionId, defaultDocOpen = false }: { sessionId: str
           <p className="mt-1.5 text-[12px] text-muted leading-snug">
             {chatTitle ? `"${chatTitle}" was deleted. ` : 'This plan\'s chat was deleted. '}
             Continue in a new chat, attach the files, then Build.
+            {continueHint ? ` ${continueHint}` : ''}
           </p>
         ) : null}
         {!orphaned && missingFiles.length > 0 ? (
