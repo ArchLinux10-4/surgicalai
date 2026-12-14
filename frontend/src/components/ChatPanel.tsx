@@ -1225,6 +1225,9 @@ export function ChatPanel() {
   // downgrades to a normal single-pass edit instead of multi-agent tasks.
   const agentRequiresClaudeForCurrentModel =
     effectiveMode === 'agent' && currentModelProvider === 'openai'
+  // Parses every diff card in the chat. Keep it out of the render path: typing re-renders this
+  // component on every keystroke, and doing this per message made long edit chats unusable.
+  const supersededKeys = useMemo(() => supersededKeysByMessage(messages), [messages])
   const architectModels = useMemo(
     () => availableModels.filter((m) => m.role === 'architect'),
     [availableModels],
@@ -3419,7 +3422,7 @@ export function ChatPanel() {
         ) : (
           <div ref={contentRef} className="min-h-full flex flex-col justify-end py-2">
             {messages.map((msg, i) => (
-              <Message key={msg.id || i} msg={msg} sessionId={msg.session_id || activeSessions || ''} onRetryWithQA={stableSend} supersededKey={supersededKeysByMessage(messages)[msg.id] || ''} order={view === 'plan' ? 'cursor' : 'stack'} />
+              <Message key={msg.id || i} msg={msg} sessionId={msg.session_id || activeSessions || ''} onRetryWithQA={stableSend} supersededKey={supersededKeys[msg.id] || ''} order={view === 'plan' ? 'cursor' : 'stack'} />
             ))}
             {resumableRun && resumableRun.sid === activeSessions && !isStreaming && (
               <div className="mx-3 mb-2 flex items-center justify-between gap-3 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 animate-slide-up">
