@@ -11,7 +11,13 @@ import type { QAResult } from '../types'
 
 const MACHINE = new Set(['tsc', 'structural', 'plan_incomplete', 'plan_noop'])
 
-export type ApplyGateKind = 'allowed' | 'hard_stop' | 'ack_required'
+/**
+ * `pending`: the review has not finished, so there is nothing to judge yet.
+ * Applying now would apply code the reviewer has not read and the builder has
+ * not had a chance to fix. Only returned when the caller says the card is
+ * still being reviewed AND this change has no result yet.
+ */
+export type ApplyGateKind = 'allowed' | 'hard_stop' | 'ack_required' | 'pending'
 
 export interface ApplyGate {
   kind: ApplyGateKind
@@ -74,7 +80,13 @@ function reasonLabels(sources: string[]): string[] {
   return labels
 }
 
-export function getApplyGate(qa: QAResult | null | undefined): ApplyGate {
+export function getApplyGate(
+  qa: QAResult | null | undefined,
+  opts?: { qaPending?: boolean },
+): ApplyGate {
+  if (!qa && opts?.qaPending) {
+    return { kind: 'pending', sources: [], machineVerified: false, reasons: ['Review in progress'] }
+  }
   if (!qa || qa.verdict !== 'blocked') {
     return { kind: 'allowed', sources: [], machineVerified: false, reasons: [] }
   }

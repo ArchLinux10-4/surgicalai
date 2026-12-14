@@ -833,9 +833,14 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   const pendingChanges = realChanges.filter((c: any) => !applied[c.id] && !skipped[c.id])
   // Selected = pending + checked + not apply-locked (hard-stop / unacked LLM)
   const qaFor = (c: any) => liveNotes[c.id] || c.qa_result
+  // While the review is running a change has no result yet. That is not
+  // "allowed": the reviewer has not read it and the builder may still fix it.
+  const gateFor = (c: any) => getApplyGate(qaFor(c), { qaPending: qaStatus === 'pending' })
+  const reviewPending = pendingChanges.some((c: any) => gateFor(c).kind === 'pending')
   const selectedChanges = pendingChanges.filter((c: any) => {
     if (!checked[c.id]) return false
-    const gate = getApplyGate(qaFor(c))
+    const gate = gateFor(c)
+    if (gate.kind === 'pending') return false
     if (gate.kind === 'ack_required' && !llmAck[c.id]) return false
     return true
   })
@@ -888,7 +893,12 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
     // Defense in depth — never apply machine hard-stops or unacked LLM blocks
     // even if UI state desyncs.
     for (const ch of selectedChanges) {
-      const gate = getApplyGate(qaFor(ch))
+      const gate = gateFor(ch)
+      if (gate.kind === 'pending') {
+        clientLog('qa_apply_rejected_review_pending', { filename, changeId: ch.id }, sessionId)
+        toast.error('Wait for the review to finish before applying.')
+        return
+      }
       if (gate.kind === 'ack_required' && !llmAck[ch.id]) {
         clientLog('qa_apply_rejected_needs_ack', {
           filename, changeId: ch.id, sources: gate.sources,
@@ -1444,13 +1454,13 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
               data-apply-btn
               disabled={selectedChanges.length === 0 || applying}
               className="flex items-center gap-1 px-2.5 py-1 bg-success/15 text-success border border-success/30 rounded-lg text-[11px] font-semibold hover:bg-success/25 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-              title={selectedChanges.length === 0 ? 'No changes selected — expand to review checkboxes' : `Apply ${selectedChanges.length} selected change${selectedChanges.length !== 1 ? 's' : ''}`}
+              title={reviewPending && selectedChanges.length === 0 ? 'Review in progress — you can apply once it finishes' : selectedChanges.length === 0 ? 'No changes selected — expand to review checkboxes' : `Apply ${selectedChanges.length} selected change${selectedChanges.length !== 1 ? 's' : ''}`}
             >
               <CheckCircle sx={{ fontSize: 12 }} />
               {applying
                 ? (applyProgress?.label || 'Applying…')
                 : selectedChanges.length === 0
-                  ? 'Apply'
+                  ? (reviewPending ? 'Checking…' : 'Apply')
                   : `Apply ${selectedChanges.length}`}
             </button>
           )}
@@ -1480,9 +1490,9 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
 
           {realChanges.map((change: any, idx: number) => {
             const shownQa = qaFor(change)
-            const gate = getApplyGate(shownQa)
+            const gate = gateFor(change)
             const acked = Boolean(llmAck[change.id])
-            const applyLocked = gate.kind === 'ack_required' && !acked
+            const applyLocked = (gate.kind === 'ack_required' && !acked) || gate.kind === 'pending'
             const isApplied = applied[change.id]
             const isSkipped = !isApplied && skipped[change.id]
             const isChecked = checked[change.id] && !applyLocked && !isSkipped
@@ -1508,7 +1518,9 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
                         onChange={() => toggleCheck(change.id)}
                         className="w-4 h-4 cursor-pointer accent-emerald-500 disabled:opacity-40"
                         title={
-                          gate.kind === 'hard_stop'
+                          gate.kind === 'pending'
+                            ? 'Review in progress — you can apply once it finishes'
+                            : gate.kind === 'hard_stop'
                             ? 'Machine-verified QA block — fix or Retry with QA'
                             : gate.kind === 'ack_required' && !acked
                               ? 'Acknowledge the LLM QA finding below to enable Apply'
@@ -1722,13 +1734,13 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
                   onClick={handleApplySelected}
                   disabled={selectedChanges.length === 0 || applying}
                   className="flex items-center gap-1.5 px-4 py-1.5 bg-success/15 text-success border border-success/30 rounded-lg text-[12px] font-semibold hover:bg-success/25 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  title={selectedChanges.length === 0 ? 'No changes selected — check at least one above' : `Apply ${selectedChanges.length} selected change${selectedChanges.length !== 1 ? 's' : ''}`}
+                  title={reviewPending && selectedChanges.length === 0 ? 'Review in progress — you can apply once it finishes' : selectedChanges.length === 0 ? 'No changes selected — check at least one above' : `Apply ${selectedChanges.length} selected change${selectedChanges.length !== 1 ? 's' : ''}`}
                 >
                   <CheckCircle sx={{ fontSize: 12 }} />
                   {applying
                     ? (applyProgress?.label || 'Applying...')
                     : selectedChanges.length === 0
-                      ? 'Nothing selected'
+                      ? (reviewPending ? 'Checking…' : 'Nothing selected')
                       : `Apply Selected (${selectedChanges.length})`
                   }
                 </button>
