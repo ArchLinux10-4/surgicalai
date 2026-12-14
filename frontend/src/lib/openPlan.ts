@@ -42,6 +42,9 @@ export async function openPlanById(planId: string): Promise<boolean> {
     orphaned: doc.orphaned,
     chat_title: doc.chat_title,
     missing_files: doc.missing_files,
+    repository_id: doc.repository_id,
+    repository_name: doc.repository_name,
+    repository_available: doc.repository_available,
   }))
   const result = useAppStore.getState().openPlanTab(doc.plan_id)
   if (result === 'full') {

@@ -116,3 +116,16 @@ test('sliceFromPayload hydrates an orphan', () => {
   assert.equal(slice.planId, 'p')
   assert.equal(slice.sessionId, 's9')
 })
+
+test('sliceFromPayload carries the folder a deleted chat saved', () => {
+  const slice = sliceFromPayload('s9', {
+    plan_id: 'p', markdown: '# K', phase: 'ready', orphaned: true, tasks: [],
+    repository_id: 'r1', repository_name: 'alpha', repository_available: true,
+  })
+  assert.deepEqual(slice.folder, { id: 'r1', name: 'alpha', available: true })
+})
+
+test('sliceFromPayload has no folder when none was saved', () => {
+  const slice = sliceFromPayload('s9', { plan_id: 'p', markdown: '# K', phase: 'ready', tasks: [], repository_id: '' })
+  assert.equal(slice.folder, null)
+})

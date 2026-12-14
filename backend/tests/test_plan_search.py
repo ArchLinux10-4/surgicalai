@@ -289,3 +289,184 @@ def test_implement_orphan_is_chat_deleted(env):
     )
     assert r.status_code == 409
     assert r.json()["detail"]["code"] == "chat_deleted"
+
+
+# ── Continue in new chat keeps the plan's folder ─────────────────────────
+
+def _repo(db, user_id, path, removed=False):
+    rid = str(uuid.uuid4())
+    with db.get_db_ctx() as conn:
+        conn.execute(
+            "INSERT INTO repositories (id, user_id, name, root_path, auto_apply, removed_at) "
+            "VALUES (?, ?, ?, ?, 0, ?)",
+            (rid, user_id, os.path.basename(str(path)) or "repo", str(path),
+             "2026-01-01" if removed else None),
+        )
+        conn.commit()
+    return rid
+
+
+def _session_in(db, user_id, title, repo_id):
+    sid = _session(db, user_id, title)
+    with db.get_db_ctx() as conn:
+        conn.execute("UPDATE chat_sessions SET repository_id = ? WHERE id = ?", (repo_id, sid))
+        conn.commit()
+    return sid
+
+
+def _new_chat_repo(db, session_id):
+    with db.get_db_ctx() as conn:
+        return conn.execute(
+            "SELECT repository_id FROM chat_sessions WHERE id = ?", (session_id,)
+        ).fetchone()["repository_id"]
+
+
+def test_delete_snapshots_the_folder_onto_the_plan(env, tmp_path):
+    db, client = env["db"], env["client"]
+    repo = _repo(db, "user-a", tmp_path)
+    sid = _session_in(db, "user-a", "In folder", repo)
+    plan_id = _plan(db, sid, "user-a", "Scoped", "# Scoped\n")
+    client.delete(f"/api/chat/sessions/{sid}", headers={"X-Test-User": "user-a"})
+    with db.get_db_ctx() as conn:
+        saved = conn.execute(
+            "SELECT repository_id FROM session_plans WHERE id = ?", (plan_id,)
+        ).fetchone()["repository_id"]
+    assert saved == repo
+
+
+def test_delete_without_a_folder_keeps_an_existing_snapshot(env, tmp_path):
+    db, client = env["db"], env["client"]
+    repo = _repo(db, "user-a", tmp_path)
+    sid = _session(db, "user-a", "No folder")
+    plan_id = _plan(db, sid, "user-a", "Keep", "# Keep\n")
+    with db.get_db_ctx() as conn:
+        conn.execute("UPDATE session_plans SET repository_id = ? WHERE id = ?", (repo, plan_id))
+        conn.commit()
+    client.delete(f"/api/chat/sessions/{sid}", headers={"X-Test-User": "user-a"})
+    with db.get_db_ctx() as conn:
+        saved = conn.execute(
+            "SELECT repository_id FROM session_plans WHERE id = ?", (plan_id,)
+        ).fetchone()["repository_id"]
+    assert saved == repo
+
+
+def test_continue_reopens_the_plans_own_folder(env, tmp_path):
+    db, client = env["db"], env["client"]
+    repo = _repo(db, "user-a", tmp_path)
+    other = _repo(db, "user-a", tmp_path / "other")
+    sid = _session_in(db, "user-a", "In folder", repo)
+    plan_id = _plan(db, sid, "user-a", "Scoped", "# Scoped\n")
+    client.delete(f"/api/chat/sessions/{sid}", headers={"X-Test-User": "user-a"})
+
+    detail = client.get(f"/api/chat/plans/{plan_id}", headers={"X-Test-User": "user-a"}).json()
+    assert detail["repository_id"] == repo
+    assert detail["repository_available"] is True
+
+    # The caller's active folder must not override the plan's own folder.
+    r = client.post(
+        f"/api/chat/plans/{plan_id}/continue",
+        json={"repository_id": other},
+        headers={"X-Test-User": "user-a"},
+    )
+    assert r.status_code == 200
+    assert r.json()["repository_id"] == repo
+    assert _new_chat_repo(db, r.json()["session_id"]) == repo
+
+
+def test_continue_refuses_when_the_plans_folder_is_gone(env, tmp_path):
+    db, client = env["db"], env["client"]
+    removed = _repo(db, "user-a", tmp_path, removed=True)
+    sid = _session_in(db, "user-a", "Gone", removed)
+    plan_id = _plan(db, sid, "user-a", "Scoped", "# Scoped\n")
+    client.delete(f"/api/chat/sessions/{sid}", headers={"X-Test-User": "user-a"})
+
+    r = client.post(f"/api/chat/plans/{plan_id}/continue", headers={"X-Test-User": "user-a"})
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "repo_unavailable"
+    with db.get_db_ctx() as conn:
+        still = conn.execute(
+            "SELECT session_id FROM session_plans WHERE id = ?", (plan_id,)
+        ).fetchone()["session_id"]
+        chats = conn.execute("SELECT COUNT(*) AS c FROM chat_sessions").fetchone()["c"]
+    assert still == sid
+    assert chats == 0
+
+
+def test_continue_refuses_when_the_folder_is_missing_on_disk(env, tmp_path):
+    db, client = env["db"], env["client"]
+    repo = _repo(db, "user-a", tmp_path / "deleted-dir")
+    sid = _session_in(db, "user-a", "Missing", repo)
+    plan_id = _plan(db, sid, "user-a", "Scoped", "# Scoped\n")
+    client.delete(f"/api/chat/sessions/{sid}", headers={"X-Test-User": "user-a"})
+    detail = client.get(f"/api/chat/plans/{plan_id}", headers={"X-Test-User": "user-a"}).json()
+    assert detail["repository_available"] is False
+    r = client.post(f"/api/chat/plans/{plan_id}/continue", headers={"X-Test-User": "user-a"})
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "repo_unavailable"
+
+
+def test_continue_old_plan_uses_the_callers_folder(env, tmp_path):
+    db, client = env["db"], env["client"]
+    mine = _repo(db, "user-a", tmp_path)
+    sid = _session(db, "user-a", "Old, no folder saved")
+    plan_id = _plan(db, sid, "user-a", "Legacy", "# Legacy\n")
+    client.delete(f"/api/chat/sessions/{sid}", headers={"X-Test-User": "user-a"})
+    r = client.post(
+        f"/api/chat/plans/{plan_id}/continue",
+        json={"repository_id": mine},
+        headers={"X-Test-User": "user-a"},
+    )
+    assert r.status_code == 200
+    assert _new_chat_repo(db, r.json()["session_id"]) == mine
+
+
+def test_continue_old_plan_rejects_a_foreign_folder(env, tmp_path):
+    db, client = env["db"], env["client"]
+    theirs = _repo(db, "user-b", tmp_path)
+    sid = _session(db, "user-a", "Old")
+    plan_id = _plan(db, sid, "user-a", "Legacy", "# Legacy\n")
+    client.delete(f"/api/chat/sessions/{sid}", headers={"X-Test-User": "user-a"})
+    r = client.post(
+        f"/api/chat/plans/{plan_id}/continue",
+        json={"repository_id": theirs},
+        headers={"X-Test-User": "user-a"},
+    )
+    assert r.status_code == 404
+    with db.get_db_ctx() as conn:
+        assert conn.execute("SELECT COUNT(*) AS c FROM chat_sessions").fetchone()["c"] == 0
+
+
+def test_continue_old_plan_without_a_folder_is_unchanged(env):
+    db, client = env["db"], env["client"]
+    sid = _session(db, "user-a", "Old")
+    plan_id = _plan(db, sid, "user-a", "Legacy", "# Legacy\n")
+    client.delete(f"/api/chat/sessions/{sid}", headers={"X-Test-User": "user-a"})
+    r = client.post(f"/api/chat/plans/{plan_id}/continue", headers={"X-Test-User": "user-a"})
+    assert r.status_code == 200
+    assert r.json()["repository_id"] is None
+    assert _new_chat_repo(db, r.json()["session_id"]) is None
+
+
+# ── Agents can read built state and steps ────────────────────────────────
+
+def test_read_shows_build_status_and_steps_to_agents(env):
+    from services.plan_search import execute_plans_request
+    from services.plan_hits import plan_hits_from_text
+    db = env["db"]
+    sid = _session(db, "user-a", "Chat")
+    plan_id = _plan(db, sid, "user-a", "Status", "# Status\n\nBody text.\n", filename="app.py", status="done")
+    out = execute_plans_request("user-a", {"action": "read", "plan_id": plan_id})
+    assert out.startswith(f"[Status](#plan/{plan_id})\n\n")
+    assert "Build status: build finished (1 done)." in out
+    assert "1. [done] app.py" in out
+    assert out.rstrip().endswith("Body text.")
+    assert [h["id"] for h in plan_hits_from_text(out)] == [plan_id]
+
+
+def test_read_says_not_built_for_a_ready_plan(env):
+    from services.plan_search import execute_plans_request
+    db = env["db"]
+    sid = _session(db, "user-a", "Chat")
+    plan_id = _plan(db, sid, "user-a", "Ready", "# Ready\n", status="pending")
+    out = execute_plans_request("user-a", {"action": "read", "plan_id": plan_id})
+    assert "Build status: not built yet (1 pending)." in out

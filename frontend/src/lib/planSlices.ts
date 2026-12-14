@@ -1,6 +1,7 @@
 /** One plan document per chat session. Events never touch another session's slice. */
 
 import type { PlanPhase, PlanTask } from '../types'
+import type { PlanFolder } from './planContinueTarget.ts'
 import { asPlanStatus, noteFromPlanEvent, type PlanStatus, type PlanUpdateNote } from './planUpdateNote.ts'
 
 export interface PlanSlice {
@@ -15,6 +16,8 @@ export interface PlanSlice {
   orphaned: boolean
   chatTitle: string
   missingFiles: string[]
+  /** Folder a deleted chat's plan was written for. Absent for plans with none saved. */
+  folder?: PlanFolder | null
   /** Live stage while a Plan turn runs (reviewing, updating, saving). Null otherwise. */
   status: PlanStatus | null
   /** What the most recent Plan turn did to the plan, from the server. */
@@ -33,6 +36,9 @@ export interface PlanPayload {
   orphaned?: boolean
   chat_title?: string
   missing_files?: string[]
+  repository_id?: string | null
+  repository_name?: string | null
+  repository_available?: boolean | null
 }
 
 export function emptyPlanSlice(sessionId: string): PlanSlice {
@@ -180,6 +186,13 @@ export function sliceFromPayload(sessionId: string, payload: PlanPayload | null 
     orphaned: !!payload.orphaned,
     chatTitle: payload.chat_title || '',
     missingFiles: Array.isArray(payload.missing_files) ? payload.missing_files : [],
+    folder: payload.repository_id
+      ? {
+          id: payload.repository_id,
+          name: payload.repository_name || '',
+          available: !!payload.repository_available,
+        }
+      : null,
   }
 }
 
