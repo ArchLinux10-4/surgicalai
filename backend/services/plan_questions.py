@@ -6,7 +6,7 @@ answer arrives as an ordinary next Plan turn — no server-side pause state.
 
 Limits are enforced here, by structure, not by prompt:
 
-* at most ``MAX_QUESTIONS`` questions and ``MAX_OPTIONS`` options each;
+* at most ``MAX_QUESTIONS`` questions, each with 2 to ``MAX_OPTIONS`` options;
 * one round per prompt (``questions_allowed`` is False on the turn that
   answers a question turn, and while a plan is being implemented);
 * any malformed fence parses to ``None`` so the caller falls back to the
@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MAX_QUESTIONS = 5
 MAX_OPTIONS = 3
+MIN_OPTIONS = 2
 MAX_QUESTION_CHARS = 200
 MAX_LABEL_CHARS = 60
 MAX_DESC_CHARS = 140
@@ -123,8 +124,9 @@ def parse_plan_questions(text: str) -> list[dict] | None:
                 "description": opt.description,
                 "recommended": recommended,
             })
-        # Exactly three model-written choices. Skip and free text are UI controls.
-        if len(options) != MAX_OPTIONS:
+        # Three model-written choices is the ask; a genuine two-way choice is
+        # kept rather than silently dropped. Skip and free text are UI controls.
+        if len(options) < MIN_OPTIONS:
             continue
         options.sort(key=lambda o: 0 if o["recommended"] else 1)
         out.append({
@@ -176,23 +178,33 @@ def questions_allowed(session_id: str) -> bool:
 
 _BLOCK_ALLOWED = (
     "\n\n[PLAN QUESTIONS]\n"
-    "Default: do NOT ask. Read the attached code, the conversation and the "
-    "project memory first, make the most reasonable assumption, and list it "
-    "under `## Assumptions` in the plan.\n"
-    "Ask a clarifying question ONLY if ALL of these are true:\n"
-    "1. The answer changes which files, architecture or user-visible "
-    "behaviour the plan touches.\n"
-    "2. It cannot be found in the attached files, the conversation or the "
-    "memory.\n"
-    "3. A wrong guess would waste real work.\n"
-    "Never ask about style, naming, whether to proceed, anything the user "
-    "already stated, or anything you can decide yourself.\n"
-    "Limits: at most 5 questions (prefer 1). Each question is self-contained "
-    "and under 200 characters, with exactly 3 mutually exclusive, concrete "
-    "options; put the option you recommend first with \"recommended\": true. "
-    "Do not add \"Other\" or \"Skip\" options — the UI provides free text and "
-    "skip.\n"
-    "Output contract — reply with EITHER:\n"
+    "You can ask the user questions before you plan. This is a real feature "
+    "of the app: your questions appear as an interactive card above the "
+    "message box. Each question shows your options as clickable choices "
+    "(the recommended one first), plus a Skip button and a box for a typed "
+    "answer. The user's answers come back as their next message, and then "
+    "you write the plan.\n"
+    "ASK when the answer would change what the plan builds or which files it "
+    "touches, and it is not already in the attached files, the conversation "
+    "or the project memory. This is common for:\n"
+    "- a new app, page or feature where the stack, scope or key behaviour is "
+    "not stated (for example \"make a password generator\" with no language, "
+    "options or look given);\n"
+    "- a vague or broad goal with several reasonable readings;\n"
+    "- two or more incompatible designs, and a wrong guess would waste real "
+    "work.\n"
+    "Do not ask about style, naming, colours, whether to proceed, anything "
+    "the user already said, or anything the code answers. If you can decide "
+    "it yourself, decide and list it under `## Assumptions` in the plan.\n"
+    "When in doubt on a new or open-ended request, ask. Ask first, plan "
+    "second; do not write a plan full of guesses the user could have settled "
+    "in one click.\n"
+    "Limits: 1 to 3 questions is typical, 5 at most. Each question is "
+    "self-contained and under 200 characters, with exactly 3 mutually "
+    "exclusive, concrete options; put the option you recommend first with "
+    "\"recommended\": true. Do not add \"Other\" or \"Skip\" options, the "
+    "UI provides free text and skip.\n"
+    "Output contract. Reply with EITHER:\n"
     "(A) the plan, ending with the ```implementation_plan fence; OR\n"
     "(B) one short sentence, then a single ```plan_questions fence and "
     "nothing after it. No plan, no steps, no implementation_plan fence in "
@@ -208,10 +220,7 @@ _BLOCK_ALLOWED = (
     "/search endpoint\", \"description\": \"Adds routes/search.py and a "
     "router entry\"}, {\"label\": \"Client-side filter\", \"description\": "
     "\"Filters the list already loaded\"}]}]}\n"
-    "```\n"
-    "Worth asking: two incompatible designs that change which files the plan "
-    "edits. Not worth asking: variable naming or button colour — decide, then "
-    "state the assumption."
+    "```"
 )
 
 _BLOCK_CLOSED = (
