@@ -2356,21 +2356,27 @@ def _apply_file_level_insertion(change_shells, idx, anchor, insert):
     if _count > 1:
         return (False, f"anchor_ambiguous_{_count}_occurrences")
 
+    # A later round that re-sends a function an earlier round already inserted
+    # is a REWRITE of it. Drop the earlier copy first, or both ship and the
+    # reviewer keeps blocking on the old one (sandbox S6, two rounds).
+    _supersede_correction_insertions(change_shells[idx], _top_level_names(insert))
+
     _op = {"find": anchor, "replace": anchor + "\n" + insert}
     change_shells[idx].setdefault("_extra_ops", []).append(_op)
 
     # Surface the companion insertion in the change diff (mirror Path 2b).
+    _diff_text = ""
     try:
-        change_shells[idx]["diff"] = (
-            (change_shells[idx].get("diff") or "")
-            + "\n"
+        _diff_text = (
+            "\n"
             + _make_diff(
                 anchor, anchor + "\n" + insert,
                 f"{change_shells[idx]['symbol'].name} (file-level insertion companion)"
             )
         )
+        change_shells[idx]["diff"] = (change_shells[idx].get("diff") or "") + _diff_text
     except Exception:
-        pass
+        _diff_text = ""
 
     # Make re-QA aware the companion insertion ships with this change (so it
     # does not re-block on the same missing import it just added). The reviewer
@@ -2378,15 +2384,76 @@ def _apply_file_level_insertion(change_shells, idx, anchor, insert):
     # corrected function), a truncated note hides the fixed line and re-review
     # judges code it cannot see. 8000 chars fits a whole corrected
     # function and is still bounded for prompt size.
+    _note_text = ""
     try:
-        change_shells[idx]["same_run"] = (
-            (change_shells[idx].get("same_run") or "")
-            + "\n  \u2022 [file-level insertion companion in "
+        _note_text = (
+            "\n  \u2022 [file-level insertion companion in "
             + f"{change_shells[idx]['filename']}] applied together with this change:\n"
             + "    AFTER ANCHOR: " + anchor[:300].replace("\n", "\n    ") + "\n"
             + "    INSERT:       " + insert[:8000].replace("\n", "\n    ")
         )
+        change_shells[idx]["same_run"] = (change_shells[idx].get("same_run") or "") + _note_text
     except Exception:
-        pass
+        _note_text = ""
+
+    # Remember what this insertion added so a later round can replace it.
+    change_shells[idx].setdefault("_corr_inserts", []).append({
+        "op": _op,
+        "names": _top_level_names(insert),
+        "diff_text": _diff_text,
+        "note_text": _note_text,
+    })
 
     return (True, "ok")
+
+
+# Top-level definitions only (column 0): a nested helper that happens to share a
+# name with another insert's helper must not make them look like the same code.
+_TOP_LEVEL_DEF = re.compile(
+    r"^(?:export\s+(?:default\s+)?)?(?:async\s+)?"
+    r"(?:def|class|function|const|let|var)\s+([A-Za-z_$][\w$]*)",
+    re.M,
+)
+
+
+def _top_level_names(code: str) -> set:
+    return set(_TOP_LEVEL_DEF.findall(code or ""))
+
+
+def _supersede_correction_insertions(change_shell: dict, new_names: set, find: str = "") -> list:
+    """Remove earlier CORRECTION ops that the new correction rewrites.
+
+    An earlier op is replaced when it defines any of ``new_names`` (an insert
+    re-sending the same function) or when it replaced the same ``find`` text
+    (a file-level replacement re-targeting the same lines).
+
+    Only ops queued by an earlier correction round are candidates (the original
+    edit's own ops are never touched). An insertion with no top-level
+    definition, such as an import line, is never replaced: nothing says a new
+    insert rewrites it. Returns the removed records.
+    """
+    if not new_names and not find:
+        return []
+    removed = []
+    keep = []
+    for rec in change_shell.get("_corr_inserts") or []:
+        if (rec.get("names") and rec["names"] & new_names) or (find and rec.get("find") == find):
+            removed.append(rec)
+        else:
+            keep.append(rec)
+    if not removed:
+        return []
+    for rec in removed:
+        ops = change_shell.get("_extra_ops") or []
+        change_shell["_extra_ops"] = [o for o in ops if o is not rec["op"]]
+        for key, text_key in (("diff", "diff_text"), ("same_run", "note_text")):
+            text = rec.get(text_key) or ""
+            current = change_shell.get(key) or ""
+            if text and text in current:
+                change_shell[key] = current.replace(text, "", 1)
+    change_shell["_corr_inserts"] = keep
+    _dlog("correction_insert_superseded",
+          symbol=getattr(change_shell.get("symbol"), "name", ""),
+          replaced=[sorted(r.get("names") or []) for r in removed],
+          new_names=sorted(new_names))
+    return removed

@@ -1797,8 +1797,32 @@
    "names": [
     "_apply_file_level_insertion"
    ],
-   "hash": "0d6590b2cb8d9df66b5a7e5399f9d35f0d9dbc1ca4d8d4278b146a37f3d25c02",
+   "hash": "72b06ebcf6713f02247a51f00b8981c6b52cac8d3268d68b1c2faeeca6c1f02b",
    "lineno": 11508
+  },
+  {
+   "kind": "Assign",
+   "names": [
+    "_TOP_LEVEL_DEF"
+   ],
+   "hash": "7a1d5bf60063a5d7f32f2649251b771c9e043ad6e73f4f65975ccc599d08b569",
+   "lineno": 11599
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_top_level_names"
+   ],
+   "hash": "0eb0b26eec6315021a1382719d1798575ef5c203edc9a1dd8a20dc58128c7269",
+   "lineno": 11606
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_supersede_correction_insertions"
+   ],
+   "hash": "4e7aeb798a78203e27f922d0827c14874054a5a05684d61934700d08906646cd",
+   "lineno": 11610
   },
   {
    "kind": "AsyncFunctionDef",
@@ -1806,7 +1830,7 @@
     "_retry_truncated_edit"
    ],
    "hash": "4a3b3e8fe655466795f84ec071bd72baf91f8d4a4335392cf318d3a119020af0",
-   "lineno": 11742
+   "lineno": 11810
   },
   {
    "kind": "AsyncFunctionDef",
@@ -1814,7 +1838,7 @@
     "_retry_truncated_newfile"
    ],
    "hash": "911068c5cbbf125576bee013ed8378158d4611f08328c0d96a77a7c4649545fa",
-   "lineno": 11864
+   "lineno": 11932
   },
   {
    "kind": "ClassDef",
@@ -1822,7 +1846,7 @@
     "_PlanSymbolNotFound"
    ],
    "hash": "f1f3a6c69c54ed14527c6abebc9ef561a17d1d2274347dfae1a6d7641649944a",
-   "lineno": 11968
+   "lineno": 12036
   },
   {
    "kind": "ClassDef",
@@ -1830,7 +1854,7 @@
     "_PlanStepTimeout"
    ],
    "hash": "f97ed6737fedd72ee08adb35f1184534268ef82f1759b6c440d41b673aa17754",
-   "lineno": 11972
+   "lineno": 12040
   },
   {
    "kind": "AsyncFunctionDef",
@@ -1838,7 +1862,7 @@
     "_execute_single_new_file"
    ],
    "hash": "28bfa40bb24bf8d92bdf6c967fd4721c9abb5ce3cb2d830b64f1d3c84e970405",
-   "lineno": 11976
+   "lineno": 12044
   },
   {
    "kind": "AsyncFunctionDef",
@@ -1846,15 +1870,15 @@
     "_execute_single_edit"
    ],
    "hash": "525be20be32501e87e73f6fd6f5326392fab97c8e9096a330e2a7279e9cd4288",
-   "lineno": 12056
+   "lineno": 12124
   },
   {
    "kind": "AsyncFunctionDef",
    "names": [
     "run_natural_pipeline_stream"
    ],
-   "hash": "d52858105aed366ad5eb0f29b4562366a932cba9c06fda950c6be24f0f69437f",
-   "lineno": 12411
+   "hash": "6e2550e01a73496a30e85f9def05a246f59819b7758a3277b71856bcfc70634e",
+   "lineno": 12479
   },
   {
    "kind": "Assign",
@@ -1862,7 +1886,7 @@
     "SURGEON_TOOLS_ANTHROPIC"
    ],
    "hash": "c9c98f49bebb3014d4c638218c2fbc7909a6a0cec3e7b7f309775b9024cfba11",
-   "lineno": 25482
+   "lineno": 25564
   },
   {
    "kind": "Assign",
@@ -1870,7 +1894,7 @@
     "SURGEON_TOOLS_OPENAI"
    ],
    "hash": "e3107866b047d323e8146f38bf5f30c5b43eb939c176e6f6fded1cef3b6b6fdf",
-   "lineno": 25532
+   "lineno": 25614
   },
   {
    "kind": "Assign",
@@ -1878,7 +1902,7 @@
     "AGENTIC_TOOLS_V2"
    ],
    "hash": "01fc7ecc0f6a8b63bba1a3ecd1a03885299e96befa2eda4c77b3321a226dfb89",
-   "lineno": 25595
+   "lineno": 25677
   },
   {
    "kind": "Try",
@@ -1887,7 +1911,7 @@
     "_ARCH_SEARCH_TOOLS_EXT"
    ],
    "hash": "29f811d87a956b0634cf69c4177bc2f6ec6b768d40a6a76839bca6002ea07670",
-   "lineno": 25688
+   "lineno": 25770
   },
   {
    "kind": "Assign",
@@ -1895,7 +1919,7 @@
     "AGENTIC_TOOLS_V2"
    ],
    "hash": "911b3563470ffcf0004bb1b6c348d46fcf0e76239a04012e2e3ac130fa3bc223",
-   "lineno": 25694
+   "lineno": 25776
   },
   {
    "kind": "Try",
@@ -1904,7 +1928,7 @@
     "_GH_CTX_TOOLS_EXT"
    ],
    "hash": "b3250553b886ea77604b935d8ef8e528c1f294918e773c11e3a97e3417d42da1",
-   "lineno": 25702
+   "lineno": 25784
   },
   {
    "kind": "Assign",
@@ -1912,7 +1936,7 @@
     "_github_context_tools_flag"
    ],
    "hash": "6482a9a588cf35e6e94f90d7ae603e0da1b4f8af28f57c46f48de6c4e9244367",
-   "lineno": 25708
+   "lineno": 25790
   },
   {
    "kind": "If",
@@ -1920,7 +1944,7 @@
     "AGENTIC_TOOLS_V2"
    ],
    "hash": "e83a13644e7b8880df0e34ede9792ba041e1c9df4ed877ff7efe317ff91727d2",
-   "lineno": 25711
+   "lineno": 25793
   },
   {
    "kind": "Assign",
@@ -1928,7 +1952,7 @@
     "_P12_TOOLS"
    ],
    "hash": "e39fb11d0c2ba7d23f810a95fb7e5ed4ba8c288fe21e51c8008b7b8b6dae89f7",
-   "lineno": 25719
+   "lineno": 25801
   },
   {
    "kind": "Assign",
@@ -1936,7 +1960,7 @@
     "AGENTIC_TOOLS_V2"
    ],
    "hash": "5e95683ade3617354a685efdca2d2e583bb617884e5639a0dadf4c4e46fd0706",
-   "lineno": 25750
+   "lineno": 25832
   },
   {
    "kind": "Assign",
@@ -1944,7 +1968,7 @@
     "_P13_TOOLS"
    ],
    "hash": "b3b199bd835e983e4538ce0a6bfe4802fb27a78ee9c74ec184496024807b01ac",
-   "lineno": 25754
+   "lineno": 25836
   },
   {
    "kind": "Assign",
@@ -1952,7 +1976,7 @@
     "CORRECTION_TOOLS"
    ],
    "hash": "b66c1d808cf4a11181831e595d5970094329109ddb735309ce2b3bae277e8ba2",
-   "lineno": 25758
+   "lineno": 25840
   },
   {
    "kind": "FunctionDef",
@@ -1960,7 +1984,7 @@
     "_anthropic_to_openai_tools"
    ],
    "hash": "0cf2e931a0da1b31c09d474d69bf3b7293c406b2231df8d7f124dbb59f601977",
-   "lineno": 25819
+   "lineno": 25901
   },
   {
    "kind": "Assign",
@@ -1968,7 +1992,7 @@
     "AGENTIC_TOOLS_V2_OPENAI"
    ],
    "hash": "9f624d5de571728fc7abc0f5ebcd291250b1479fb21b0a9d2bd6a0e30e51e1f6",
-   "lineno": 25835
+   "lineno": 25917
   },
   {
    "kind": "Assign",
@@ -1976,7 +2000,7 @@
     "CORRECTION_TOOLS_OPENAI"
    ],
    "hash": "67cb1cfd7583e9d8814df31d0f4b48881f97cf8bec270273a7371185c185d8a2",
-   "lineno": 25838
+   "lineno": 25920
   },
   {
    "kind": "FunctionDef",
@@ -1984,7 +2008,7 @@
     "run_architect"
    ],
    "hash": "9b408a8297fabb89b3fc55fe5cdeb51e6f9f3b7bb1d7b2213fe084b675e19c18",
-   "lineno": 25958
+   "lineno": 26040
   },
   {
    "kind": "FunctionDef",
@@ -1992,7 +2016,7 @@
     "_extract_new_js_code"
    ],
    "hash": "28a95e744e1f85b1cdfcdcd96b433a7986be516e81d4333f734edcf62c2c45d9",
-   "lineno": 26163
+   "lineno": 26245
   },
   {
    "kind": "FunctionDef",
@@ -2000,7 +2024,7 @@
     "_is_script_injection_issue"
    ],
    "hash": "54afa23cdbd363e32fc0bc1f565c553300f355039923aedcd4a26eba8be6479b",
-   "lineno": 26200
+   "lineno": 26282
   },
   {
    "kind": "FunctionDef",
@@ -2008,7 +2032,7 @@
     "_find_script_close_line"
    ],
    "hash": "430e65945defe3966d16fc5d05d6aacad97a10669193acaa2a4528051a73b0e0",
-   "lineno": 26229
+   "lineno": 26311
   },
   {
    "kind": "FunctionDef",
@@ -2016,7 +2040,7 @@
     "_fetch_semantic_context"
    ],
    "hash": "10b545245840833c211b29fb3511677d611709a4b86dbe8f6c4ed1fba8cb6896",
-   "lineno": 26250
+   "lineno": 26332
   },
   {
    "kind": "FunctionDef",
@@ -2024,7 +2048,7 @@
     "run_surgeon"
    ],
    "hash": "30007910fa93b6c3e14d583e331712a0f46fc6e69a0eace5c10c998ab3e3afcf",
-   "lineno": 26391
+   "lineno": 26473
   },
   {
    "kind": "FunctionDef",
@@ -2032,7 +2056,7 @@
     "_build_claude_context"
    ],
    "hash": "289a294b6b5b1fe7456f590a6ec6fa4841bcffcb9c47286258594e9c82a049e2",
-   "lineno": 27258
+   "lineno": 27340
   },
   {
    "kind": "AsyncFunctionDef",
@@ -2040,7 +2064,7 @@
     "analyze_and_plan_stream"
    ],
    "hash": "9814b9ba81d76cc88a23e330befa304176346f123be9a35d24754f52794895c9",
-   "lineno": 27393
+   "lineno": 27475
   },
   {
    "kind": "FunctionDef",
@@ -2048,7 +2072,7 @@
     "analyze_multi_file"
    ],
    "hash": "1f31339dc715c044d14394fe86a4e9e0c8dd787548d2a73af6ce0a313dcbe85f",
-   "lineno": 28580
+   "lineno": 28662
   },
   {
    "kind": "FunctionDef",
@@ -2056,7 +2080,7 @@
     "run_impact_analysis"
    ],
    "hash": "779086f86ecfc35d2f0ef151fcb8dce7ac47aae8123b50d9a939c9b9bebdcc9e",
-   "lineno": 28716
+   "lineno": 28798
   },
   {
    "kind": "FunctionDef",
@@ -2064,7 +2088,7 @@
     "analyze_and_plan"
    ],
    "hash": "860d8494a73aba08ef5a9d24b1c820facc0ba35e3bfdf55c53957659522a4bdc",
-   "lineno": 28779
+   "lineno": 28861
   }
  ],
  "imports": [
@@ -3643,6 +3667,12 @@
   {
    "module": "snippet_apply",
    "name": "_plan_chain_splice_method",
+   "asname": null,
+   "level": 1
+  },
+  {
+   "module": "snippet_apply",
+   "name": "_supersede_correction_insertions",
    "asname": null,
    "level": 1
   },

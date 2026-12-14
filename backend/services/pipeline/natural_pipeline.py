@@ -154,6 +154,7 @@ from .snippet_apply import (
     _mw_window_content_gain,
     _mw_window_content_loss,
     _plan_chain_splice_method,
+    _supersede_correction_insertions,
     compose_symbol_edits,
     should_defer_no_fixes_for_collapse,
     should_try_path_l_linesplice,
@@ -11669,31 +11670,44 @@ async def run_natural_pipeline_stream(
                                     _flv_file, corrected_old
                                 )
                                 if _flv_ok and _flv_old and _flv_old not in _sym_code:
+                                    # A later round re-targeting the same text rewrites
+                                    # the earlier round's replacement; drop that one.
+                                    _supersede_correction_insertions(
+                                        change_shells[idx], set(), find=_flv_old)
                                     _flv_op = {"find": _flv_old, "replace": corrected_code}
                                     change_shells[idx].setdefault("_extra_ops", []).append(_flv_op)
                                     # Surface the companion edit in the change diff.
+                                    _flv_diff_text = ""
                                     try:
-                                        change_shells[idx]["diff"] = (
-                                            (change_shells[idx].get("diff") or "")
-                                            + "\n"
+                                        _flv_diff_text = (
+                                            "\n"
                                             + _make_diff(
                                                 _flv_old, corrected_code,
                                                 f"{change_shells[idx]['symbol'].name} (file-level companion)"
                                             )
                                         )
+                                        change_shells[idx]["diff"] = (
+                                            (change_shells[idx].get("diff") or "") + _flv_diff_text
+                                        )
                                     except Exception:
-                                        pass
+                                        _flv_diff_text = ""
                                     # Make re-QA aware the companion edit ships with
                                     # this change (otherwise it re-blocks on the same
                                     # missing import it just fixed).
-                                    change_shells[idx]["same_run"] = (
-                                        (change_shells[idx].get("same_run") or "")
-                                        + "\n  \u2022 [file-level companion edit in "
+                                    _flv_note_text = (
+                                        "\n  \u2022 [file-level companion edit in "
                                         + f"{change_shells[idx]['filename']}] applied together "
                                         "with this change:\n"
                                         + "    BEFORE: " + _flv_old[:300].replace("\n", "\n    ") + "\n"
                                         + "    AFTER:  " + corrected_code[:300].replace("\n", "\n    ")
                                     )
+                                    change_shells[idx]["same_run"] = (
+                                        (change_shells[idx].get("same_run") or "") + _flv_note_text
+                                    )
+                                    change_shells[idx].setdefault("_corr_inserts", []).append({
+                                        "op": _flv_op, "names": set(), "find": _flv_old,
+                                        "diff_text": _flv_diff_text, "note_text": _flv_note_text,
+                                    })
                                     _file_level_fixed = True
                                     if idx not in fixed_indices:
                                         fixed_indices.append(idx)
@@ -11851,7 +11865,8 @@ async def run_natural_pipeline_stream(
                                   had_fixes_array=isinstance(corrected_fixes, list),
                                   corrected_code_len=len(corrected_code) if corrected_code else 0,
                                   sym_code_len=len(_sym_code))
-                        elif accepted is None and _file_level_fixed:
+                        elif _file_level_fixed and (
+                                accepted is None or accepted == change_shells[idx]["new_code"]):
                             # Bug fix (session f10e5b33): symbol-level `accepted` stayed
                             # None because Path 2b's fix lands via _extra_ops, not
                             # `accepted` — but the file DID change. Without this branch
