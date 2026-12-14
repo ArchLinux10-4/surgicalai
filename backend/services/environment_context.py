@@ -12,6 +12,55 @@ from pathlib import Path
 from services.repositories import detect_git, repository_for_session
 
 
+_STATUS_FILE_CAP = 20
+_STATUS_LABELS = (
+    ("applied", "Applied to disk (saved, matches the chat)"),
+    ("pending", "Staged in the chat, not applied to disk yet"),
+    ("conflict", "Changed on disk since it was staged (Apply will ask the user)"),
+    ("missing", "Applied earlier but now missing from disk"),
+)
+
+
+def _file_status_lines(session_id: str) -> list[str]:
+    """Which edited or created files are really on disk right now.
+
+    Without this the agent only knows the generic rule that edits wait for
+    Apply, so after the user saved everything it still said nothing was on
+    disk. Only files this chat edited or created are listed; an unchanged
+    chat adds nothing.
+    """
+    try:
+        from database import get_db_ctx
+        from services.repo_apply import annotate_disk_state
+        with get_db_ctx() as conn:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT filename, repo_path, base_sha, content, origin, edited "
+                "FROM session_files WHERE session_id = ? AND COALESCE(repo_path, '') <> '' "
+                "AND (edited = 1 OR origin = 'created') ORDER BY filename",
+                (session_id,),
+            ).fetchall()]
+        rows = annotate_disk_state(session_id, rows)
+    except Exception:
+        return []
+    groups: dict[str, list[str]] = {key: [] for key, _ in _STATUS_LABELS}
+    for row in rows:
+        state = row.get("disk_state") or ""
+        if state in groups:
+            groups[state].append(row.get("repo_path") or row.get("filename") or "")
+    out: list[str] = []
+    for key, label in _STATUS_LABELS:
+        names = groups[key]
+        if not names:
+            continue
+        shown = ", ".join(names[:_STATUS_FILE_CAP])
+        if len(names) > _STATUS_FILE_CAP:
+            shown += f" and {len(names) - _STATUS_FILE_CAP} more"
+        out.append(f"{label}: {shown}")
+    if out:
+        out.insert(0, "File status (checked on disk just now; use this when asked what is saved or done):")
+    return out
+
+
 def environment_block(conn, session_id: str) -> str:
     """Stable identity and capabilities, plus the current branch on the last line.
 
@@ -93,6 +142,7 @@ def environment_block(conn, session_id: str) -> str:
             lines.append(f"Process #{seq}: {name}{extra}{url_bit}")
     except Exception:
         pass
+    lines.extend(_file_status_lines(session_id))
     if branch:
         lines.append(f"Current branch: {branch}. Call git_status for uncommitted changes.")
     return "\n".join(lines)
