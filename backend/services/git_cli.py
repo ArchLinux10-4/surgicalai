@@ -59,7 +59,7 @@ RESTORE_HINT = (
 )
 UNKNOWN_NOTE = (
     "That git command is not available. "
-    "Use status, diff, log, branch, switch, add, commit, push, pull, fetch, sync, discard, or gh pr."
+    "Use status, diff, log, branch, switch, add, commit, push, pull, fetch, sync, discard, gh pr, or gh release view and list."
 )
 MERGE_EDIT_NOTE = "Merge commands cannot be edited. Reject this and send a new command."
 REPEAT_STOP_NOTE = (
@@ -294,6 +294,8 @@ def _ok(command: str, level: str, title: str, target: str, argv: list[str], kind
 def _classify_gh(command: str, argv: list[str]) -> dict:
     if len(argv) >= 3 and argv[1] == "auth" and argv[2] == "status" and len(argv) == 3:
         return _ok(command, "read", "GitHub access", "", argv, "gh", "auth_status")
+    if len(argv) >= 3 and argv[1] == "release":
+        return _classify_gh_release(command, argv)
     if len(argv) < 3 or argv[1] != "pr":
         return _blank(command, UNKNOWN_NOTE, argv)
     action = argv[2]
@@ -335,6 +337,33 @@ def _classify_gh(command: str, argv: list[str]) -> dict:
             return _blank(command, "Choose one of --merge, --squash, or --rebase.", argv)
         return _ok(command, "merge", f"Merge pull request #{pos[0]}", pos[0], argv, "gh", "pr_merge")
     return _blank(command, UNKNOWN_NOTE, argv)
+
+
+_RELEASE_TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/+-]{0,99}$")
+_RELEASE_NOTE = "Only gh release view [TAG] and gh release list [--limit N] are available."
+
+
+def _classify_gh_release(command: str, argv: list[str]) -> dict:
+    """Read-only release lookups. Create, edit, delete, and upload stay unavailable."""
+    action = argv[2]
+    if action not in ("view", "list"):
+        return _blank(command, _RELEASE_NOTE, argv)
+    pos, flags, err = _gh_flags(argv[3:])
+    if err:
+        return _blank(command, err, argv)
+    if action == "view":
+        if set(flags) or len(pos) > 1:
+            return _blank(command, _RELEASE_NOTE, argv)
+        tag = pos[0] if pos else ""
+        if tag and (not _RELEASE_TAG.match(tag) or ".." in tag):
+            return _blank(command, "That release tag is not allowed.", argv)
+        return _ok(command, "read", "View a release", tag, argv, "gh", "release_view")
+    if set(flags) - {"--limit"} or pos:
+        return _blank(command, _RELEASE_NOTE, argv)
+    limit = str(flags.get("--limit") or "").strip()
+    if limit and (not limit.isdigit() or not 1 <= int(limit) <= 50):
+        return _blank(command, "gh release list --limit must be a number from 1 to 50.", argv)
+    return _ok(command, "read", "List releases", limit, argv, "gh", "release_list")
 
 
 def _gh_flags(argv: list[str]) -> tuple[list[str], dict, str]:
@@ -2433,6 +2462,51 @@ def _gh_parsed(argv: list[str]) -> tuple[str, list[str], dict]:
     return argv[2], pos, flags
 
 
+_RELEASE_NOTES_CAP = 1500
+_RELEASE_ASSETS_CAP = 20
+
+
+def _gh_release_list(gh_repo, limit: int = 20) -> str:
+    cap = limit if 1 <= limit <= 50 else 20
+    lines = []
+    for rel in gh_repo.get_releases():
+        flags = [name for name, on in (("draft", getattr(rel, "draft", False)), ("prerelease", getattr(rel, "prerelease", False))) if on]
+        when = getattr(rel, "published_at", None) or getattr(rel, "created_at", None)
+        stamp = when.strftime("%Y-%m-%d") if hasattr(when, "strftime") else ""
+        title = (getattr(rel, "title", "") or "").strip()
+        extra = f" ({', '.join(flags)})" if flags else ""
+        lines.append(" ".join(part for part in (str(rel.tag_name), title, stamp) if part) + extra)
+        if len(lines) >= cap:
+            break
+    return "\n".join(lines) if lines else "No releases."
+
+
+def _gh_release_view(gh_repo, tag: str) -> str:
+    rel = gh_repo.get_release(tag) if tag else gh_repo.get_latest_release()
+    when = getattr(rel, "published_at", None) or getattr(rel, "created_at", None)
+    stamp = when.strftime("%Y-%m-%d %H:%M UTC") if hasattr(when, "strftime") else ""
+    assets = list(getattr(rel, "assets", None) or [])
+    asset_lines = [
+        f"  {getattr(a, 'name', '')} ({int(getattr(a, 'size', 0) or 0)} bytes)"
+        for a in assets[:_RELEASE_ASSETS_CAP]
+    ]
+    if len(assets) > _RELEASE_ASSETS_CAP:
+        asset_lines.append(f"  ... and {len(assets) - _RELEASE_ASSETS_CAP} more")
+    body = (getattr(rel, "body", "") or "").strip()
+    if len(body) > _RELEASE_NOTES_CAP:
+        body = body[:_RELEASE_NOTES_CAP].rstrip() + " ... (notes cut)"
+    return "\n".join([
+        f"{rel.tag_name} {(getattr(rel, 'title', '') or '').strip()}".strip(),
+        f"draft: {bool(getattr(rel, 'draft', False))} prerelease: {bool(getattr(rel, 'prerelease', False))}"
+        + (f" published: {stamp}" if stamp else ""),
+        f"target: {getattr(rel, 'target_commitish', '')}",
+        "assets:" + ("" if asset_lines else " none"),
+        *asset_lines,
+        "notes: " + (body or "(none)"),
+        str(getattr(rel, "html_url", "") or ""),
+    ]).strip()
+
+
 def _run_gh(classified: dict, root: str, user_id: str, repo: dict | None, head: str, default: str) -> dict:
     owner, name = _github_coords(root, repo)
     if not owner or not name:
@@ -2452,6 +2526,11 @@ def _run_gh(classified: dict, root: str, user_id: str, repo: dict | None, head: 
         if action == "pr_list":
             raw_limit = str(flags.get("--limit") or "").strip()
             text = _gh_list(gh_repo, flags.get("--state") or "open", int(raw_limit) if raw_limit.isdigit() else 20)
+        elif action == "release_list":
+            raw_limit = str(flags.get("--limit") or "").strip()
+            text = _gh_release_list(gh_repo, int(raw_limit) if raw_limit.isdigit() else 20)
+        elif action == "release_view":
+            text = _gh_release_view(gh_repo, pos[0] if pos else "")
         elif action == "pr_view":
             text = _gh_view(gh_repo, pos[0] if pos else "", head)
         elif action == "pr_checks":
