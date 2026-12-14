@@ -754,22 +754,28 @@ async def _run_compaction_stream(session_id, user_id, out: dict):
     }) + "\n\n"
 
 
-@router.get("/sessions")
-def list_sessions(request: Request):
-    user_id = getattr(request.state, "user_id", None)
-    # Subqueries (not JOINs) keep message_count / file_count independent —
-    # a JOIN on both tables would multiply counts. file_count lets the sidebar
-    # bulk-delete confirm skip an N+1 of GET /files per selected chat.
-    _session_select = """
+# Subqueries (not JOINs) keep message_count / file_count independent —
+# a JOIN on both tables would multiply counts. file_count lets the sidebar
+# bulk-delete confirm skip an N+1 of GET /files per selected chat.
+_SESSION_SELECT = """
                 SELECT s.*,
                     (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS message_count,
                     (SELECT COUNT(*) FROM session_files f WHERE f.session_id = s.id) AS file_count
                 FROM chat_sessions s
     """
+# Fixed ownership predicates shared by the startup route. Only these constants
+# are interpolated into SQL; user values are always bound via `?`.
+_SESSION_SCOPE_USER = "(s.user_id = ? OR s.user_id IS NULL)"
+_SESSION_SCOPE_ALL = "1 = 1"
+
+
+@router.get("/sessions")
+def list_sessions(request: Request):
+    user_id = getattr(request.state, "user_id", None)
     with get_db_ctx() as conn:
         if user_id:
             rows = conn.execute(
-                _session_select
+                _SESSION_SELECT
                 + """
                 WHERE s.user_id = ? OR s.user_id IS NULL
                 ORDER BY s.updated_at DESC
@@ -779,13 +785,35 @@ def list_sessions(request: Request):
             ).fetchall()
         else:
             rows = conn.execute(
-                _session_select
+                _SESSION_SELECT
                 + """
                 ORDER BY s.updated_at DESC
                 LIMIT 50
             """
             ).fetchall()
     return [dict(r) for r in rows]
+
+
+@router.get("/sessions/startup")
+def get_startup_session(request: Request, last_session_id: str = ""):
+    """Session to restore on app start: last_session_id if the caller can access
+    it, otherwise their most recently updated session, otherwise None."""
+    user_id = getattr(request.state, "user_id", None)
+    scope = _SESSION_SCOPE_USER if user_id else _SESSION_SCOPE_ALL
+    scope_params = (user_id,) if user_id else ()
+    with get_db_ctx() as conn:
+        row = None
+        if last_session_id:
+            row = conn.execute(
+                f"{_SESSION_SELECT} WHERE s.id = ? AND {scope} LIMIT 1",
+                (last_session_id, *scope_params),
+            ).fetchone()
+        if row is None:
+            row = conn.execute(
+                f"{_SESSION_SELECT} WHERE {scope} ORDER BY s.updated_at DESC LIMIT 1",
+                scope_params,
+            ).fetchone()
+    return {"session": dict(row) if row else None}
 
 
 @router.get("/sessions/{session_id}/cost")
