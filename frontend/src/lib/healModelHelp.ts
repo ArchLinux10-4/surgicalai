@@ -53,6 +53,12 @@ export const HEAL_MODEL_ROWS: HealModelRow[] = [
     then: 'gpt-4.1',
     role: 'qa_openai_fallback',
   },
+  {
+    job: 'Correction without a Claude key',
+    detail: 'Writes the fix for OpenAI-only users (Grok users keep their Grok model)',
+    model: 'gpt-5.6-terra',
+    role: 'qa_correction_openai',
+  },
 ]
 
 /** model_roles.json key that holds the `then` model for a row, when it has one. */

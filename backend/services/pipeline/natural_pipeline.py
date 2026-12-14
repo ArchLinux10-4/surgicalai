@@ -160,6 +160,49 @@ from .snippet_apply import (
     should_try_path_l_linesplice,
 )
 
+
+def _qa_heal_correction_model(aclient, arch_model: str) -> str:
+    """Model that writes the fix in the QA heal loop.
+
+    Claude when the user has an Anthropic client. Without one (an OpenAI-only
+    or Grok-only user) the loop used to skip its fix call entirely and leave
+    the blocked code on the card, so use the user's Grok model for a Grok
+    architect and the OpenAI correction role otherwise.
+    """
+    if aclient is not None:
+        return model_for("qa_correction")
+    if _is_grok_model(arch_model):
+        return arch_model
+    return model_for("qa_correction_openai")
+
+
+async def _qa_heal_correction_call(aclient, *, arch_model: str, user_id: str,
+                                   session_id: str, **claude_kwargs):
+    """The fix call of the QA heal loop, on whichever provider the user has.
+
+    With a Claude client this is exactly ``_stream_and_collect(aclient, ...)``.
+    Without one it goes to the Grok or GPT correction helper, which return a
+    message-shaped object (``.content`` blocks with ``.text``), so callers read
+    the reply the same way. ``claude_kwargs`` carries Claude-only arguments
+    (thinking, effort); the fallback helpers take only model, system and
+    messages.
+    """
+    if aclient is not None:
+        return await _stream_and_collect(aclient, **claude_kwargs)
+    common = dict(
+        model=claude_kwargs["model"], desired_text_tokens=12000,
+        system=claude_kwargs["system"], messages=claude_kwargs["messages"],
+        chat_create=_chat_create, dlog=_dlog, get_setting=get_setting,
+        session_id=session_id, user_id=user_id,
+    )
+    if _is_grok_model(arch_model):
+        from services.grok_correction import safe_grok_correction_call
+        return await safe_grok_correction_call(
+            _get_client_for_model(arch_model, user_id, session_id=session_id), **common)
+    from services.gpt_correction import safe_gpt_correction_call
+    return await safe_gpt_correction_call(_get_client(user_id), **common)
+
+
 async def _retry_truncated_edit(
     aclient,
     arch_model: str,
@@ -1223,7 +1266,7 @@ async def run_natural_pipeline_stream(
                 aclient = None
                 _dlog("natural_gpt_no_anthropic_key",
                       session_id=session_id, user_id=user_id,
-                      note="corrections will be skipped")
+                      note="no Claude client: symbol and QA fixes use the GPT or Grok correction model")
             _dlog("natural_pipeline_gpt_mode",
                   model=arch_model, has_aclient=aclient is not None,
                   session_id=session_id, user_id=user_id)
@@ -10139,7 +10182,7 @@ async def run_natural_pipeline_stream(
             # Defined BEFORE the loop: every blocked idx may be deferred to
             # the multi-window path (continue), leaving the loop body never
             # executed — the tasks_created _dlog below still references it.
-            _correction_model = model_for("qa_correction")  # correction upgraded to Sonnet 5
+            _correction_model = _qa_heal_correction_model(aclient, arch_model)  # correction upgraded to Sonnet 5 (with a Claude key; see _qa_heal_correction_model)
             _corr_msgs_by_idx = {}  # Save per-correction messages for ReAct follow-ups
             _correction_window_info = {}  # Per-idx window info for windowed corrections
             _multi_window_pending = []   # Indices that need multi-window sequential correction
@@ -10639,8 +10682,9 @@ async def run_natural_pipeline_stream(
                 _cbt_effort_kw = _get_effort_kwargs(_correction_model)
                 correction_tasks.append((
                     idx,
-                    asyncio.create_task(_stream_and_collect(
+                    asyncio.create_task(_qa_heal_correction_call(
                         aclient,
+                        arch_model=arch_model, user_id=user_id, session_id=session_id,
                         model=_correction_model,
                         max_tokens=_max_output_tokens(_correction_model),
                         system=system_prompt,
@@ -11976,7 +12020,7 @@ async def run_natural_pipeline_stream(
                 _mw_all_ok = True
                 _mw_any_spliced = False   # Bug 3 fix: track partial success
                 _mw_hard_fail = False     # True on parse error / bounds — not on no_edit
-                _mw_correction_model = model_for("qa_correction")  # correction upgraded to Sonnet 5
+                _mw_correction_model = _qa_heal_correction_model(aclient, arch_model)  # correction upgraded to Sonnet 5 (with a Claude key; see _qa_heal_correction_model)
                 # ── Memory-parity fix (proven live: session 36118be1) ──────
                 # Multi-window history previously recorded ONLY qa_score +
                 # qa_summary — no code_preview, no specific guard-rejection
@@ -12287,8 +12331,9 @@ async def run_natural_pipeline_stream(
                         _mw_msgs = [{"role": "user", "content": _mw_prompt}]
                         _mw_text = ""
                         for _mw_react in range(2):
-                            _mw_task = asyncio.create_task(_stream_and_collect(
-                                aclient, model=_mw_correction_model,
+                            _mw_task = asyncio.create_task(_qa_heal_correction_call(
+                                aclient, arch_model=arch_model, user_id=user_id,
+                                session_id=session_id, model=_mw_correction_model,
                                 max_tokens=_max_output_tokens(_mw_correction_model), system=system_prompt,
                                 messages=_mw_msgs,
                                 **_mw_think_kw,

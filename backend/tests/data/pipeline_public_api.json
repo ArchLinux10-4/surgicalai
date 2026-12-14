@@ -844,6 +844,14 @@
   "type": "function",
   "signature": "(raw_text: str, session_id: str = '', user_id: str = '') -> dict"
  },
+ "_qa_heal_correction_call": {
+  "type": "function",
+  "signature": "(aclient, *, arch_model: str, user_id: str, session_id: str, **claude_kwargs)"
+ },
+ "_qa_heal_correction_model": {
+  "type": "function",
+  "signature": "(aclient, arch_model: str) -> str"
+ },
  "_raise_if_anthropic_credit_error": {
   "type": "function",
   "signature": "(exc: 'Exception', dlog=None, session_id: 'str' = '', user_id: 'str' = '') -> 'None'"

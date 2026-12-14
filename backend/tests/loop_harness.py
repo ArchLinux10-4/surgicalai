@@ -234,7 +234,10 @@ _MODELS = {
 }
 
 
-def _install(monkeypatch, rounds, family="claude", logs=None, settings=None):
+def _install(monkeypatch, rounds, family="claude", logs=None, settings=None,
+             client=None, has_anthropic_key=True):
+    """``client`` replaces the scripted fake for GPT/Grok; ``has_anthropic_key=False``
+    makes the pipeline see a user with no Anthropic key (so ``aclient`` is None)."""
     model = _MODELS[family]
     extra = dict(settings or {})
 
@@ -246,7 +249,12 @@ def _install(monkeypatch, rounds, family="claude", logs=None, settings=None):
         return "" if default is None else default
 
     monkeypatch.setattr(pipeline, "get_setting", _setting)
-    monkeypatch.setattr(pipeline, "_get_anthropic_key", lambda user_id="": "sk-test")
+    if has_anthropic_key:
+        monkeypatch.setattr(pipeline, "_get_anthropic_key", lambda user_id="": "sk-test")
+    else:
+        def _no_key(user_id=""):
+            raise ValueError("Anthropic API key not configured.")
+        monkeypatch.setattr(pipeline, "_get_anthropic_key", _no_key)
     monkeypatch.setattr(
         "services.github_natural_tag.natural_github_availability",
         lambda user_id, dlog=None: (False, []),
@@ -261,7 +269,7 @@ def _install(monkeypatch, rounds, family="claude", logs=None, settings=None):
         monkeypatch.setattr(pipeline, "AsyncAnthropic", lambda api_key=None: client)
         return client
 
-    client = _FakeOAIClient(rounds)
+    client = client or _FakeOAIClient(rounds)
     # Corrections still construct an Anthropic client. Give it an empty script
     # so a surprise call fails the test instead of hitting the network.
     monkeypatch.setattr(pipeline, "AsyncAnthropic", lambda api_key=None: _FakeClient([]))
@@ -289,9 +297,10 @@ def stub_local(monkeypatch, note="pm\n", run=True):
 async def _run(monkeypatch, user_request, rounds, is_agent_task=False,
                family="claude", logs=None, session_files=None,
                forced_edit_plan=None, plan_run_id=None, session_id="",
-               settings=None, user_id=""):
+               settings=None, user_id="", client=None, has_anthropic_key=True):
     client = _install(
         monkeypatch, rounds, family=family, logs=logs, settings=settings,
+        client=client, has_anthropic_key=has_anthropic_key,
     )
     events = await _collect(pipeline.run_natural_pipeline_stream(
         session_files=session_files or [],
