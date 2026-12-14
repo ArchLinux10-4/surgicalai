@@ -99,6 +99,7 @@ export const browserApi = {
   back: () => request<BrowserStatus>('/browser/back', { method: 'POST' }),
   forward: () => request<BrowserStatus>('/browser/forward', { method: 'POST' }),
   reload: () => request<BrowserStatus>('/browser/reload', { method: 'POST' }),
+  hardReload: () => request<BrowserStatus>('/browser/hard-reload', { method: 'POST' }),
   stopLoading: () => request<BrowserStatus>('/browser/stop-loading', { method: 'POST' }),
   pickMode: (on: boolean) => request<BrowserStatus>('/browser/pick-mode', json({ on })),
   console: (since = 0) => request<{ entries: ConsoleEntry[] }>(`/browser/console?since=${since}`),

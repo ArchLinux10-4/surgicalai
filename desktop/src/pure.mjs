@@ -178,6 +178,34 @@ export function captureCssWidth(args, bounds) {
   return undefined
 }
 
+/** A hard refresh clears the current site only (never the whole browser profile). */
+export function hardRefreshScope(url) {
+  try {
+    const u = new URL(String(url || ''))
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    return { origin: u.origin, host: u.hostname }
+  } catch {
+    return null
+  }
+}
+
+/** Cookies a page on `host` can see: host-only cookies and domain cookies, on any path or port. */
+export function cookiesForHost(cookies, host) {
+  const h = String(host || '').toLowerCase()
+  if (!h) return []
+  return (Array.isArray(cookies) ? cookies : []).filter((c) => {
+    const domain = String(c?.domain || '').toLowerCase().replace(/^\./, '')
+    if (!domain) return false
+    return h === domain || (c.domain.startsWith('.') && h.endsWith(`.${domain}`))
+  })
+}
+
+/** The URL Electron's cookies.remove needs to find this exact cookie. */
+export function cookieRemovalUrl(cookie) {
+  const domain = String(cookie?.domain || '').replace(/^\./, '')
+  return `${cookie?.secure ? 'https' : 'http'}://${domain}${cookie?.path || '/'}`
+}
+
 export function buildTabsPayload(tabs, active) {
   return tabs.map((t, i) => ({
     index: i,

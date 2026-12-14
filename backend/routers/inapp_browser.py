@@ -140,6 +140,15 @@ async def browser_reload():
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/hard-reload")
+async def browser_hard_reload():
+    _guard_local_only()
+    try:
+        return await active().hard_reload()
+    except BrowserError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.post("/tabs")
 async def browser_new_tab(body: TabBody | None = None):
     _guard_local_only()

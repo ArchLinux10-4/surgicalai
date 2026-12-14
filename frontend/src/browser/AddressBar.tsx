@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowBack, ArrowForward, Close, AdsClick, PhotoCamera, Refresh, Stop, Terminal, Tune } from '@mui/icons-material'
+import { ArrowBack, ArrowForward, Close, AdsClick, PhotoCamera, RestartAlt, Stop, Terminal, Tune } from '@mui/icons-material'
 import { browserApi } from './browserClient'
 import { useBrowserStore } from './browserStore'
+import { applyStatus } from './useBrowserSocket'
 import { VIEWPORTS, browserStrings } from './strings'
 import { useAppStore } from '../stores/appStore'
 import { fetchScreenshot } from './browserClient'
@@ -37,6 +38,32 @@ export function AddressBar({ onNavigate, onReload, previewActive = false }: Prop
   const [draft, setDraft] = useState(displayUrl)
   const [editing, setEditing] = useState(false)
   const [devicesOpen, setDevicesOpen] = useState(false)
+  const [hardBusy, setHardBusy] = useState(false)
+  const [hardNote, setHardNote] = useState<{ text: string; error: boolean } | null>(null)
+
+  useEffect(() => {
+    if (!hardNote) return
+    const timer = window.setTimeout(() => setHardNote(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [hardNote])
+
+  // While a page is loading the one button stops it; otherwise it hard refreshes (in Preview it reloads the frame).
+  const stopMode = loading && !previewActive
+
+  const hardRefresh = async () => {
+    if (hardBusy || previewActive || !displayUrl) return
+    let host = ''
+    try { host = new URL(displayUrl).hostname } catch { /* leave blank */ }
+    setHardBusy(true)
+    try {
+      applyStatus(await browserApi.hardReload())
+      setHardNote({ text: `Cleared cache and cookies${host ? ` for ${host}` : ''}`, error: false })
+    } catch (err: any) {
+      setHardNote({ text: err?.message || browserStrings.hardRefreshFailed, error: true })
+    } finally {
+      setHardBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (!editing) setDraft(displayUrl)
@@ -73,14 +100,17 @@ export function AddressBar({ onNavigate, onReload, previewActive = false }: Prop
         </button>
         <button
           type="button"
-          title={loading ? 'Stop' : 'Reload'}
+          title={stopMode ? 'Stop' : previewActive ? browserStrings.reloadPreview : !displayUrl ? browserStrings.hardRefreshBlank : browserStrings.hardRefresh}
+          aria-label={stopMode ? 'Stop' : previewActive ? 'Reload preview' : 'Hard refresh'}
+          disabled={!stopMode && (hardBusy || (!previewActive && !displayUrl))}
           onClick={() => {
-            if (loading && !previewActive) browserApi.stopLoading().catch(() => {})
-            else onReload()
+            if (stopMode) browserApi.stopLoading().catch(() => {})
+            else if (previewActive) onReload()
+            else void hardRefresh()
           }}
-          className="rounded-md p-1 text-muted hover:bg-overlay hover:text-ink"
+          className="rounded-md p-1 text-muted hover:bg-overlay hover:text-ink disabled:opacity-30"
         >
-          {loading ? <Stop sx={{ fontSize: 16 }} /> : <Refresh sx={{ fontSize: 16 }} />}
+          {stopMode ? <Stop sx={{ fontSize: 16 }} /> : <RestartAlt sx={{ fontSize: 16 }} />}
         </button>
         <form
           className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-border bg-base px-2 py-1"
@@ -198,6 +228,9 @@ export function AddressBar({ onNavigate, onReload, previewActive = false }: Prop
           <input type="checkbox" checked={reloadAfterApply} onChange={(ev) => useBrowserStore.getState().setReloadAfterApply(ev.target.checked)} />
           {browserStrings.reloadAfterApply}
         </label>
+        {hardNote && (
+          <span role="status" className={hardNote.error ? 'text-danger' : 'text-muted'}>{hardNote.text}</span>
+        )}
       </div>
       {loading && <div className="h-0.5 w-full overflow-hidden bg-accent/15"><div className="h-full w-1/3 animate-pulse bg-accent" /></div>}
     </div>

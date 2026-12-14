@@ -225,7 +225,8 @@ class NativeBrowser:
         await self._broadcast_nav()
         await self._broadcast({"type": "tabs", "tabs": self._tabs_payload()})
 
-    def status(self) -> dict:
+    def _sync_active_tab(self) -> None:
+        """Copy the active tab's fields into the cached ones that status() and nav events report."""
         tab = self._active_tab()
         if tab:
             self._url = str(tab.get("url") or "")
@@ -235,6 +236,9 @@ class NativeBrowser:
             self._loading = bool(tab.get("loading"))
             self._can_go_back = bool(tab.get("can_go_back"))
             self._can_go_forward = bool(tab.get("can_go_forward"))
+
+    def status(self) -> dict:
+        self._sync_active_tab()
         return {
             "enabled": browser_enabled(),
             "running": self.bridge.connected,
@@ -343,6 +347,9 @@ class NativeBrowser:
             return
 
     async def _broadcast_nav(self) -> None:
+        # Report the active tab as it is now. The cached fields only refreshed inside status(), so a
+        # new blank tab was announced with the previous tab's URL and the address bar kept showing it.
+        self._sync_active_tab()
         await self._broadcast({
             "type": "nav",
             "url": self._url,
@@ -384,6 +391,12 @@ class NativeBrowser:
     async def reload(self) -> dict:
         await self.ensure_started()
         await self.bridge.call("reload")
+        return self.status()
+
+    async def hard_reload(self) -> dict:
+        """Clear the HTTP cache and this site's cookies, then reload ignoring the cache."""
+        await self.ensure_started()
+        await self.bridge.call("hardReload", timeout=20.0)
         return self.status()
 
     async def stop_loading(self) -> dict:
