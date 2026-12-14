@@ -711,17 +711,26 @@ do_pull_flow() {
 
 publish_notes_prompt() {
   local notes
-  printf 'Release notes (Enter for default): '
-  read -r notes || notes=""
-  if [ -z "$notes" ]; then
-    notes="Mac release ${ST_VERSION}."
-  fi
+  while true; do
+    printf 'Release notes (required, users see them in Help → Check for Updates): '
+    read -r notes || { echo "No release notes given."; return 1; }
+    notes="$(printf '%s' "$notes" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    if [ -z "$notes" ]; then
+      echo "Release notes cannot be empty."
+      continue
+    fi
+    if printf '%s' "$notes" | grep -Eq '^Mac release [0-9]+\.[0-9]+\.[0-9]+\.?$'; then
+      echo "Say what changed, not just the version."
+      continue
+    fi
+    break
+  done
   PUBLISH_NOTES="$notes"
 }
 
 do_publish_script() {
   local pub_action="${1:-publish}"
-  publish_notes_prompt
+  publish_notes_prompt || return 1
   refresh_state
   decide "$pub_action"
   if [ "$DECIDE_ALLOW" -eq 0 ]; then
