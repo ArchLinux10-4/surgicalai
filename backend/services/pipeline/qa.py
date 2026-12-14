@@ -26,6 +26,41 @@ from .prompts import (
     QA_SYSTEM,
 )
 
+def _openai_qa_json(client, system: str, user: str, session_id: str = "") -> str:
+    """JSON QA verdict text from OpenAI: role ``qa_openai_fallback``, then ``qa_openai_failback``.
+
+    Used when there is no Anthropic key. The primary is a reasoning model, so
+    it goes through ``_chat_create`` (drops ``temperature``, sizes the budget).
+    An error or an empty reply (reasoning that ate the whole budget) moves on
+    to the failback; if every model fails the last error is raised so each
+    caller keeps its own skipped-verdict handling. Blocking: run in a thread.
+    """
+    models = []
+    for role in ("qa_openai_fallback", "qa_openai_failback"):
+        m = model_for(role)
+        if m and m not in models:
+            models.append(m)
+    last_err: Exception = ValueError("no OpenAI QA model configured")
+    for i, m in enumerate(models):
+        try:
+            resp = _chat_create(
+                client, model=m,
+                messages=[{"role": "system", "content": system},
+                          {"role": "user", "content": user}],
+                temperature=0.1, response_format={"type": "json_object"},
+                session_id=session_id,
+            )
+            text = (resp.choices[0].message.content or "").strip()
+            if not text:
+                raise ValueError(f"{m} returned an empty QA reply")
+            return text
+        except Exception as e:
+            last_err = e
+            _dlog("qa_openai_model_failed", model=m, error=str(e)[:200],
+                  next_model=models[i + 1] if i + 1 < len(models) else None)
+    raise last_err
+
+
 def _coerce_score(v):
     try:
         n = int(v)
@@ -319,19 +354,11 @@ async def run_qa_for_changes(
             _dlog("qa_for_changes_claude_fallback_to_gpt",
                   error=str(_qa_claude_err)[:200], model=model)
             try:
-                from services.api_retry import api_call_with_retry
+                import asyncio as _qa_asyncio
                 _dlog("qa_for_changes_gpt_fallback", user_id=user_id)
                 _qa_oai_client = _get_client(user_id)  # per-user key isolation
-                _qa_oai_resp = api_call_with_retry(lambda: _qa_oai_client.chat.completions.create(
-                    model=model_for("qa_openai_fallback"),
-                    messages=[
-                        {"role": "system", "content": _QA_SYSTEM},
-                        {"role": "user", "content": user_message},
-                    ],
-                    temperature=0.1,
-                    response_format={"type": "json_object"},
-                ))
-                raw_text = _qa_oai_resp.choices[0].message.content or ""
+                raw_text = await _qa_asyncio.to_thread(
+                    _openai_qa_json, _qa_oai_client, _QA_SYSTEM, user_message)
             except Exception as _qa_oai_err:
                 _dlog("qa_for_changes_both_failed",
                       claude_err=str(_qa_claude_err)[:200],
@@ -435,13 +462,8 @@ Run all 5 checks and return the JSON verdict."""
                 raw = "\n".join(lines[1:] if lines[-1].strip() != "```" else lines[1:-1])
         else:
             client = _get_client(user_id)
-            def _call():
-                return _chat_create(client, model=_model,
-                    messages=[{"role":"system","content":QA_CREATE_SYSTEM},
-                               {"role":"user","content":user_msg}],
-                    temperature=0.1, response_format={"type":"json_object"})
-            resp = await asyncio.to_thread(_call)
-            raw = resp.choices[0].message.content
+            raw = await asyncio.to_thread(
+                _openai_qa_json, client, QA_CREATE_SYSTEM, user_msg)
 
         data = json.loads(raw)
         return {
@@ -1059,20 +1081,8 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
         else:
             client = _get_client(user_id)
 
-            def _call():
-                return _chat_create(
-                    client,
-                    model=_qa_model,
-                    messages=[
-                        {"role": "system", "content": QA_SYSTEM},
-                        {"role": "user",   "content": user_msg},
-                    ],
-                    temperature=0.1,
-                    response_format={"type": "json_object"},
-                )
-
-            response = await asyncio.to_thread(_call)
-            _qa_raw_text = response.choices[0].message.content
+            _qa_raw_text = await asyncio.to_thread(
+                _openai_qa_json, client, QA_SYSTEM, user_msg, session_id)
             _dlog("qa_agent_raw_response",
                   session_id=session_id, filename=filename,
                   symbol=symbol_path, model=_qa_model,

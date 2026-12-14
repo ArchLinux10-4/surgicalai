@@ -15,6 +15,7 @@ import { AwsConnectModal, shortAwsCli } from './AwsConnectModal'
 import { McpPanel } from './McpPanel'
 import { RepositoryManager } from './Repositories'
 import { ProcessSettingsSection } from './ProcessSettingsSection'
+import { HealModelsHelp } from './HealModelsHelp'
 import MenuItem from '@mui/material/MenuItem'
 import MuiSelect from '@mui/material/Select'
 import { AttachMoney, BugReport, CheckCircle, ChevronRight, Close, Code, Computer, DarkMode, ErrorOutline, FactCheck, FolderOpen, GitHub, Group, InfoOutlined, Language, LightMode, Lock, Memory, Menu, OpenInNew, Psychology, Terminal, Tune, Visibility, VisibilityOff, VpnKey } from '@mui/icons-material';
@@ -944,7 +945,10 @@ export function SettingsModal() {
                     </div>
                   </label>
                   <div className="mt-2 flex items-center justify-between gap-3 border-t border-border/70 pt-2.5">
-                    <label htmlFor="settings-fix-rounds" className="text-sm font-medium text-ink">Automatic fix rounds</label>
+                    <span className="relative flex items-center gap-1">
+                      <label htmlFor="settings-fix-rounds" className="text-sm font-medium text-ink">Automatic fix rounds</label>
+                      <HealModelsHelp />
+                    </span>
                     <input
                       type="number"
                       id="settings-fix-rounds"
