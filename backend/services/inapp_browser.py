@@ -107,6 +107,22 @@ def normalize_url(raw: str) -> str:
     return url
 
 
+def cookies_for_host(cookies: list[dict], host: str) -> list[dict]:
+    """Cookies a page on `host` can see: host-only and domain cookies, any path. Never look-alike hosts."""
+    h = (host or "").lower()
+    if not h:
+        return []
+    out = []
+    for cookie in cookies or []:
+        raw = str(cookie.get("domain") or "").lower()
+        domain = raw.lstrip(".")
+        if not domain:
+            continue
+        if h == domain or (raw.startswith(".") and h.endswith("." + domain)):
+            out.append(cookie)
+    return out
+
+
 def rewrite_for_docker(url: str) -> tuple[str, str]:
     """Return (url the container opens, url shown in the address bar).
 
@@ -1053,6 +1069,27 @@ class BrowserSession:
         if self._pick_mode:
             await self.pick_mode(True)
         return self.status()
+
+    async def hard_reload(self) -> dict:
+        """Clear the HTTP cache and this site's cookies, then reload."""
+        await self.ensure_started()
+        cdp = self._cdp
+        host = (urlsplit(self._url).hostname or "") if self._url else ""
+        if cdp is not None:
+            try:
+                await cdp.send("Network.clearBrowserCache")
+                if host:
+                    jar = await cdp.send("Network.getAllCookies")
+                    for cookie in cookies_for_host(jar.get("cookies") or [], host):
+                        await cdp.send("Network.deleteCookies", {
+                            "name": cookie.get("name", ""),
+                            "domain": cookie.get("domain", ""),
+                            "path": cookie.get("path", "/"),
+                        })
+            except Exception as exc:
+                self._last_error = str(exc)
+                raise BrowserError(f"Could not clear the cache and cookies: {exc}") from exc
+        return await self.reload()
 
     async def stop_loading(self) -> dict:
         await self.ensure_started()

@@ -40,3 +40,12 @@ test('evaluate wraps the value in an object the bridge can carry', async () => {
   assert.deepEqual(await run('evaluate', { expression: '1+1' }), { value: 'ran:1+1:0' })
   assert.deepEqual(await run('evaluate', { expression: 'x', tab: 2 }), { value: 'ran:x:2' })
 })
+
+test('hardReload runs the tab method and always returns an object the bridge can carry', async () => {
+  const seen = []
+  const tabs = { active: 0, hardReload: async () => { seen.push('hardReload'); return { host: 'a.com', cookies: 2 } } }
+  const run = createCommandHandler(tabs)
+  assert.deepEqual(await run('hardReload', {}), { host: 'a.com', cookies: 2 })
+  assert.deepEqual(seen, ['hardReload'])
+  assert.deepEqual(await createCommandHandler({ active: 0, hardReload: async () => undefined })('hardReload', {}), {})
+})

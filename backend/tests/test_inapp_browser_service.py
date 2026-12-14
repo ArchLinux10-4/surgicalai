@@ -8,6 +8,7 @@ from services.inapp_browser import (
     _Tab,
     _launch_args,
     coalesce_continuous,
+    cookies_for_host,
     display_from_live_url,
     normalize_url,
     picked_node_from_payload,
@@ -573,3 +574,52 @@ def test_probe_frameable_unreachable():
     res = asyncio.run(_run())
     assert res["frameable"] is False
     assert res["reason"] == "unreachable"
+
+def test_cookies_for_host_matches_host_and_domain_cookies_only():
+    jar = [
+        {"name": "domain", "domain": ".example.com"},
+        {"name": "host", "domain": "app.example.com"},
+        {"name": "apex_only", "domain": "example.com"},
+        {"name": "other_site", "domain": "other.example.org"},
+        {"name": "lookalike", "domain": "notexample.com"},
+        {"name": "sibling", "domain": "www.example.com"},
+    ]
+    assert [c["name"] for c in cookies_for_host(jar, "app.example.com")] == ["domain", "host"]
+    assert [c["name"] for c in cookies_for_host(jar, "example.com")] == ["domain", "apex_only"]
+    assert cookies_for_host(jar, "") == []
+
+
+def test_hard_reload_clears_cache_and_only_this_sites_cookies_then_reloads():
+    class _Jar(_CDP):
+        async def send(self, method, params=None):
+            if method == "Network.getAllCookies":
+                self.calls.append((method, params or {}, 0))
+                return {"cookies": [
+                    {"name": "sid", "domain": ".example.com", "path": "/"},
+                    {"name": "keep", "domain": "other.org", "path": "/"},
+                ]}
+            return await super().send(method, params)
+
+    async def _run():
+        browser = BrowserSession()
+        cdp = _Jar(browser)
+        page = _NavPage(cdp)
+        browser._browser = object()
+        browser._tabs = [_Tab(page=page, cdp=cdp, main_frame_id="main-frame")]
+        browser._active = 0
+        browser._url = "https://app.example.com/x"
+        reloaded = []
+
+        async def fake_reload():
+            reloaded.append(True)
+            return {"ok": True}
+
+        browser.reload = fake_reload
+        out = await browser.hard_reload()
+        methods = [c[0] for c in cdp.calls]
+        assert "Network.clearBrowserCache" in methods
+        deleted = [c[1] for c in cdp.calls if c[0] == "Network.deleteCookies"]
+        assert deleted == [{"name": "sid", "domain": ".example.com", "path": "/"}]
+        assert reloaded == [True] and out == {"ok": True}
+
+    asyncio.run(_run())

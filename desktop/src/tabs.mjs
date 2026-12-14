@@ -4,6 +4,9 @@ import {
   captureCssWidth,
   clampBounds,
   cleanUserAgent,
+  cookieRemovalUrl,
+  cookiesForHost,
+  hardRefreshScope,
   isAllowedUrl,
   normalizeRect,
   partitionNameForUser,
@@ -363,6 +366,29 @@ export class TabManager {
     if (!tab) return
     if (hard) tab.view.webContents.reloadIgnoringCache()
     else tab.view.webContents.reload()
+  }
+
+  /** Clear the HTTP cache plus this site's cookies and service workers, then reload ignoring cache.
+   * Only the current site is touched; the rest of the browser profile stays signed in. */
+  async hardReload() {
+    const tab = this.activeTab()
+    const sess = this.browserSession
+    if (!tab || !sess) return { host: '', cookies: 0 }
+    const scope = hardRefreshScope(tab.url)
+    let cookies = 0
+    await sess.clearCache()
+    if (scope) {
+      const mine = cookiesForHost(await sess.cookies.get({}), scope.host)
+      for (const cookie of mine) {
+        try {
+          await sess.cookies.remove(cookieRemovalUrl(cookie), cookie.name)
+          cookies += 1
+        } catch { /* keep clearing the rest */ }
+      }
+      await sess.clearStorageData({ origin: scope.origin, storages: ['serviceworkers', 'cachestorage'] })
+    }
+    tab.view.webContents.reloadIgnoringCache()
+    return { host: scope?.host || '', cookies }
   }
 
   stop() {

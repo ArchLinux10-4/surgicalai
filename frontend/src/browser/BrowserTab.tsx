@@ -17,6 +17,7 @@ import { isLocalPreviewHost, normalizeUrl } from './input'
 import { useAppStore } from '../stores/appStore'
 import { streamSocketOpen, viewKind } from './browserView'
 import { takePending } from './pendingNavigate'
+import { nextRestore } from './lastUrlRestore'
 
 function previewOrigin(url: string): string {
   try {
@@ -31,6 +32,7 @@ export function BrowserTab() {
   const [bridgeGaveUp, setBridgeGaveUp] = useState(false)
   const [started, setStarted] = useState(false)
   const lastNonce = useRef(0)
+  const restoreHandled = useRef(false)
   const viewMode = useBrowserStore((s) => s.viewMode)
   const mode = useBrowserStore((s) => s.mode)
   const frameable = useBrowserStore((s) => s.frameable)
@@ -126,7 +128,10 @@ export function BrowserTab() {
   }, [pickMode, viewMode, displayUrl, kind])
 
   useEffect(() => {
-    if (kind !== 'native' || displayUrl) return
+    // Only when the panel first opens on a blank browser; a new tab opened later stays blank.
+    const step = nextRestore(kind, displayUrl, restoreHandled.current)
+    restoreHandled.current = step.handled
+    if (!step.restore) return
     const url = useBrowserStore.getState().lastUrl(useAppStore.getState().activeSessions)
     if (!url) return
     const normalized = normalizeUrl(url)

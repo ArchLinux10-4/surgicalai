@@ -315,3 +315,76 @@ def test_active_picks_native_only_when_connected():
     native.bridge._ws = object()
     assert mod.active() is native
     native.bridge._ws = None
+
+def test_new_blank_tab_is_announced_blank_not_with_the_previous_tabs_url():
+    """The address bar must stay empty in a new tab. nav events used to carry the old tab's URL."""
+    async def _run():
+        nb = NativeBrowser()
+        nb.bridge.bind(nb)
+        await nb._set_tabs([{"url": "https://a.com/", "display_url": "https://a.com/", "title": "A"}], 0)
+        nb.status()
+        q = nb.subscribe()
+        await nb._set_tabs([
+            {"url": "https://a.com/", "title": "A"},
+            {"url": "about:blank", "title": ""},
+        ], 1)
+        navs = []
+        while not q.empty():
+            ev = q.get_nowait()
+            if ev["type"] == "nav":
+                navs.append(ev)
+        assert navs and all(ev["display_url"] == "" for ev in navs)
+        assert nb.status()["display_url"] == ""
+
+    asyncio.run(_run())
+
+
+def test_switching_back_to_a_tab_announces_that_tabs_url():
+    async def _run():
+        nb = NativeBrowser()
+        nb.bridge.bind(nb)
+        tabs = [
+            {"url": "https://a.com/", "title": "A", "loading": False},
+            {"url": "about:blank", "title": ""},
+        ]
+        await nb._set_tabs(tabs, 1)
+        q = nb.subscribe()
+        await nb._set_tabs(tabs, 0)
+        navs = []
+        while not q.empty():
+            ev = q.get_nowait()
+            if ev["type"] == "nav":
+                navs.append(ev)
+        assert navs and navs[-1]["display_url"] == "https://a.com/"
+
+    asyncio.run(_run())
+
+
+def test_hard_reload_asks_the_desktop_shell_and_returns_status():
+    async def _run():
+        nb = NativeBrowser()
+        nb.bridge.bind(nb)
+        ws = _FakeWS()
+        await nb.bridge.attach(ws)
+        await nb._set_tabs([{"url": "https://a.com/", "display_url": "https://a.com/", "title": "A"}], 0)
+        task = asyncio.create_task(nb.hard_reload())
+        deadline = time.time() + 1
+        req = None
+        while time.time() < deadline and req is None:
+            await asyncio.sleep(0)
+            req = next((m for m in ws.sent if m.get("cmd") == "hardReload"), None)
+        assert req is not None
+        await nb.bridge.on_message({"id": req["id"], "ok": True, "result": {"host": "a.com", "cookies": 2}})
+        st = await asyncio.wait_for(task, timeout=1)
+        assert st["display_url"] == "https://a.com/"
+        await nb.bridge.detach(ws)
+
+    asyncio.run(_run())
+
+
+def test_hard_reload_without_the_desktop_shell_is_a_browser_error():
+    async def _run():
+        with pytest.raises(BrowserError):
+            await NativeBrowser().hard_reload()
+
+    asyncio.run(_run())

@@ -4,6 +4,9 @@ import {
   buildTabsPayload,
   clampBounds,
   cleanUserAgent,
+  cookieRemovalUrl,
+  cookiesForHost,
+  hardRefreshScope,
   isAllowedUrl,
   isGoogleAuthHost,
   normalizeRect,
@@ -142,4 +145,35 @@ test('buildTabsPayload', () => {
   assert.equal(payload[0].display_url, 'https://x')
   assert.equal(payload[0].can_go_back, true)
   assert.equal(payload[0].active, true)
+})
+
+test('hardRefreshScope covers only the current http(s) site', () => {
+  assert.deepEqual(hardRefreshScope('https://app.example.com/a?b=1'), { origin: 'https://app.example.com', host: 'app.example.com' })
+  assert.deepEqual(hardRefreshScope('http://127.0.0.1:5199/x'), { origin: 'http://127.0.0.1:5199', host: '127.0.0.1' })
+  assert.equal(hardRefreshScope('about:blank'), null)
+  assert.equal(hardRefreshScope('data:text/html,hi'), null)
+  assert.equal(hardRefreshScope(''), null)
+  assert.equal(hardRefreshScope('not a url'), null)
+})
+
+test('cookiesForHost matches host-only and domain cookies, never look-alikes or other sites', () => {
+  const jar = [
+    { name: 'domain', domain: '.example.com' },
+    { name: 'host', domain: 'app.example.com' },
+    { name: 'apex_only', domain: 'example.com' },
+    { name: 'other_site', domain: 'other.example.org' },
+    { name: 'lookalike', domain: 'notexample.com' },
+    { name: 'lookalike_dot', domain: '.evil-example.com' },
+    { name: 'sibling', domain: 'www.example.com' },
+  ]
+  assert.deepEqual(cookiesForHost(jar, 'app.example.com').map((c) => c.name), ['domain', 'host'])
+  assert.deepEqual(cookiesForHost(jar, 'example.com').map((c) => c.name), ['domain', 'apex_only'])
+  assert.deepEqual(cookiesForHost(jar, '').map((c) => c.name), [])
+  assert.deepEqual(cookiesForHost(null, 'example.com'), [])
+})
+
+test('cookieRemovalUrl rebuilds the URL a cookie lives at', () => {
+  assert.equal(cookieRemovalUrl({ domain: '.example.com', path: '/', secure: true }), 'https://example.com/')
+  assert.equal(cookieRemovalUrl({ domain: '127.0.0.1', path: '/admin', secure: false }), 'http://127.0.0.1/admin')
+  assert.equal(cookieRemovalUrl({ domain: 'a.com' }), 'http://a.com/')
 })

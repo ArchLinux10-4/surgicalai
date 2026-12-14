@@ -33,6 +33,7 @@ def test_every_route_404s_when_hosted(monkeypatch):
     _assert_404(lambda: asyncio.run(mod.browser_back()))
     _assert_404(lambda: asyncio.run(mod.browser_forward()))
     _assert_404(lambda: asyncio.run(mod.browser_reload()))
+    _assert_404(lambda: asyncio.run(mod.browser_hard_reload()))
     _assert_404(lambda: asyncio.run(mod.browser_stop_loading()))
     _assert_404(lambda: asyncio.run(mod.browser_pick_mode(mod.PickBody(on=True))))
     _assert_404(lambda: asyncio.run(mod.browser_console()))

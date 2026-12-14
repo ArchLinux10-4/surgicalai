@@ -22,6 +22,8 @@ export function createCommandHandler(tabs) {
       case 'reload':
         tabs.reload(!!args.hard)
         return {}
+      case 'hardReload':
+        return (await tabs.hardReload()) || {}
       case 'stop':
         tabs.stop()
         return {}
