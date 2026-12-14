@@ -544,3 +544,111 @@ def test_protected_path_and_monorepo_and_missing_tool(world, monkeypatch):
     missing = pp.status(sid3, "user-a", fid3)
     assert missing["reason"] == "missing_tool"
     assert missing["message"] == "Install Node.js to run project previews."
+
+
+# ── local https dev servers (mkcert / self-signed) ──────────────────────────
+
+def _make_cert(directory):
+    import shutil
+    import subprocess
+    openssl = shutil.which("openssl")
+    if not openssl:
+        pytest.skip("openssl is not installed")
+    cert, key = directory / "cert.pem", directory / "key.pem"
+    subprocess.run(
+        [openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+         "-subj", "/CN=localhost", "-keyout", str(key), "-out", str(cert)],
+        check=True, capture_output=True,
+    )
+    return cert, key
+
+
+def _https_server_script(directory, cert, key, port) -> str:
+    script = directory / f"https_server_{port}.py"
+    script.write_text(
+        "import http.server, ssl\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200); self.end_headers(); self.wfile.write(b'ok')\n"
+        "    def log_message(self, *a): pass\n"
+        f"srv = http.server.HTTPServer(('127.0.0.1', {port}), H)\n"
+        "ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n"
+        f"ctx.load_cert_chain({str(cert)!r}, {str(key)!r})\n"
+        "srv.socket = ctx.wrap_socket(srv.socket, server_side=True)\n"
+        "srv.serve_forever()\n"
+    )
+    return str(script)
+
+
+def test_loopback_tls_context_only_for_https_on_this_machine():
+    assert pp._loopback_tls_context("http://localhost:5173/") is None
+    assert pp._loopback_tls_context("http://127.0.0.1:3000/") is None
+    assert pp._loopback_tls_context("https://example.com/") is None
+    assert pp._loopback_tls_context("https://localhost.evil.com:5173/") is None
+    assert pp._loopback_tls_context("https://10.0.0.5:5173/") is None
+    assert pp._loopback_tls_context("not a url") is None
+    for url in ("https://localhost:5174/", "https://127.0.0.1:5174/", "https://[::1]:5174/", "HTTPS://LOCALHOST:5174/"):
+        ctx = pp._loopback_tls_context(url)
+        assert ctx is not None, url
+        import ssl
+        assert ctx.verify_mode == ssl.CERT_NONE
+
+
+def test_describe_url_drops_path_and_query():
+    assert pp.describe_url("https://localhost:5174/?token=secret#x") == "https://localhost:5174"
+    assert pp.describe_url("http://127.0.0.1:3000/a/b") == "http://127.0.0.1:3000"
+    assert pp.describe_url("http://localhost/") == "http://localhost"
+
+
+def test_probe_ready_accepts_local_self_signed_https(tmp_path):
+    import subprocess
+    cert, key = _make_cert(tmp_path)
+    port = _free_port()
+    proc = subprocess.Popen([sys.executable, _https_server_script(tmp_path, cert, key, port, )])
+    try:
+        assert pp.probe_ready(f"https://127.0.0.1:{port}/", 6) is True
+        assert pp.probe_ready(f"https://localhost:{port}/", 6) is True
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_probe_ready_still_false_when_nothing_listens():
+    port = _free_port()
+    started = time.time()
+    assert pp.probe_ready(f"https://127.0.0.1:{port}/", 1.2) is False
+    assert pp.probe_ready(f"http://127.0.0.1:{port}/", 1.2) is False
+    assert time.time() - started < 6
+    assert pp._probe_errors.get(f"https://127.0.0.1:{port}/") == "ConnectionRefusedError"
+
+
+def test_https_dev_server_reaches_running_and_stops_clean(world, monkeypatch):
+    cert, key = _make_cert(world["tmp"])
+    port = _free_port()
+    script = _https_server_script(world["tmp"], cert, key, port)
+    py = shlex.quote(sys.executable)
+    bin_dir = world["tmp"] / "bin-https"
+    _write_npm(
+        bin_dir,
+        f"printf '  Local:   https://localhost:%s/\\n' '{port}'\nexec {py} {shlex.quote(script)}\n",
+    )
+    monkeypatch.setattr(pm, "resolve_login_path", lambda: f"{bin_dir}:/usr/bin:/bin")
+    pm._path_cache = None
+    root = _app(world, modules=True)
+    sid, fid = _seed(world["db"], root, world["sids"])
+
+    for _ in range(2):  # start, stop, start again, stop again
+        pp.start(sid, "user-a", fid, confirm_install=True)
+        st = _wait(sid, fid, lambda body: body["state"] in ("running", "failed"))
+        assert st["state"] == "running", st
+        assert st["url"] == f"https://localhost:{port}/"
+        dev = next(row for row in pm.list_processes(sid) if row["name"] == pp.PREVIEW_NAME)
+        pid, pgid = dev["pid"], dev["pgid"]
+        pp.stop(sid, "user-a")
+        time.sleep(0.3)
+        for target in (pid,):
+            with pytest.raises(ProcessLookupError):
+                os.kill(target, 0)
+        with pytest.raises(ProcessLookupError):
+            os.killpg(pgid, 0)
+        assert pp.probe_ready(f"http://127.0.0.1:{port}/", 0.6) is False
