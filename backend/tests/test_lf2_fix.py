@@ -38,6 +38,7 @@ _FUNCS_TO_EXTRACT = [
     "_html_jsx_tag_nets",
     "_html_jsx_closer_counts",
     "_iter_html_jsx_tag_events",
+    "_is_type_generic",
     "_bracket_balance_reason",
     "_tail_missing_from_new",
     "_new_code_supplies_symbol_return",
