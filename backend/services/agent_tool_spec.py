@@ -179,7 +179,8 @@ def code_tools_text(form="tag", *, repo=False, local=False, git=False, process=F
     ]
     if repo:
         lines.append(
-            f"{n['repo']} read_repo_file: load a file from the open folder before editing it."
+            f"{n['repo']} read_repo_file: load a file from the open folder before editing it. "
+            "Then read_lints on it to see what is already wrong."
         )
     if local or git or process:
         names = []
@@ -484,6 +485,17 @@ def repo_text(form="tag", repo=None) -> str:
         "turned on semantic search; if it says it is off or still building, use "
         "search_repo and find_symbol instead. Confirm its hits with read_repo_file."
     )
+    lint_hint = (
+        "read_lints takes paths (up to 10 files in the open folder) and reports real "
+        "errors in Python files (undefined names, syntax and indentation errors) and "
+        "syntax errors in .js, .jsx, .ts and .tsx files. Use it on a file before you "
+        "edit it, to see what is already wrong, and again after your edit has been "
+        "applied, to confirm you added no new errors. It checks the file as it is "
+        "now, so an edit that is waiting to be applied is not included. It does not "
+        "check types, imports across the project, or other languages; use the "
+        "project's own test or lint command for those. Fix errors you introduced. "
+        "Leave older ones unless they block the task. Skip files you will not touch."
+    )
     git_routing = (
         "git_status and git_diff read the open folder. Other git work uses the dedicated "
         "git tool when it is enabled. GitHub diff_branches compares two branches on GitHub."
@@ -498,6 +510,7 @@ def repo_text(form="tag", repo=None) -> str:
             '<repo_request>{"tool":"find_symbol","pattern":"PlanCard"}</repo_request>',
             '<repo_request>{"tool":"outline","path":"src/app.py"}</repo_request>',
             '<repo_request>{"tool":"semantic_search","query":"where are failed payments retried"}</repo_request>',
+            '<repo_request>{"tool":"read_lints","paths":["src/app.py"]}</repo_request>',
             '<repo_request>{"tool":"git_status"}</repo_request>',
             '<repo_request>{"tool":"git_diff"}</repo_request>',
             '<repo_request>{"tool":"git_diff","scope":"worktree","view":"patch","path":"backend/app.py"}</repo_request>',
@@ -507,10 +520,11 @@ def repo_text(form="tag", repo=None) -> str:
             f"Call {n['repo']} with tool list_repo_files, find_files (needs pattern), "
             "read_repo_file (needs path), search_repo (needs terms or regex), "
             "find_symbol (needs pattern), outline (needs path), semantic_search (needs query), "
-            "git_status, or git_diff."
+            "read_lints (needs paths), git_status, or git_diff."
         )
     return (
-        f"{where}\n{when}\n{examples}\n{find_hint}\n{search_hint}\n{symbol_hint}\n{diff}\n{git_routing}\n"
+        f"{where}\n{when}\n{examples}\n{find_hint}\n{search_hint}\n{symbol_hint}\n"
+        f"{lint_hint}\n{diff}\n{git_routing}\n"
         "read_repo_file loads the file into this chat. "
         "Pass start_line to read a long file from that line. "
         "Chat edits are not git-staged; "
