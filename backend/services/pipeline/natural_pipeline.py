@@ -3930,8 +3930,11 @@ async def run_natural_pipeline_stream(
                         session_files=session_files,
                         content_lookup=file_content_lookup_stream,
                     )
+                    from services.symbol_maps import ensure_symbol_maps as _ensure_maps
+                    _maps_added = _ensure_maps(session_files, symbol_maps_by_name, parser.parse)
                     _dlog("agent_repo_executed", session_id=session_id, user_id=user_id,
-                          turn=_turn, note_len=len(_repo_note or ""))
+                          turn=_turn, note_len=len(_repo_note or ""),
+                          symbol_maps_added=_maps_added)
                     from services.tool_footer import tool_footer as _tool_footer
                     current_messages = current_messages + [
                         {"role": "assistant", "content": _assistant_echo},
@@ -4226,6 +4229,26 @@ async def run_natural_pipeline_stream(
                         across files that genuinely need a human — a repo-resolvable file
                         (e.g. package.json) no longer dilutes the wait budget."""
                         content = ""
+                        if _repo_ctx:
+                            # An open folder is the first place to look: load the
+                            # file from disk instead of asking the user for it.
+                            try:
+                                from services.repo_tools import load_requested_file as _load_local
+                                from services.symbol_maps import ensure_symbol_maps as _ensure_maps
+                                _local_name = _load_local(
+                                    session_id, user_id, fn,
+                                    session_files=session_files,
+                                    content_lookup=file_content_lookup_stream)
+                                if _local_name:
+                                    _ensure_maps(session_files, symbol_maps_by_name, parser.parse)
+                                    _dlog("agent_filereq_open_folder_loaded",
+                                          session_id=session_id, user_id=user_id,
+                                          turn=_turn, requested=fn, loaded=_local_name)
+                                    return
+                            except Exception as _lf_err:
+                                _dlog("agent_filereq_open_folder_error",
+                                      session_id=session_id, user_id=user_id,
+                                      turn=_turn, filename=fn, error=str(_lf_err)[:200])
                         if _gh_nat_enabled and _gh_known_repos:
                             _gh_fb_owner_repo = _gh_known_repos[0]
                             _gh_fb_owner, _gh_fb_repo = (
@@ -7554,6 +7577,12 @@ async def run_natural_pipeline_stream(
             yield sse(_ev)
             _phase_open = "edit"
         yield sse({"type": "progress", "content": f"Resolving {len(edit_blocks_raw)} edit(s)..."})
+
+        # Safety net: any file that reached the session after the initial parse
+        # (open-folder reads, plan staging) still needs a symbol map here, or its
+        # edits are dropped as file_not_parseable.
+        from services.symbol_maps import ensure_symbol_maps as _ensure_maps_final
+        _ensure_maps_final(session_files, symbol_maps_by_name, parser.parse)
 
         # Build file content lookup
         file_content_lookup: dict = {sf["filename"]: sf.get("content", "") for sf in session_files}
