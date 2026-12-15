@@ -2242,6 +2242,25 @@ _VOID_HTML_TAGS = frozenset({
 })
 
 
+def _is_type_generic(code: str, m) -> bool:
+    """True when a ``<name ...>`` match is a TypeScript type argument, not a tag.
+
+    ``useState<QAResult | null>``, ``Record<string, number>`` and ``Array<T>``
+    have a ``<`` glued to the identifier or ``)`` before it. A JSX tag follows
+    whitespace, ``(``, ``>``, ``{``, ``=>`` or ``&&``. ``<T,>(x) =>`` and
+    ``<T extends X>`` are generic parameter lists.
+    """
+    full = m.group(0)
+    if full.startswith("</"):
+        return False
+    start = m.start()
+    if start > 0 and (code[start - 1].isalnum() or code[start - 1] in "_$)]"):
+        return True
+    name = m.group(1)
+    rest = full[1 + len(name):]
+    return len(name) <= 2 and name.isupper() and rest.lstrip().startswith((",", "extends "))
+
+
 def _iter_html_jsx_tag_events(code: str):
     """Yield (kind, name) for HTML/JSX tags. kind in open|close|self."""
     if not code:
@@ -2250,6 +2269,8 @@ def _iter_html_jsx_tag_events(code: str):
     for m in re.finditer(r"</?([A-Za-z][\w.-]*)\b[^>]*?/?>", stripped):
         full = m.group(0)
         name = m.group(1).lower()
+        if _is_type_generic(stripped, m):
+            continue
         if full.startswith("</"):
             yield ("close", name)
         elif full.endswith("/>") or name in _VOID_HTML_TAGS:
