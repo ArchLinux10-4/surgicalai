@@ -48,6 +48,10 @@ export function attachPlanBuild(sessionId: string, runId: string) {
     sessionId,
     runId,
     (event) => {
+      if (event?.type === 'tool_activity') {
+        useAppStore.getState().applyToolActivity(sessionId, event)
+        return
+      }
       useAppStore.getState().applyPlanEvent(sessionId, event)
       handleBuildEvent(sessionId, event)
     },

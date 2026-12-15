@@ -2626,6 +2626,7 @@ async def run_natural_pipeline_stream(
             )
         _preflight_stash = {}
         _preflight_baseline = {}
+        _preflight_shadow_note = ""
         _preview_state = {"rounds": 0, "last_fp": None, "edit_hash": None}
 
         # Live edit cards. Off restores the spinner-only behavior. A failed
@@ -5741,6 +5742,28 @@ async def run_natural_pipeline_stream(
                         rounds=_preflight_rounds,
                         skipped=len((_pf_report or {}).get("skipped") or []),
                     )
+                    if (
+                        _pf_decision["action"] == "shadow"
+                        and (_pf_decision.get("problems") or 0) > 0
+                    ):
+                        # Shadow only logs today; surface a short note so the
+                        # user (and the next turn) can see preflight ran.
+                        _probs = (_pf_report or {}).get("problems") or []
+                        _lines = [
+                            f"**Preflight (advisory)** — {_pf_decision['problems']} "
+                            "problem(s) in the proposed edits (edits were kept):"
+                        ]
+                        for _pi, _pr in enumerate(_probs[:5], start=1):
+                            if not isinstance(_pr, dict):
+                                continue
+                            _where = _pr.get("filename") or "?"
+                            if _pr.get("symbol"):
+                                _where += f" · {_pr['symbol']}"
+                            _lines.append(
+                                f"{_pi}. {_where}: {_pr.get('check')}: "
+                                f"{_pr.get('message')}"
+                            )
+                        _preflight_shadow_note = "\n".join(_lines)
                     if _pf_decision["action"] == "reject":
                         _native_check_pending = False
                         _preflight_rounds += 1
@@ -5812,6 +5835,12 @@ async def run_natural_pipeline_stream(
                 restored_files=len(new_file_blocks_raw) - _before_files,
             )
             _preflight_stash = {}
+
+        if _preflight_shadow_note:
+            _shadow_emit = ("\n\n" if (full_response or "").strip() else "") + _preflight_shadow_note
+            full_response = (full_response or "") + _shadow_emit
+            yield sse({"type": "token", "content": _emit_prose(_shadow_emit)})
+            _preflight_shadow_note = ""
 
         # ── Post-streaming cleanup ────────────────────────────────────
         if _streaming_starvation_abort:

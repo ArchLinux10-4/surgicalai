@@ -96,7 +96,7 @@ def test_code_tools_repo_line_mentions_read_lints_only_when_repo_on():
     assert "read_lints" not in default
     with_repo = code_tools_text(repo=True)
     assert "read_lints" in with_repo
-    assert "what is already wrong" in with_repo
+    assert "After a substantive edit is applied" in with_repo
     tag = code_tools_text("tag", repo=True)
     function = code_tools_text("function", repo=True)
     assert tag.count("\n") == function.count("\n")
