@@ -6,11 +6,35 @@ import asyncio
 _ON = ("1", "true", "on", "yes")
 
 
+def _step_request(steps, filename: str, symbol: str) -> str:
+    """The plan step this change was written for, worded as the request QA checks.
+
+    The change's own description is written by the builder, so a builder that did
+    part of the step can describe it as "Partial" and pass review. The plan step is
+    the spec. Empty when no step matches or no steps were given.
+    """
+    if not steps or not symbol:
+        return ""
+    from services.plan_artifact import _keys_compatible
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        text = str(step.get("description") or "").strip()
+        if text and _keys_compatible(
+            (filename, symbol), (str(step.get("filename") or ""), str(step.get("symbol") or "")),
+        ):
+            return (
+                f"Plan step for `{symbol}` in `{filename}`. The change must deliver all of it:\n{text}"
+            )
+    return ""
+
+
 async def run_segment_qa(
     session_id: str,
     user_id: str,
     parsed: dict,
     *,
+    steps: list | None = None,
     timeout_s: float = 120.0,
     max_parallel: int = 6,
 ) -> int:
@@ -46,6 +70,9 @@ async def run_segment_qa(
                 targeted_context="",
                 qa_feedback=None,
                 same_run_context="",
+                user_request=_step_request(
+                    steps, fn, (sym.get("name") if isinstance(sym, dict) else "") or "",
+                ),
             )
 
     tasks = [asyncio.create_task(_one(fn, ch)) for fn, ch in items]

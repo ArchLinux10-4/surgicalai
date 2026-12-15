@@ -475,7 +475,7 @@
  },
  "_execute_single_edit": {
   "type": "function",
-  "signature": "(aclient, model: str, filename: str, symbol_name: str, change_description: str, file_content: str, symbol_map, user_request: str, session_id: str = '', user_id: str = '', max_wait_s: float = 120.0, *, on_text=None, hard_ceiling_s: float | None = None, window_description: str | None = None) -> str | None"
+  "signature": "(aclient, model: str, filename: str, symbol_name: str, change_description: str, file_content: str, symbol_map, user_request: str, session_id: str = '', user_id: str = '', max_wait_s: float = 120.0, *, on_text=None, hard_ceiling_s: float | None = None, window_description: str | None = None, anchored_only: bool = False) -> str | None"
  },
  "_execute_single_new_file": {
   "type": "function",
@@ -841,7 +841,7 @@
  },
  "_plan_step_followups": {
   "type": "function",
-  "signature": "(aclient, model: str, *, filename: str, symbol_name: str, description: str, first_raw: str, content: str, symbol_map, user_request: str, chain_seq: int, session_id: str = '', user_id: str = '', budget_s: float = 120.0, on_progress=None)"
+  "signature": "(aclient, model: str, *, filename: str, symbol_name: str, description: str, first_raw: str, content: str, symbol_map, user_request: str, chain_seq: int, session_id: str = '', user_id: str = '', budget_s: float = 120.0, on_progress=None, unapplied: list | None = None)"
  },
  "_post_splice_structure_reason": {
   "type": "function",
