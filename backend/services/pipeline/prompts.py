@@ -5,6 +5,7 @@ from services.agent_tool_spec import (
     code_tools_text as _code_tools_text,
     edit_ladder as _edit_ladder,
     limits_block as _limits_block,
+    start_text as _start_text,
 )
 from services.best_practices import BUILD_BEST_PRACTICES
 from services.diagram_spec import DIAGRAM_RULES as _DIAGRAM_RULES
@@ -1043,9 +1044,9 @@ def _natural_tag(family):
     heading = "━━━ EDITING EXISTING FILES ━━━\n"
     if after.startswith(heading):
         rest = after[len(heading):].lstrip("\n")
-        editing = heading + "\n" + _edit_ladder("tag", fam) + "\n\n" + _code_tools_text("tag") + "\n\n" + rest
+        editing = heading + "\n" + _start_text("tag") + "\n\n" + _edit_ladder("tag", fam) + "\n\n" + _code_tools_text("tag") + "\n\n" + rest
     else:
-        editing = _edit_ladder("tag", fam) + "\n\n" + _code_tools_text("tag") + "\n\n" + after
+        editing = _start_text("tag") + "\n\n" + _edit_ladder("tag", fam) + "\n\n" + _code_tools_text("tag") + "\n\n" + after
     return (
         _limits_block("tag", _DEFAULT_MAX_TURNS)
         + "\n\n"

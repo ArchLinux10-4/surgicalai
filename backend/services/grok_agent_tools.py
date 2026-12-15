@@ -1816,6 +1816,11 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
         lines.append(scope)
     lines.append(_limits_block("function"))
     if m in _EDIT_MODES and wants_edit:
+        from services.agent_tool_spec import start_text as _start_text
+        lines.append(_start_text(
+            "function", repo=bool(repo_enabled), plans=bool(plans_enabled),
+            local=bool(local_enabled),
+        ))
         lines.append(_edit_ladder("function", "grok"))
         lines.append(_code_tools_text(
             "function",
@@ -1828,7 +1833,7 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
         lines.append(
             "• write_surgical_edit — edit an existing file. "
             "• write_new_file — create a brand-new file. "
-            "• write_edit_plan — only for 3 or more distinct files or symbols."
+            "• write_edit_plan — only for 3 or more distinct files, or symbols in files you have not loaded."
         )
     lines += [
         "• request_file — load a file already in this chat when you know its name.",

@@ -160,6 +160,51 @@ def plan_step_lead(symbol_name: str, filename: str, symbol_in_index: bool) -> st
     )
 
 
+def start_text(form="tag", *, repo=False, plans=False, local=False) -> str:
+    """How to begin a change. The order a careful engineer works in.
+
+    Tool lines appear only when that tool is offered, so a prompt never names a
+    tool the model cannot call.
+    """
+    n = _names(form)
+    lines = ["How to start a change."]
+    first = "Read the request and name the files and symbols it points to."
+    if plans:
+        first += f" If it mentions a saved plan, read that plan first with {n['plans']}."
+    lines.append("1. " + first)
+    if repo:
+        where = (
+            f"A file already in this chat: {n['file']}. A file in the open folder: "
+            f"{n['repo']} read_repo_file, after find_files if you only know part of the name."
+        )
+    else:
+        where = f"Use {n['file']} for a file in this chat."
+    lines.append(
+        "2. Load every file before you change it, and read the code around the change. " + where
+    )
+    lines.append(
+        "3. Find a nearby example of what you are adding, such as a similar component or "
+        "function, and follow it: same names, same style, same helpers. "
+        "Do not add a second way to do something the code already does."
+    )
+    lines.append(
+        "4. Make the smallest change that does the job. In files you have loaded, "
+        f"make one {n['edit']} per symbol, even for several symbols in the same file. "
+        f"Use {n['plan']} only for 3 or more distinct files or symbols you have not loaded."
+    )
+    check = "5. Check the result."
+    if repo:
+        check += " read_lints on the files you changed."
+    if local:
+        check += f" Run the tests that cover the change with {n['local']}."
+    lines.append(check)
+    lines.append(
+        "6. Finish by saying what changed and anything you could not check. "
+        "Do not claim a change works unless you checked it."
+    )
+    return "\n".join(lines)
+
+
 def code_tools_text(form="tag", *, repo=False, local=False, git=False, process=False) -> str:
     """Which tool writes code. Same rules in tag form and function form.
 
@@ -172,14 +217,22 @@ def code_tools_text(form="tag", *, repo=False, local=False, git=False, process=F
         f"{n['edit']}: change or add code in a file that already exists. "
         "This is the only way to change repository code.",
         f"{n['new']}: only for a file that does not exist yet.",
-        f"{n['plan']}: three or more distinct files or symbols. "
+        f"{n['plan']}: three or more distinct files, or symbols in files you have not loaded. "
         "It ends the turn, and each step then runs separately.",
         f"{n['file']} and {n['search']}: load code before editing it. "
         "Never edit code you have not seen.",
     ]
     if repo:
+        lines[-1] = (
+            f"{n['file']} and {n['search']}: only for files already in this chat. "
+            "Never edit code you have not seen."
+        )
         lines.append(
-            f"{n['repo']} read_repo_file: load a file from the open folder before editing it. "
+            "Finding code in the open folder: "
+            f"with a path, {n['repo']} read_repo_file. "
+            f"With part of a name, {n['repo']} find_files, then read_repo_file. "
+            f"With text or a symbol name, {n['repo']} search_repo or find_symbol. "
+            "Do this before any edit to a file that is not in the chat. "
             "After a substantive edit is applied, read_lints on those paths."
         )
     if local or git or process:
@@ -244,9 +297,12 @@ def plan_text(form="tag") -> str:
     edit = n["edit"]
     distinct = "DISTINCT" if form == "function" else "distinct"
     return (
-        f"Use {n['plan']} for changes across 3 or more {distinct} files or symbols. "
+        f"Use {n['plan']} for changes across 3 or more {distinct} files, or 3 or more "
+        "symbols in files you have not loaded. "
         "It ends your turn: each step runs separately with focused context, so put a "
         "short description in each step and no code. One step per symbol. "
+        f"Do NOT use it for a file you have already loaded, even for several symbols in it: "
+        f"make one {edit} call per symbol. "
         f"Several changes inside one large symbol are not a plan: use {load}, then "
         f"several {edit} calls."
     )
@@ -401,7 +457,8 @@ def file_blurb(form="tag", repo=False) -> str:
     repo_tail = ""
     if repo:
         repo_tail = (
-            f" If the file is not in this chat and a folder is open, use {n['repo']} find_files."
+            " If the file is not in this chat, it is loaded from the open folder when the "
+            f"name matches exactly one file. If it is not found, use {n['repo']} find_files."
         )
     if form == "tag":
         return (

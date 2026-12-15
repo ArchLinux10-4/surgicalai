@@ -1293,7 +1293,13 @@ def plain_skip_reason(item: dict) -> str:
         return f"Could not find `{symbol}` in `{filename}`."
     if "timed out" in low:
         return f"`{symbol}` in `{filename}` timed out before it produced an edit."
-    if low in ("symbol_not_found", "file_not_parseable") or (
+    if low == "file_not_parseable":
+        return (
+            f"Could not add `{symbol}` to `{filename}`. "
+            "SurgicalAI could not read the structure of that file, so it could not "
+            "place the edit. This is a fault in the tool, not in your request."
+        )
+    if low in ("symbol_not_found",) or (
         "symbol" in low and "not found" in low
     ):
         return (

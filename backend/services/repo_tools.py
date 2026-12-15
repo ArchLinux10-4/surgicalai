@@ -563,6 +563,43 @@ def _read_huge(target, rel, start_line):
     )
 
 
+def load_requested_file(session_id: str, user_id: str, name: str,
+                        session_files=None, content_lookup=None) -> str:
+    """Load a file the agent asked for by name from the open folder.
+
+    Used by request_file, which is meant for files already in the chat: when
+    the file is on disk instead, load it rather than asking the user. Tries the
+    exact path, then a single filename match. Returns the loaded filename, or
+    "" when there is no open folder, no unique match, or the file cannot be staged.
+    """
+    name = (name or "").strip().removeprefix("./")
+    if not name or not session_repo(session_id):
+        return ""
+
+    def _read(path: str) -> str:
+        note = execute_repo_tool(
+            session_id, user_id, {"tool": "read_repo_file", "path": path},
+            session_files=session_files, content_lookup=content_lookup,
+        )
+        return path if note.startswith("FILE: ") else ""
+
+    loaded = _read(name)
+    if loaded:
+        return loaded
+    base = name.rsplit("/", 1)[-1]
+    found = execute_repo_tool(
+        session_id, user_id, {"tool": "find_files", "pattern": base},
+        session_files=session_files, content_lookup=content_lookup,
+    )
+    if found.startswith(("No files match", "No match for")):
+        return ""
+    paths = [ln for ln in found.splitlines() if ln and not ln.startswith("...")]
+    exact = [p for p in paths if p.rsplit("/", 1)[-1].lower() == base.lower()]
+    if len(exact) == 1 and "\n..." not in found:
+        return _read(exact[0])
+    return ""
+
+
 def execute_repo_tool(session_id: str, user_id: str, data: dict, session_files=None, content_lookup=None) -> str:
     """Run one repo tool. Always returns text. Never raises."""
     try:
