@@ -91,12 +91,45 @@ def test_too_large_skipped(folder, tmp_path, monkeypatch):
 
 
 def test_chat_copy_differs_reports_only_introduced(folder):
-    disk = "x = 1\n"
-    Path(folder["root_path"], "ok.py").write_text(disk, encoding="utf-8")
-    chat = "x = missing()\n"
+    # Disk already has one undefined name; the chat copy adds a second.
+    Path(folder["root_path"], "ok.py").write_text("a = old_problem()\n", encoding="utf-8")
+    chat = "a = old_problem()\nb = new_problem()\n"
     note = lint_paths(folder, ["ok.py"], content_lookup={"ok.py": chat})
-    assert "undefined name" in note.lower()
-    # Pre-existing unused on disk alone would not appear; disk is clean.
+    assert "new_problem" in note
+    assert "old_problem" not in note
+    assert "Fix the ones your edit introduced" in note
+
+
+def test_chat_copy_that_only_fixes_things_reports_clean(folder):
+    Path(folder["root_path"], "ok.py").write_text("a = old_problem()\n", encoding="utf-8")
+    note = lint_paths(folder, ["ok.py"], content_lookup={"ok.py": "a = 1\n"})
+    assert "ok.py: no errors found" in note
+
+
+def test_content_lookup_is_matched_by_exact_path_not_basename(folder, tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "same.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "same.py").write_text("x = 1\n", encoding="utf-8")
+    # The chat holds a broken copy of a *different* file called same.py.
+    note = lint_paths(folder, ["sub/same.py"], content_lookup={"same.py": "x = nope()\n"})
+    assert "sub/same.py: no errors found" in note
+
+
+def test_repeat_notice_is_per_chat_not_per_folder(folder):
+    first = lint_paths(folder, ["bad.py"], session_id="chat-a")
+    other_chat = lint_paths(folder, ["bad.py"], session_id="chat-b")
+    same_chat = lint_paths(folder, ["bad.py"], session_id="chat-a")
+    assert rl._REPEAT_PREFIX not in first
+    assert rl._REPEAT_PREFIX not in other_chat
+    assert same_chat.startswith(rl._REPEAT_PREFIX)
+
+
+def test_cache_keeps_hashes_only_no_text(folder):
+    lint_paths(folder, ["bad.py"], session_id="s")
+    with rl._seen_lock:
+        assert all(v is True for v in rl._seen.values())
+        flat = " ".join(str(k) for k in rl._seen)
+    assert "missing_name" not in flat and "undefined name" not in flat
 
 
 def test_chat_copy_equal_reports_all_kept(folder):

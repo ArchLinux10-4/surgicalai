@@ -40,7 +40,8 @@ _FIX_HINT = (
 )
 _REPEAT_PREFIX = "No change since your last check of this file."
 
-_seen: "OrderedDict[tuple, str]" = OrderedDict()
+# Keys are hashes only (no source or findings text is kept in memory).
+_seen: "OrderedDict[tuple, bool]" = OrderedDict()
 _seen_lock = threading.Lock()
 
 
@@ -48,18 +49,17 @@ def _hash(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8", errors="replace")).hexdigest()
 
 
-def _cache_get(key: tuple) -> Optional[str]:
+def _cache_get(key: tuple) -> bool:
     with _seen_lock:
-        note = _seen.get(key)
-        if note is None:
-            return None
+        if key not in _seen:
+            return False
         _seen.move_to_end(key)
-        return note
+        return True
 
 
-def _cache_put(key: tuple, note: str) -> None:
+def _cache_put(key: tuple) -> None:
     with _seen_lock:
-        _seen[key] = note
+        _seen[key] = True
         _seen.move_to_end(key)
         while len(_seen) > _CACHE_MAX:
             _seen.popitem(last=False)
@@ -118,13 +118,10 @@ def _read_disk(target: Path) -> str:
 def _lookup_chat(content_lookup: Optional[dict], rel: str) -> Optional[str]:
     if not isinstance(content_lookup, dict):
         return None
-    if rel in content_lookup and isinstance(content_lookup[rel], str):
-        return content_lookup[rel]
-    # Some callers key by basename; prefer the exact relative path above.
-    base = rel.rsplit("/", 1)[-1]
-    if base in content_lookup and isinstance(content_lookup[base], str):
-        return content_lookup[base]
-    return None
+    # Exact repo-relative path only. A basename match could be a different file
+    # (two index.js in different folders) and would lint the wrong content.
+    value = content_lookup.get(rel)
+    return value if isinstance(value, str) else None
 
 
 def _normalize_paths(paths: Any) -> tuple[List[str], bool]:
@@ -150,6 +147,7 @@ def _check_one(
     repo: dict,
     rel: str,
     content_lookup: Optional[dict],
+    session_id: str = "",
 ) -> tuple[str, int]:
     """Return (note_block, finding_count). finding_count is 0 for skips/clean."""
     root = repo["root_path"]
@@ -190,16 +188,18 @@ def _check_one(
         findings = diff_introduced_errors(baseline, findings)
 
     body = "\n".join(_fmt_findings(rel, findings))
+    # Scoped to this chat: another chat on the same folder never checked this file,
+    # so it must not be told "no change since your last check".
     key = (
+        str(session_id or ""),
         str(repo.get("id") or ""),
         rel,
         _hash(checked),
         _hash(disk if chat is not None and chat != disk else ""),
     )
-    prior = _cache_get(key)
-    if prior is not None:
+    if _cache_get(key):
         return f"{_REPEAT_PREFIX}\n{body}", len(findings)
-    _cache_put(key, body)
+    _cache_put(key)
     return body, len(findings)
 
 
@@ -230,7 +230,7 @@ def lint_paths(
             if i > 0 and (clock() - started) >= budget_s:
                 remaining = cleaned[i:]
                 break
-            block, n = _check_one(repo, rel, content_lookup)
+            block, n = _check_one(repo, rel, content_lookup, session_id)
             lines.append(block)
             findings_total += n
             checked += 1
