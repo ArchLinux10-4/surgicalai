@@ -7,6 +7,7 @@ def test_check_write_cases():
     assert check_write("a.py", "def f(:\n", "def f(:\n  pass") is None
     assert check_write("a.py", "x = 1\n", "y = undefined_name\n") is None
     assert check_write("a.json", '{"a": 1}\n', "{")
+    # Default write_gate_js is shadow: report via syntax_notes, do not hold.
     assert check_write("a.ts", "const x = 1\n", "const =\n") is None
 
 

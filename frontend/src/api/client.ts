@@ -1210,6 +1210,7 @@ export const api = {
       onError: (err: string) => void,
       onPlan?: (event: any) => void,
       onBuildMessage?: () => void,
+      onToolActivity?: (ev: ToolActivityEvent) => void,
     ): AbortController => {
       const controller = new AbortController()
       let tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
@@ -1229,6 +1230,7 @@ export const api = {
           if (chunk.bseq != null) return
           onResult(JSON.parse(chunk.content))
         } else if (chunk.type === 'build_message') onBuildMessage?.()
+        else if (chunk.type === 'tool_activity') onToolActivity?.(chunk as ToolActivityEvent)
         else if (chunk.type === 'done') fireDone()
         else if (chunk.type === 'error') onError(chunk.content)
         else if (

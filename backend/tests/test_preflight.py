@@ -317,6 +317,24 @@ def test_grok_stamp_writes_the_message_onto_the_dropped_call_only():
     assert native["results_by_id"]["c2"] == "Surgical edit recorded."
 
 
+def test_stamp_works_for_gpt_native_write_shape_too():
+    """GPT Edit/Agent uses the same write_surgical_edit tool names as Grok."""
+    import json
+    dropped = _edit("Page.tsx", "Page", "broken")
+    native = {
+        "calls": [
+            {
+                "id": "call_gpt_1",
+                "name": "write_surgical_edit",
+                "arguments": json.dumps(parse_edit_block(dropped)),
+            },
+        ],
+        "results_by_id": {"call_gpt_1": "Surgical edit recorded."},
+    }
+    stamp_grok_preflight(native, [dropped], "[PREFLIGHT] fix Page")
+    assert native["results_by_id"]["call_gpt_1"].startswith("[PREFLIGHT]")
+
+
 def test_passing_sibling_is_kept_when_one_block_fails():
     filename = "Page.tsx"
     source = (

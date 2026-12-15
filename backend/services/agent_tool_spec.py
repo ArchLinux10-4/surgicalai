@@ -180,7 +180,7 @@ def code_tools_text(form="tag", *, repo=False, local=False, git=False, process=F
     if repo:
         lines.append(
             f"{n['repo']} read_repo_file: load a file from the open folder before editing it. "
-            "Then read_lints on it to see what is already wrong."
+            "After a substantive edit is applied, read_lints on those paths."
         )
     if local or git or process:
         names = []
@@ -488,13 +488,14 @@ def repo_text(form="tag", repo=None) -> str:
     lint_hint = (
         "read_lints takes paths (up to 10 files in the open folder) and reports real "
         "errors in Python files (undefined names, syntax and indentation errors) and "
-        "syntax errors in .js, .jsx, .ts and .tsx files. Use it on a file before you "
-        "edit it, to see what is already wrong, and again after your edit has been "
-        "applied, to confirm you added no new errors. It checks the file as it is "
-        "now, so an edit that is waiting to be applied is not included. It does not "
-        "check types, imports across the project, or other languages; use the "
-        "project's own test or lint command for those. Fix errors you introduced. "
-        "Leave older ones unless they block the task. Skip files you will not touch."
+        "syntax errors in .js, .jsx, .ts and .tsx files. After a substantive edit has "
+        "been applied (or when checking the current chat or disk copy of a file you "
+        "just changed), call read_lints on those paths and fix errors you introduced "
+        "if the fix is clear. Do not loop more than three times on the same file. It "
+        "checks the file as it is now, so an edit that is waiting to be applied is "
+        "not included. It does not check types, imports across the project, or other "
+        "languages; use the project's own test or lint command for those. Leave older "
+        "errors unless they block the task. Skip files you will not touch."
     )
     git_routing = (
         "git_status and git_diff read the open folder. Other git work uses the dedicated "

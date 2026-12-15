@@ -670,3 +670,135 @@ def test_reattach_with_after(sup_env, monkeypatch):
     chunks = asyncio.run(_run())
     assert chunks
     assert any('"done"' in c for c in chunks)
+
+
+# ── QA-blocked step: retried, bounded, and visible ───────────────────────────
+
+def _qa_fake_pipeline(calls):
+    """One change per forced step, so each segment produces what it was asked for."""
+    async def _fake(**kwargs):
+        steps = kwargs.get("forced_edit_plan") or []
+        calls.append([(s.get("symbol"), s.get("description")) for s in steps])
+        changes = []
+        for s in steps:
+            sym = s.get("symbol")
+            changes.append({
+                "id": f"c{len(calls)}{sym}",
+                "symbol": {"name": sym, "full_path": sym, "symbol_type": "variable",
+                           "start_line": 1, "end_line": 1, "code": f"export const {sym} = 1\n"},
+                "original_code": f"export const {sym} = 1\n",
+                "new_code": f"export const {sym} = 2\n",
+                "diff": "",
+                "description": "x",
+            })
+        payload = {
+            "intent": "edit",
+            "changes_by_file": {"a.ts": {"filename": "a.ts", "changes": changes}},
+            "skipped_changes": [],
+            "new_files": [],
+        }
+        yield f'data: {json.dumps({"type": "smart_result", "content": json.dumps(payload)})}\n\n'
+        yield 'data: {"type": "done", "content": ""}\n\n'
+    return _fake
+
+
+def _scripted_qa(verdict_for):
+    async def _qa(session_id, user_id, parsed, *, steps=None, **kw):
+        n = 0
+        for fd in (parsed.get("changes_by_file") or {}).values():
+            for ch in fd.get("changes") or []:
+                sym = ch["symbol"]["name"]
+                blocked = verdict_for(sym)
+                ch["qa_result"] = {
+                    "verdict": "blocked" if blocked else "safe",
+                    "qa_score": 3 if blocked else 9,
+                    "summary": "s",
+                    "logic_errors": ["`compact` is never used; 'Editor 9/10' missing."] if blocked else [],
+                    "plan_deviation": "",
+                }
+                ch["confidence"] = ch["qa_result"]["qa_score"]
+                n += 1
+        return n
+    return _qa
+
+
+def test_blocked_qa_step_is_retried_with_the_complaint_and_then_passes(sup_env, monkeypatch):
+    from services import build_supervisor as bs
+    from services.plan_artifact import _norm_key
+
+    sid, run_id = sup_env["sid"], sup_env["run_id"]
+    calls: list = []
+    seen_a = {"n": 0}
+
+    def _verdict(sym):
+        if sym != "A":
+            return False
+        seen_a["n"] += 1
+        return seen_a["n"] == 1  # blocked once, then safe
+
+    monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _qa_fake_pipeline(calls))
+    monkeypatch.setattr("services.plan_build_qa.run_segment_qa", _scripted_qa(_verdict))
+
+    async def _run():
+        await bs.start_build(sid, run_id, "u", user_request="build")
+        chunks = await _collect(run_id)
+        return chunks, bs.get_run(run_id)
+
+    chunks, run = asyncio.run(_run())
+    assert len(calls) == 2, calls
+    retried = dict(calls[1])
+    assert set(retried) == {"A"}
+    assert "Previous attempt was incomplete" in (retried["A"] or "")
+    assert "compact" in (retried["A"] or "")
+    assert run.attempts.get(_norm_key("a.ts", "A"), 0) == 1
+
+    msgs = _saved_segment_messages(sid)
+    assert len(msgs) == 2
+    assert "Step review" in msgs[0] and "incomplete" in msgs[0]
+    assert "Step review" in msgs[1] and "complete after retry" in msgs[1]
+
+    rows = [json.loads(c[6:])["summary"] for c in chunks if '"tool_activity"' in c and '"phase": "end"' in c]
+    assert any("incomplete" in r and "retrying A" in r for r in rows), rows
+    assert any("0 incomplete" in r for r in rows), rows
+
+    covs = [json.loads(c[6:]) for c in chunks if '"plan_coverage"' in c]
+    assert covs and covs[-1].get("ok", True) is not False
+
+
+def test_blocked_qa_retry_is_capped_by_max_attempts(sup_env, monkeypatch):
+    from services import build_supervisor as bs
+
+    sid, run_id = sup_env["sid"], sup_env["run_id"]
+    calls: list = []
+    monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _qa_fake_pipeline(calls))
+    monkeypatch.setattr("services.plan_build_qa.run_segment_qa", _scripted_qa(lambda sym: sym == "A"))
+
+    async def _run():
+        await bs.start_build(sid, run_id, "u", user_request="build")
+        await _collect(run_id)
+        return bs.get_run(run_id)
+
+    asyncio.run(_run())
+    a_calls = [c for c in calls if any(s == "A" for s, _ in c)]
+    assert len(a_calls) == bs.MAX_ATTEMPTS, calls
+    msgs = _saved_segment_messages(sid)
+    assert any("still incomplete after" in m for m in msgs)
+
+
+def test_safe_qa_adds_no_retry_and_still_shows_the_review(sup_env, monkeypatch):
+    from services import build_supervisor as bs
+
+    sid, run_id = sup_env["sid"], sup_env["run_id"]
+    calls: list = []
+    monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _qa_fake_pipeline(calls))
+    monkeypatch.setattr("services.plan_build_qa.run_segment_qa", _scripted_qa(lambda sym: False))
+
+    async def _run():
+        await bs.start_build(sid, run_id, "u", user_request="build")
+        return await _collect(run_id)
+
+    asyncio.run(_run())
+    assert len(calls) == 1
+    msgs = _saved_segment_messages(sid)
+    assert len(msgs) == 1
+    assert "Checked 3 step(s) against the plan: 3 complete, 0 incomplete." in msgs[0]

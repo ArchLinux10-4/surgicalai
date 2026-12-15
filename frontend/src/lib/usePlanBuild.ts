@@ -121,6 +121,7 @@ export function usePlanBuild(sessionId?: string | null) {
       },
       onPlan,
       () => handleBuildEvent(sid, { type: 'build_message' }),
+      (ev) => { useAppStore.getState().applyToolActivity(sid, ev) },
     )
     buildControllers.set(sid, controller)
   }

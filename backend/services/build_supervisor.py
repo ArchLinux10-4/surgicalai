@@ -451,7 +451,9 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             try:
                 from services.build_syntax_check import _filenames_from_parsed, syntax_notes
                 touched.update(_filenames_from_parsed(parsed))
-                _syn = syntax_notes(session_id, parsed, ctx["session_files"])
+                _syn = syntax_notes(
+                    session_id, parsed, ctx["session_files"], include_clean=True,
+                )
                 if _syn:
                     collected.append("\n\n**Syntax check**\n" + _syn)
             except Exception:
@@ -481,11 +483,90 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 })
                 parsed["skipped_changes"] = skips
 
+            from services.tool_activity import ToolTracker
+            _qa_trail = ToolTracker(agent="plan_build", dlog=_dlog)
+            _qa_start = _qa_trail.phase(
+                "qa",
+                "Reviewing steps against the plan",
+                "Reviewed steps against the plan",
+                target=", ".join(
+                    sorted({
+                        str((s.get("symbol") or ""))
+                        for s in steps if isinstance(s, dict) and s.get("symbol")
+                    })[:4]
+                ),
+            )
+            if _qa_start:
+                await _emit_async(run, _qa_start)
             try:
-                from services.plan_build_qa import run_segment_qa
+                from services.plan_build_qa import (
+                    apply_blocked_qa_skips,
+                    run_segment_qa,
+                    step_review_section,
+                )
                 await run_segment_qa(session_id, user_id, parsed, steps=steps)
+                _qa_added = apply_blocked_qa_skips(parsed)
+            except Exception:
+                _qa_added = []
+            try:
+                _review = step_review_section(
+                    parsed, attempts=run.attempts, max_attempts=MAX_ATTEMPTS,
+                )
+                if _review:
+                    collected.append("\n\n" + _review)
+                _dlog(
+                    "plan_build_qa_guard",
+                    session_id=session_id, run_id=run_id, segment=run.segment,
+                    blocked=len(_qa_added),
+                    keys=[
+                        f"{r.get('filename')}:{r.get('symbol')}" for r in _qa_added
+                    ],
+                    attempts={f"{a}:{b}": n for (a, b), n in (run.attempts or {}).items()},
+                )
             except Exception:
                 pass
+            _qa_summary = ""
+            try:
+                _blocked_n = len(_qa_added)
+                _checked_n = sum(
+                    1
+                    for fd in (parsed.get("changes_by_file") or {}).values()
+                    if isinstance(fd, dict)
+                    for ch in (fd.get("changes") or [])
+                    if isinstance(ch, dict) and isinstance(ch.get("qa_result"), dict)
+                )
+                _ok_n = max(0, _checked_n - _blocked_n)
+                if _blocked_n:
+                    _names = ", ".join(
+                        str(r.get("symbol") or "") for r in _qa_added[:3]
+                    )
+                    _qa_summary = (
+                        f"{_ok_n} complete, {_blocked_n} incomplete"
+                        + (f", retrying {_names}" if _names else "")
+                    )
+                elif _checked_n:
+                    _qa_summary = f"{_ok_n} complete, 0 incomplete"
+                else:
+                    _qa_summary = "No step review this segment"
+            except Exception:
+                _qa_summary = "Step review finished"
+            _qa_end = _qa_trail.end(_qa_summary, ok=True)
+            if _qa_end:
+                await _emit_async(run, _qa_end)
+                run._tool_rows = getattr(run, "_tool_rows", []) + [
+                    {
+                        "id": _qa_end.get("id") or _qa_start.get("id") if _qa_start else "",
+                        "kind": "qa",
+                        "label": "Reviewing steps against the plan",
+                        "done_label": "Reviewed steps against the plan",
+                        "target": (_qa_start or {}).get("target") or "",
+                        "status": "done",
+                        "ok": True,
+                        "ms": _qa_end.get("ms"),
+                        "summary": _qa_summary,
+                        "preview": "",
+                    }
+                ]
 
             if run.stop:
                 cov = coverage_after_crash(steps, parsed, "Stopped by you")
@@ -523,7 +604,33 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             eligible = _eligible_follow_on_keys(
                 session_id, run_id, segment_keys_all, run.attempts, parsed,
             )
+            # Carry QA complaints into the retried step text (follow_on_steps
+            # rebuilds from the saved plan detail only).
+            _qa_reasons = {
+                _norm_key(s.get("filename") or "", s.get("symbol") or ""): s.get("reason") or ""
+                for s in (parsed.get("skipped_changes") or [])
+                if isinstance(s, dict) and "qa found the step incomplete" in (
+                    (s.get("reason") or "").lower()
+                )
+            }
             steps = follow_on_steps(session_id, run_id, eligible_keys=eligible)
+            for _s in steps:
+                if not isinstance(_s, dict):
+                    continue
+                _k = _norm_key(str(_s.get("filename") or ""), str(_s.get("symbol") or ""))
+                _why = _qa_reasons.get(_k) or ""
+                if not _why:
+                    continue
+                _detail = _why
+                _idx = _why.lower().find("qa found the step incomplete")
+                if _idx >= 0:
+                    _detail = _why[_idx + len("qa found the step incomplete"):].lstrip(" :")
+                _prev = str(_s.get("description") or "").rstrip()
+                _s["description"] = (
+                    _prev
+                    + ("\n\n" if _prev else "")
+                    + f"Previous attempt was incomplete: {_detail}"
+                )
             if not steps:
                 break
 
@@ -531,19 +638,20 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             from services.build_apply import _find_file_row
             from services.preflight import collect_issues, _only_new
             notes = []
+            _js = (".ts", ".tsx", ".js", ".jsx")
             for fn in sorted(touched):
-                if not fn.endswith(".py"):
+                low = fn.lower()
+                if not (low.endswith(".py") or low.endswith(_js)):
                     continue
                 row = _find_file_row(session_id, fn)
                 if not row:
                     continue
-                now = [
-                    i for i in collect_issues(row["content"] or "", fn)
-                    if i.get("check") == "pyflakes"
-                ]
+                now = collect_issues(row["content"] or "", fn)
                 was = collect_issues(baseline.get(fn, ""), fn) if fn in baseline else []
-                was_py = [w for w in was if w.get("check") == "pyflakes"]
-                for i in _only_new(was_py, now)[:5]:
+                if low.endswith(".py"):
+                    now = [i for i in now if i.get("check") == "pyflakes"]
+                    was = [w for w in was if w.get("check") == "pyflakes"]
+                for i in _only_new(was, now)[:5]:
                     notes.append(
                         f"- {fn}:{i.get('line') or '?'} {(i.get('message') or '').strip(': ')}"
                     )
@@ -605,12 +713,17 @@ async def _publish_segment(
         "text": natural_text or f"Build segment {run.segment}",
         "result": strip_defer_skips(parsed),
     })
+    meta = {"mode": "plan_implement", "plan_run_id": run.run_id}
+    trail = list(getattr(run, "_tool_rows", []) or [])
+    if trail:
+        meta["tool_trail"] = trail
+        run._tool_rows = []
     with get_db_ctx() as db:
         db.execute(
             "INSERT INTO chat_messages (id, session_id, role, content, metadata) "
             "VALUES (?, ?, ?, ?, ?)",
             (msg_id, run.session_id, "assistant", content,
-             json.dumps({"mode": "plan_implement", "plan_run_id": run.run_id})),
+             json.dumps(meta)),
         )
         db.commit()
     await _emit_async(run, {"type": "build_message", "message_id": msg_id})

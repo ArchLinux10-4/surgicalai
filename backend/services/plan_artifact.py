@@ -986,6 +986,13 @@ DEFER_REASON = (
 )
 
 
+QA_INCOMPLETE_MARK = "qa found the step incomplete"
+
+
+def is_qa_incomplete_reason(reason: str) -> bool:
+    return QA_INCOMPLETE_MARK in (reason or "").lower()
+
+
 def is_retryable_reason(reason: str, verdict: str = "") -> bool:
     """Whether a step may be retried in a follow-on segment."""
     low = (reason or "").lower()
@@ -996,6 +1003,8 @@ def is_retryable_reason(reason: str, verdict: str = "") -> bool:
     if "file changed since" in low:
         return True
     if "not written: it would leave a syntax error" in low:
+        return True
+    if QA_INCOMPLETE_MARK in low:
         return True
     return False
 
@@ -1269,6 +1278,17 @@ def plain_skip_reason(item: dict) -> str:
     low = reason.lower()
     if reason.lower().startswith("edited "):
         return reason
+    if is_qa_incomplete_reason(reason):
+        detail = reason
+        idx = low.find(QA_INCOMPLETE_MARK)
+        if idx >= 0:
+            detail = reason[idx + len(QA_INCOMPLETE_MARK):].lstrip(" :") or reason
+        # Keep QA_INCOMPLETE_MARK in the text: the task stores this sentence and
+        # is_retryable_reason reads it back to decide on a follow-on retry.
+        return (
+            f"`{symbol}` in `{filename}` was built, but QA found the step incomplete: "
+            f"{detail} Retrying."
+        )
     if low == "symbol not found":
         return f"Could not find `{symbol}` in `{filename}`."
     if "timed out" in low:
@@ -1378,9 +1398,15 @@ def compute_plan_coverage(planned_steps: list[dict], result: dict) -> dict:
     pending_rows = []
     for fn, sym, reason in failed_skips:
         pair = (fn, sym)
-        if any(_keys_compatible(pair, p) for p in planned) and not any(
-            _keys_compatible(pair, c) for c in covered
-        ):
+        if not any(_keys_compatible(pair, p) for p in planned):
+            continue
+        # A blocked QA verdict means the step was produced but is incomplete.
+        # Demote it from covered so "Built N of N" cannot hide a 3/10.
+        if is_qa_incomplete_reason(reason):
+            covered = [c for c in covered if not _keys_compatible(pair, c)]
+            pending_rows.append((fn, sym, reason))
+            continue
+        if not any(_keys_compatible(pair, c) for c in covered):
             pending_rows.append((fn, sym, reason))
     pending_pairs = [(fn, sym) for fn, sym, _reason in pending_rows]
     missing = [
