@@ -95,6 +95,12 @@ def test_meta_compaction_failure_keeps_appended_summary_not_lost():
     assert "keep the (larger but complete) appended" in block or "Degrade safely" in block
 
 
+def _compaction_default_model() -> str:
+    """Default (no user override) model of the "compaction" role."""
+    from services.model_roles import _table
+    return _table()["compaction"]
+
+
 def test_claude_sonnet_5_preferred_over_gpt41mini():
     src = _read_src()
     idx = src.index("async def _compact_session")
@@ -103,7 +109,9 @@ def test_claude_sonnet_5_preferred_over_gpt41mini():
     anth_pos = body.index("if anthropic_key:")
     openai_pos = body.index("elif openai_key:")
     assert anth_pos < openai_pos, "Claude must be tried before GPT-4.1-mini"
-    assert 'model="claude-sonnet-5"' in body
+    # The model id now lives in the model-role table, not as a literal in chat.py.
+    assert 'model=model_for("compaction")' in body
+    assert _compaction_default_model() == "claude-sonnet-5"
     assert "claude-haiku-4-5-20251001" not in body, "old haiku fallback model must be gone"
 
 
@@ -111,7 +119,8 @@ def test_meta_pass_also_uses_claude_sonnet_5():
     src = _read_src()
     idx = src.index("Rare meta-compaction")
     block = src[idx: idx + 3000]
-    assert 'model="claude-sonnet-5"' in block
+    assert 'model=model_for("compaction")' in block
+    assert _compaction_default_model() == "claude-sonnet-5"
 
 
 def _simulate_append_logic(existing: str, new_chunk_summary: str) -> str:

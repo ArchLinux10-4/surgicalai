@@ -33,10 +33,23 @@ def test_gpt_stop_window_does_not_include_preview():
     assert gpt_stop_window() == ["search", "filereq", "github", "plan"]
 
 
+def _stop_tag_order(pipeline: str) -> list:
+    """The agent stop-tag list as declared in the pipeline source (it is a
+    function-local, so parse the literal instead of matching exact text)."""
+    import ast
+    import re
+    m = re.search(r"_stop_tag_order = (\[[^\]]*\])", pipeline)
+    assert m, "_stop_tag_order literal not found in pipeline source"
+    return ast.literal_eval(m.group(1))
+
+
 def test_pipeline_registers_the_preview_tag_and_the_receiver_allows_the_reply():
     pipeline = pipeline_source()
     chat = Path("routers/chat.py").read_text()
-    assert '_stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent"]' in pipeline
+    order = _stop_tag_order(pipeline)
+    assert "preview" in order
+    # past GPT's four-stop-sequence window: GPT captures it in the stream parser
+    assert order.index("preview") >= 4
     assert 'if _kind == "preview"' in pipeline
     assert 'return ("preview", (_block or "").strip())' in pipeline
     assert "preview_check_response" in chat

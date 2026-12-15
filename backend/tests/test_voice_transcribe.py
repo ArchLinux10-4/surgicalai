@@ -171,3 +171,76 @@ def test_upstream_error_502_no_key_leak(voice_env, monkeypatch):
     assert r.status_code == 502
     body = r.text
     assert "sk-test" not in body
+
+# ── Billed transcription calls are recorded against the user ───────────────
+@pytest.fixture()
+def recorded(monkeypatch):
+    from services import usage_meter
+
+    calls = []
+    monkeypatch.setattr(
+        usage_meter, "record_manual",
+        lambda provider, model, **kw: calls.append({"provider": provider, "model": model, **kw}),
+    )
+    return calls
+
+
+def test_transcription_is_recorded_for_the_user(voice_env, recorded):
+    r = voice_env["client"].post(
+        "/api/voice/transcribe",
+        files={"file": ("v.webm", b"x" * 2000, "audio/webm")},
+        headers={"X-Test-User": voice_env["uid"]},
+    )
+    assert r.status_code == 200
+    assert len(recorded) == 1  # only the call that succeeded (whisper-1); the 404 is not billed
+    event = recorded[0]
+    assert (event["provider"], event["model"], event["purpose"]) == ("openai", "whisper-1", "voice")
+    assert event["ctx"].user_id == voice_env["uid"]
+    assert event["unattributed"] is False
+    # whisper bills by duration and reports no tokens: visible, but flagged as an estimate
+    assert event["estimated"] is True
+    assert event["input_tokens"] == 0 and event["output_tokens"] == 0
+
+
+def test_token_usage_from_the_response_is_recorded(voice_env, recorded):
+    result = type("R", (), {
+        "text": "hi",
+        "usage": type("U", (), {"input_tokens": 120, "output_tokens": 9})(),
+    })()
+    voice_env["voice"]._record_voice_usage("u1", "gpt-transcribe", result)
+    assert recorded[0]["input_tokens"] == 120
+    assert recorded[0]["output_tokens"] == 9
+    assert recorded[0]["estimated"] is False
+
+
+def test_dict_usage_is_read_too(voice_env, recorded):
+    result = type("R", (), {"usage": {"input_tokens": 5, "output_tokens": 2}})()
+    voice_env["voice"]._record_voice_usage("u1", "gpt-transcribe", result)
+    assert (recorded[0]["input_tokens"], recorded[0]["output_tokens"]) == (5, 2)
+
+
+def test_failed_transcription_records_nothing(voice_env, recorded, monkeypatch):
+    monkeypatch.setattr(voice_env["voice"], "TRANSCRIBE_MODELS", ("raise",))
+    r = voice_env["client"].post(
+        "/api/voice/transcribe",
+        files={"file": ("v.webm", b"x" * 2000, "audio/webm")},
+        headers={"X-Test-User": voice_env["uid"]},
+    )
+    assert r.status_code == 502
+    assert recorded == []
+
+
+def test_usage_recording_failure_never_breaks_voice_input(voice_env, monkeypatch):
+    from services import usage_meter
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("meter down")
+
+    monkeypatch.setattr(usage_meter, "record_manual", _boom)
+    r = voice_env["client"].post(
+        "/api/voice/transcribe",
+        files={"file": ("v.webm", b"x" * 2000, "audio/webm")},
+        headers={"X-Test-User": voice_env["uid"]},
+    )
+    assert r.status_code == 200
+    assert r.json() == {"text": "hello"}

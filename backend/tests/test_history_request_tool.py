@@ -424,26 +424,41 @@ def test_parse_history_content_keeps_new_fields_only_when_valid():
     ) == {"filename": "app.py", "query": None}
 
 
-def test_history_tag_only_registered_for_agent_task():
-    """Structural gate: TAG_DEFS must only ever contain "history" for
-    Agent Mode calls (is_agent_task=True) — never for single-pass chat/edit,
-    regardless of model. This is a static-source check (not a live pipeline
-    run) confirming the registration is behind the exact is_agent_task
-    conditional the design requires."""
+def test_history_tag_registered_for_edit_mode_too():
+    """b303f3b extended <history_request> from Agent-only to every mode (Edit
+    included). Structural gate: the TAG_DEFS["history"] registration inside
+    run_natural_pipeline_stream must NOT sit under an `is_agent_task` guard.
+    (It is a function-local, so this walks the AST instead of running the
+    pipeline.)"""
+    import ast
     import inspect
+    import textwrap
     from services import pipeline
-    src = inspect.getsource(pipeline.run_natural_pipeline_stream)
-    idx = src.index('TAG_DEFS["history"]')
-    preceding = src[:idx]
-    # The nearest preceding "if ...:" line at the same or lower indent must
-    # be exactly "if is_agent_task:" — i.e. this assignment is not reachable
-    # unless that condition is True.
-    guard_idx = preceding.rfind('if is_agent_task:')
-    assert guard_idx != -1, "TAG_DEFS['history'] registration must be gated by is_agent_task"
-    # And nothing between the guard and the assignment "de-indents" back out
-    # of the if-block (which would mean the assignment escaped the guard).
-    between = preceding[guard_idx:]
-    guard_indent = len(between) - len(between.lstrip(' '))
-    body_line = src[idx:].splitlines()[0]
-    assign_indent = len(idx and src[:idx].splitlines()[-1]) - len(src[:idx].splitlines()[-1].lstrip(' '))
-    assert assign_indent > guard_indent, "TAG_DEFS['history'] must be indented inside the is_agent_task block"
+    tree = ast.parse(textwrap.dedent(inspect.getsource(pipeline.run_natural_pipeline_stream)))
+
+    def _is_history_assign(node):
+        return (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(t, ast.Subscript)
+                and isinstance(t.value, ast.Name) and t.value.id == "TAG_DEFS"
+                and isinstance(t.slice, ast.Constant) and t.slice.value == "history"
+                for t in node.targets
+            )
+        )
+
+    parents = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    assigns = [n for n in ast.walk(tree) if _is_history_assign(n)]
+    assert assigns, 'TAG_DEFS["history"] registration not found'
+    for node in assigns:
+        cur = node
+        while cur in parents:
+            cur = parents[cur]
+            if isinstance(cur, ast.If):
+                names = {n.id for n in ast.walk(cur.test) if isinstance(n, ast.Name)}
+                assert "is_agent_task" not in names, (
+                    "history tag must be available outside Agent Mode (Edit too)"
+                )

@@ -309,12 +309,20 @@ def test_read_selection_reads_the_value_key():
 
 
 def test_active_picks_native_only_when_connected():
+    # active() imports inapp_browser_native at call time. Other tests drop that
+    # module from sys.modules, so use the module active() will see, not the
+    # `native` imported at the top of this file.
     from services import inapp_browser as mod
-    native.bridge._ws = None
-    assert mod.active() is mod.session
-    native.bridge._ws = object()
-    assert mod.active() is native
-    native.bridge._ws = None
+    from services import inapp_browser_native as _n
+    live = _n.native
+    prior = live.bridge._ws
+    try:
+        live.bridge._ws = None
+        assert mod.active() is mod.session
+        live.bridge._ws = object()
+        assert mod.active() is live
+    finally:
+        live.bridge._ws = prior
 
 def test_new_blank_tab_is_announced_blank_not_with_the_previous_tabs_url():
     """The address bar must stay empty in a new tab. nav events used to carry the old tab's URL."""

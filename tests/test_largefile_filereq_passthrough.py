@@ -22,28 +22,26 @@ This test verifies:
 import sys as _sys_ps
 from pathlib import Path as _Path_ps
 _sys_ps.path.insert(0, str(_Path_ps(__file__).resolve().parents[1] / 'backend' / 'tests'))
+_sys_ps.path.insert(0, str(_Path_ps(__file__).resolve().parents[1] / 'backend'))
 from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
-import ast
 import os
-import re
-import types
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 # _PIPELINE migrated — use pipeline_source()
 
 
+_COMPOSE_EDIT = os.path.normpath(os.path.join(
+    _HERE, "..", "backend", "services", "context_usage", "compose_edit.py"))
+
+
+def _read(path):
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
 def _load_source():
     return pipeline_source()
-
-
-def _extract_function(src, name):
-    """Return the source text of a top-level function by name."""
-    tree = ast.parse(src)
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return ast.get_source_segment(src, node)
-    raise AssertionError(f"function {name} not found in pipeline.py")
 
 
 class _FakeSymbolType:
@@ -65,22 +63,12 @@ class _FakeSymbolMap:
 
 
 class LargeFileExcerptFunctional(unittest.TestCase):
-    """Exec _build_natural_file_context in isolation with light stubs."""
+    """Call the real services.pipeline.file_context._build_natural_file_context
+    (no DB: session_id is empty and mark_shown=False)."""
 
     def setUp(self):
-        src = _load_source()
-        fn_src = _extract_function(src, "_build_natural_file_context")
-        ns = {
-            "re": re,
-            "_extract_search_terms": lambda s: [],
-            "_score_file_relevance": lambda sf, smap, req, terms: 1,  # positive -> tier1
-            "_file_status_badge": lambda s: "",
-            "LARGE_FILE_WINDOW": 500,
-            "_grep_relevant_sections": lambda *a, **k: "L10: do_thing()\nL11: return x",
-            "_dlog": lambda *a, **k: None,
-        }
-        exec(compile(fn_src, "<pipeline>", "exec"), ns)
-        self._build = ns["_build_natural_file_context"]
+        from services.pipeline import file_context
+        self._build = file_context._build_natural_file_context
 
     def _run(self):
         big_content = "\n".join(f"line {i}" for i in range(600))   # 600 lines > 500
@@ -95,6 +83,7 @@ class LargeFileExcerptFunctional(unittest.TestCase):
         }
         return self._build(
             session_files, symbol_maps_by_name, "fix the do_thing function",
+            mark_shown=False,
         )
 
     def test_returns_three_tuple(self):
@@ -126,11 +115,16 @@ class GuardConsumesExcerptSet(unittest.TestCase):
         self.src = _load_source()
 
     def test_caller_unpacks_three_values(self):
+        # The call moved into services/context_usage/compose_edit.py
+        # (`compose_edit_context`), which returns a dict that the pipeline reads.
+        compose_edit = _read(_COMPOSE_EDIT)
         self.assertIn(
-            "file_context, _tier1_names, _tier1_excerpt_only = _build_natural_file_context(",
-            self.src,
-            "caller must unpack the new excerpt-only set",
+            "file_context, tier1_names, tier1_excerpt_only = _build_natural_file_context(",
+            compose_edit,
+            "caller must unpack the excerpt-only set",
         )
+        self.assertIn('"tier1_excerpt_only": tier1_excerpt_only', compose_edit)
+        self.assertIn('_tier1_excerpt_only = _edit_ctx["tier1_excerpt_only"]', self.src)
 
     def test_guard_excludes_excerpt_only(self):
         # The redirect predicate must require files NOT be excerpt-only.

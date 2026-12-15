@@ -249,9 +249,12 @@ async def test_web_search_enabled_adds_tool_and_surfaces_sources(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_web_search_disabled_by_default_no_tool_no_sources(monkeypatch):
-    """Proves the feature is strictly opt-in: with the setting left at its
-    default (off), the already-working Claude Ask/Plan path is byte-for-byte
-    unaffected — no `tools` kwarg sent, no web_search_sources on `done`."""
+    """With the ``web_search_enabled`` setting off, the Claude Ask/Plan path
+    sends no `tools` kwarg and no web_search_sources on `done`.
+
+    The setting is pinned off explicitly: new installs seed it "true"
+    (0621a0b), so reading the real DB made this test depend on whichever
+    settings row earlier tests had created."""
     plain_round = [
         _Event("content_block_delta", index=0, delta=_Delta(text="Paris is the capital of France.")),
         _Event("content_block_stop", index=0),
@@ -266,7 +269,8 @@ async def test_web_search_disabled_by_default_no_tool_no_sources(monkeypatch):
     monkeypatch.setattr(pipeline, "_max_output_tokens", lambda m: 4096)
     monkeypatch.setattr(pipeline, "_get_thinking_kwargs", lambda m, budget: {})
     monkeypatch.setattr(pipeline, "_get_effort_kwargs", lambda m: {})
-    # get_setting left as the real implementation → "web_search_enabled" defaults to false.
+    monkeypatch.setattr(pipeline, "get_setting",
+                         lambda key, default=None: "false" if key == "web_search_enabled" else default)
 
     events = await _collect(pipeline.run_chat_stream(
         messages=[{"role": "user", "content": "What's the capital of France?"}],

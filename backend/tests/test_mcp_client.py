@@ -34,7 +34,9 @@ from services.pipeline import _ask_plan_build_tool_instructions
 
 # Shared tool wording. Hashes are the MCP-off prompts after the
 # "one per turn" limits sentence. The test above still checks that
-# <mcp_request> is absent when MCP is off.
+# <mcp_request> is absent when MCP is off. _XML_ANSWER pins the answer prompt
+# without its trailing diagram rules (833ff4d appended them to answer mode
+# only); the rules are asserted separately in the test.
 _XML_EDIT = "d7a7a5129cfbb41ba3bb9631f80d75f772507b9cb049a5a07c9eef5883624cf4"
 _XML_ANSWER = "aa72487573d8acc4f23d2189e282d831ee4ea31ccdbdd413aeb6cf0a6b9911ba"
 _ASK_FILES = "51d74c20603b2091cbc241e675edcad4329450c75bb3dce3d00d32a1a626ffc6"
@@ -178,10 +180,14 @@ def test_prompts_match_the_pre_mcp_output_when_mcp_is_off():
         has_files=True, gh_enabled=False, gh_known_repos=[], max_rounds=4,
     )
     assert _sha(xml_edit) == _XML_EDIT
-    assert _sha(xml_answer) == _XML_ANSWER
+    from services.diagram_spec import DIAGRAM_RULES
+    diagram_suffix = "\n" + DIAGRAM_RULES + "\n"
+    assert xml_answer.endswith(diagram_suffix)
+    assert _sha(xml_answer[:-len(diagram_suffix)]) == _XML_ANSWER
+    assert DIAGRAM_RULES not in xml_edit
     assert _sha(ask_files) == _ASK_FILES
     pipeline = pipeline_source()
-    assert '_stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent"]' in pipeline
+    assert '_stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent", "app_capture", "deploy_watch"]' in pipeline
     assert "mcp>=" not in Path("requirements.txt").read_text()
     assert "mcp>=2,<3" in Path("requirements-local.txt").read_text()
     assert INSTALL_HINT.startswith("cd backend")

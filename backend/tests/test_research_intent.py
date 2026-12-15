@@ -68,7 +68,9 @@ def test_pipeline_appends_the_hint_without_changing_the_instruction_builder():
     pipeline = pipeline_source()
     assert "research_off_hint" in pipeline
     assert '_active_agent_instruction + "\\n\\n" + _research_hint' in pipeline
-    assert 'system_parts.append("\\n" + _research_hint)' in pipeline
+    # Ask/Plan prompt composition (moved out of chat_stream into context_usage) appends it too.
+    compose = Path("services/context_usage/compose_ask_plan.py").read_text(encoding="utf-8")
+    assert 'system_parts.append("\\n" + _research_hint)' in compose
     plain = build_xml_agent_instruction(wants_edit=True, github_enabled=True, history_enabled=True)
     assert "turned off" not in plain
     assert "<web_search_request>" not in plain

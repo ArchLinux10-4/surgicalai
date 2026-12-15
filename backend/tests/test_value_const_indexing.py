@@ -78,11 +78,15 @@ def test_object_and_array_consts_captured():
     assert "d: [1, 2, 3]" in syms["CFG"].code
 
 
-def test_small_scalars_are_skipped():
+def test_small_scalar_consts_are_indexed_as_variables():
+    """6d556f8 removed the size gate: a compact top-level const (``const SMALL = 5``)
+    that is not indexed makes the edit resolve to symbol_not_found and get dropped."""
     syms = _names(SRC)
-    # plain scalar consts add noise without being editable regions — skip them
-    assert "SMALL" not in syms
-    assert "NAME" not in syms
+    for name in ("SMALL", "NAME"):
+        assert name in syms, f"{name} not indexed; got {list(syms)}"
+        assert syms[name].symbol_type.value == "variable"
+    assert syms["SMALL"].start_line == syms["SMALL"].end_line == 3
+    assert "const SMALL = 5" in syms["SMALL"].code
 
 
 def test_arrow_consts_not_double_counted():

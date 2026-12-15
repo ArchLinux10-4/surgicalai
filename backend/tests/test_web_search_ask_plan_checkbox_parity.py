@@ -116,8 +116,9 @@ async def test_per_message_flag_true_adds_tool_when_global_setting_off(monkeypat
     Ask/Plan web search instead of being silently ignored."""
     fake_client = _FakeClient([_plain_answer_round()])
     _apply_common_mocks(monkeypatch, fake_client)
-    # get_setting left as the real implementation → "web_search_enabled"
-    # (the legacy global toggle) defaults to false.
+    # Pin the legacy global toggle off (new installs seed it "true", 0621a0b).
+    monkeypatch.setattr(pipeline, "get_setting",
+                         lambda key, default=None: "false" if key == "web_search_enabled" else default)
 
     events = await _collect(pipeline.run_chat_stream(
         messages=[{"role": "user", "content": "What's new in AI?"}],
@@ -165,7 +166,10 @@ async def test_both_off_no_tool(monkeypatch):
     → strictly no change from the pre-fix default-off behavior."""
     fake_client = _FakeClient([_plain_answer_round()])
     _apply_common_mocks(monkeypatch, fake_client)
-    # get_setting left as the real implementation → global toggle defaults false.
+    # Pin the global toggle off: new installs seed it "true" (0621a0b), so the
+    # real DB value is not "default off" and depends on earlier tests.
+    monkeypatch.setattr(pipeline, "get_setting",
+                         lambda key, default=None: "false" if key == "web_search_enabled" else default)
 
     events = await _collect(pipeline.run_chat_stream(
         messages=[{"role": "user", "content": "What's new in AI?"}],

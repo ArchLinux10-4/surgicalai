@@ -375,14 +375,24 @@ def test_run_local_tool_loop_fail_soft_round_one(monkeypatch):
 
 
 def test_api_pull_only_in_settings_router():
+    import os
+
+    # Prune non-source dirs while walking: rglob would descend into backend/.venv
+    # (thousands of files, ~27s) and could hit the suite timeout.
+    skip = {".venv", ".venv-test", "venv", "node_modules", "__pycache__", ".git",
+            "site-packages", "tests"}
     hits = []
-    for path in _BACKEND.rglob("*.py"):
-        rel = path.relative_to(_BACKEND)
-        if "tests" in rel.parts or str(rel) == "routers/settings.py":
-            continue
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        if "/api/pull" in text:
-            hits.append(str(rel))
+    for dirpath, dirnames, filenames in os.walk(_BACKEND):
+        dirnames[:] = [d for d in dirnames if d not in skip]
+        for name in filenames:
+            if not name.endswith(".py"):
+                continue
+            path = Path(dirpath) / name
+            rel = path.relative_to(_BACKEND).as_posix()
+            if rel == "routers/settings.py":
+                continue
+            if "/api/pull" in path.read_text(encoding="utf-8", errors="ignore"):
+                hits.append(rel)
     assert hits == []
 
 

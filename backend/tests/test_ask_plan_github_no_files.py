@@ -160,9 +160,20 @@ async def test_github_tools_available_with_zero_session_files(monkeypatch):
 async def test_no_tools_and_no_github_falls_back_to_legacy_streaming(monkeypatch):
     """When there are no files AND GitHub isn't connected/enabled, the tool
     loop must stay off entirely and behavior must be byte-identical to
-    before this fix (live streaming, no tag docs in the system prompt)."""
+    before this fix (live streaming, no tag docs in the system prompt).
+
+    screenshot_app (c12c49f) and deploy_watch (d184730) are now offered on
+    every online model, so both are switched off here to reach the "no tools
+    at all" state.
+    """
     monkeypatch.setattr(gh_tag, "natural_github_availability",
                          lambda user_id, dlog=None: (False, []))
+    import services.app_capture.gate as _sa_gate
+    monkeypatch.setattr(_sa_gate, "screenshot_app_available",
+                         lambda user_id="", model="": False)
+    import services.deploy_watch.gate as _dw_gate
+    monkeypatch.setattr(_dw_gate, "deploy_watch_available",
+                         lambda user_id="", model="": False)
 
     round1 = "Plain answer, no tools needed."
     fake_client = _FakeClient([_text_events(round1)])

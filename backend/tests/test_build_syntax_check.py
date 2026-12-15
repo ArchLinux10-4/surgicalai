@@ -79,11 +79,23 @@ def test_new_broken_file_flagged(syn_env):
     assert "new.py" in note
 
 
-def test_ts_never_flagged(syn_env):
+def test_ts_break_flagged(syn_env):
+    """JS/TS syntax errors are reported (advisory note) since the JS/TS write gate."""
     from services.build_syntax_check import syntax_notes
     sid = syn_env["sid"]
     before = [{"filename": "a.ts", "content": "export const A = 1\n"}]
     _put_file(sid, "a.ts", "export const A = (\n")
+    note = syntax_notes(sid, {
+        "changes_by_file": {"a.ts": {"filename": "a.ts", "changes": [{}]}},
+    }, before)
+    assert "a.ts" in note
+
+
+def test_valid_ts_change_not_flagged(syn_env):
+    from services.build_syntax_check import syntax_notes
+    sid = syn_env["sid"]
+    before = [{"filename": "a.ts", "content": "export const A = 1\n"}]
+    _put_file(sid, "a.ts", "export const A: number = 2\n")
     note = syntax_notes(sid, {
         "changes_by_file": {"a.ts": {"filename": "a.ts", "changes": [{}]}},
     }, before)

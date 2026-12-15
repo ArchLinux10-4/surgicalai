@@ -394,3 +394,154 @@ def test_openai_rename_drops_max_tokens_for_luna():
     assert renamed["max_completion_tokens"] == 1200
     assert "max_tokens" not in renamed
     assert renamed["stream"] is True
+
+
+# ── Live prose: text reaches the chat as it arrives, not once per round ────
+def _run_native(rounds, *, mode="ask", execute=None, max_rounds=24):
+    """Drive the native loop over canned rounds; return (events, rounds_consumed_log)."""
+    call_log = []
+
+    def _chat(client, model=None, messages=None, **_kw):
+        call_log.append(1)
+        return rounds[len(call_log) - 1]
+
+    agen = gapn.run_grok_ask_plan_native_stream(
+        client=object(), chat_model="grok-4.5",
+        all_messages=[{"role": "user", "content": "How does login work?"}],
+        mode=mode, gh_nat_enabled=False, gh_known_repos=[],
+        symbol_maps_by_name={}, file_content_lookup={},
+        execute_tool_round_fn=execute or (lambda **_kw: ["hit"]),
+        chat_create_fn=_chat, iter_chunks_fn=_iter_chunks_fn,
+        max_rounds=max_rounds, deadline_s=480, session_id="s", user_id="u",
+        dlog=lambda *a, **k: None,
+    )
+    return _sse_events(_drain(agen))
+
+
+def _tool_round(args=None):
+    args = args or json.dumps({"terms": ["login"], "reason": "r"})
+    return [
+        _Chunk(_Delta(tool_calls=[
+            _TCDelta(0, id="call_1", name="request_search", arguments=args)])),
+        _Chunk(finish_reason="tool_calls"),
+    ]
+
+
+def _tokens(events):
+    return [e["content"] for e in events if e["type"] == "token"]
+
+
+def test_final_answer_streams_as_several_token_events():
+    pieces = ["Login ", "checks the ", "password ", "hash.\n"]
+    events = _run_native([[*(_Chunk(_Delta(content=p)) for p in pieces),
+                           _Chunk(finish_reason="stop")]])
+    toks = _tokens(events)
+    assert len(toks) > 1
+    assert "".join(toks) == "Login checks the password hash."
+
+
+def test_first_token_is_sent_before_the_model_finishes_the_round():
+    consumed = []
+
+    def _stream():
+        for piece in ("First ", "second ", "third."):
+            consumed.append(piece)
+            yield _Chunk(_Delta(content=piece))
+        consumed.append("END")
+        yield _Chunk(finish_reason="stop")
+
+    def _chat(client, model=None, messages=None, **_kw):
+        return _stream()
+
+    async def _first_token_state():
+        agen = gapn.run_grok_ask_plan_native_stream(
+            client=object(), chat_model="grok-4.5",
+            all_messages=[{"role": "user", "content": "q"}],
+            mode="ask", gh_nat_enabled=False, gh_known_repos=[],
+            symbol_maps_by_name={}, file_content_lookup={},
+            execute_tool_round_fn=lambda **_kw: [],
+            chat_create_fn=_chat, iter_chunks_fn=_iter_chunks_fn,
+            max_rounds=4, deadline_s=30, session_id="s", user_id="u",
+            dlog=lambda *a, **k: None,
+        )
+        async for raw in agen:
+            if json.loads(raw[6:])["type"] == "token":
+                state = list(consumed)
+                await agen.aclose()
+                return state
+        return None
+
+    state = asyncio.run(_first_token_state())
+    assert state is not None and "END" not in state
+
+
+def test_leading_and_trailing_whitespace_never_reach_the_chat():
+    events = _run_native([[_Chunk(_Delta(content="\n\n  ")),
+                           _Chunk(_Delta(content="Hello")),
+                           _Chunk(_Delta(content="  world  \n")),
+                           _Chunk(finish_reason="stop")]])
+    assert "".join(_tokens(events)) == "Hello  world"
+
+
+def test_empty_answer_still_gets_the_fallback_message():
+    events = _run_native([[_Chunk(_Delta(content="   ")), _Chunk(finish_reason="stop")]])
+    assert "".join(_tokens(events)).startswith("I don't have anything more to add")
+
+
+def test_narration_before_a_tool_call_is_shown_and_separated_from_the_answer():
+    events = _run_native([
+        [_Chunk(_Delta(content="Let me check the login code.")),
+         *_tool_round()],
+        [_Chunk(_Delta(content="It hashes the password.")),
+         _Chunk(finish_reason="stop")],
+    ])
+    assert "".join(_tokens(events)) == (
+        "Let me check the login code.\n\nIt hashes the password.")
+
+
+def test_blocked_round_after_narration_does_not_repeat_the_narration():
+    blocked = json.dumps({"reason": "the file was never attached"})
+    events = _run_native([[
+        _Chunk(_Delta(content="Checking the file.")),
+        _Chunk(_Delta(tool_calls=[
+            _TCDelta(0, id="c1", name="report_blocked", arguments=blocked)])),
+        _Chunk(finish_reason="tool_calls"),
+    ]])
+    joined = "".join(_tokens(events))
+    assert joined == "Checking the file.\n\nthe file was never attached"
+
+
+def test_setting_off_keeps_one_token_per_answer(monkeypatch):
+    import database
+    monkeypatch.setattr(
+        database, "get_setting",
+        lambda key, default=None: "off" if key == "ask_plan_live_prose" else default)
+    events = _run_native([[_Chunk(_Delta(content="One ")),
+                           _Chunk(_Delta(content="piece.")),
+                           _Chunk(finish_reason="stop")]])
+    assert _tokens(events) == ["One piece."]
+
+
+def test_live_prose_joined_output_equals_strip_for_any_split():
+    import random
+    from services.live_prose import LiveProse
+    rng = random.Random(7)
+    samples = ["", "   ", "a", " a ", "\n\nHello world\n", "a b\n\nc  ",
+               "  lead and trail \n\t", "x" * 40 + "  " + "y" * 10 + "\n\n"]
+    for text in samples:
+        for _ in range(200):
+            cuts = sorted(rng.sample(range(len(text) + 1), k=min(len(text) + 1, rng.randint(0, 6))))
+            parts, prev = [], 0
+            for c in cuts + [len(text)]:
+                parts.append(text[prev:c])
+                prev = c
+            live = LiveProse()
+            assert "".join(live.feed(p) for p in parts) == text.strip()
+            assert live.emitted == len(text.strip())
+
+
+def test_openai_41_family_gets_a_valid_output_cap():
+    from services.pipeline import _max_output_tokens
+    assert _max_output_tokens("gpt-4.1") == 32768
+    assert _max_output_tokens("gpt-4.1-mini") == 32768
+    assert _max_output_tokens("gpt-5.5") == 64000

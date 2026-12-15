@@ -17,6 +17,10 @@ _MODEL_MAX_OUTPUT = {
     "claude-opus-4-6": 128000,
     "claude-sonnet-4-6": 128000,
     "claude-haiku-5-5": 128000,
+    # OpenAI 4.1 family tops out at 32768 output tokens; the 64000 default made
+    # every Ask/Plan call 400 ("max_tokens is too large: 64000"). The prefix
+    # rule also covers gpt-4.1-mini and gpt-4.1-nano.
+    "gpt-4.1": 32768,
 }
 
 
