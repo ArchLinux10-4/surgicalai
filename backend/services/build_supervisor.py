@@ -456,6 +456,21 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     collected.append("\n\n**Syntax check**\n" + _syn)
             except Exception:
                 pass
+            # A step can be built in part: the judge named places the first edit
+            # missed and a follow-up pass could not write them. Say so in the
+            # message instead of leaving "Built N of N" to stand alone.
+            try:
+                _unapplied = [u for u in (parsed.get("unapplied_parts") or []) if isinstance(u, dict)]
+                if _unapplied:
+                    collected.append(
+                        "\n\n**Not fully built**\nThese parts of a step were not applied:\n"
+                        + "\n".join(
+                            f"- `{u.get('symbol') or ''}` in `{u.get('filename') or ''}`: {u.get('part') or ''}"
+                            for u in _unapplied[:12]
+                        )
+                    )
+            except Exception:
+                pass
             _drop_held_changes(parsed, apply_out)
             for fail in apply_out.get("failed") or []:
                 skips = list(parsed.get("skipped_changes") or [])
@@ -468,7 +483,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
 
             try:
                 from services.plan_build_qa import run_segment_qa
-                await run_segment_qa(session_id, user_id, parsed)
+                await run_segment_qa(session_id, user_id, parsed, steps=steps)
             except Exception:
                 pass
 

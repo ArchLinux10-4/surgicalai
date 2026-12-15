@@ -1210,6 +1210,10 @@ def _resolve_search_multifile(
 
     result_parts = []
     seen_paths: set = set()
+    # Absolute line ranges already printed per symbol. A later hit inside one of
+    # them is not printed again, but it IS a hit: reporting it as "NOT FOUND"
+    # made the agent distrust the whole search (session 5f3fb45a).
+    shown_ranges: dict = {}
 
     from services.limits import MAX_SEARCH_TERMS as _search_cap
     # Per term, across all attached files. The old code stopped at the first
@@ -1221,6 +1225,7 @@ def _resolve_search_multifile(
     for term in terms[:_search_cap]:  # cap to avoid context explosion
         term_lower = term.lower()
         term_hits = 0
+        term_seen_above = False
 
         for fname, (smap, _sf) in symbol_maps_by_name.items():
             file_hits = 0
@@ -1270,6 +1275,9 @@ def _resolve_search_multifile(
                         f"({sym.symbol_type.value}, L{sym.start_line}–{sym.end_line})]:\n"
                         f"{numbered}{trunc}"
                     )
+                    shown_ranges.setdefault(path_key, []).append(
+                        (sym.start_line, sym.start_line + len(shown) - 1)
+                    )
                     term_hits += 1
                     file_hits += 1
                     if file_hits >= _MATCHES_PER_FILE or term_hits >= _MATCHES_PER_TERM:
@@ -1300,8 +1308,9 @@ def _resolve_search_multifile(
                     # Keyed by symbol, not line: each hit prints up to 181 lines of
                     # its symbol, so a line key would repeat the same window.
                     path_key = f"{fname}::{best_sym.full_path}"
-                    if path_key in seen_paths:
-                        continue
+                    if any(lo_ <= lineno <= hi_ for lo_, hi_ in shown_ranges.get(path_key, ())):
+                        term_seen_above = True
+                        continue  # this line is inside text already printed above
                     seen_paths.add(path_key)
                     code = getattr(best_sym, "code", "") or ""
                     code_lines_s = code.splitlines()
@@ -1314,6 +1323,9 @@ def _resolve_search_multifile(
                     lo = max(0, match_idx - _WIN)
                     hi = min(len(code_lines_s), match_idx + _WIN + 1)
                     shown = code_lines_s[lo:hi]
+                    shown_ranges.setdefault(path_key, []).append(
+                        (best_sym.start_line + lo, best_sym.start_line + hi - 1)
+                    )
                     pre = f"  ... [{lo} earlier line(s) in this symbol]\n" if lo > 0 else ""
                     post = f"\n  ... [{len(code_lines_s)-hi} later line(s) in this symbol]" if hi < len(code_lines_s) else ""
                     numbered = "\n".join(
@@ -1350,7 +1362,11 @@ def _resolve_search_multifile(
             if term_hits >= _MATCHES_PER_TERM:
                 break
 
-        if not term_hits:
+        if not term_hits and term_seen_above:
+            result_parts.append(
+                f"FOUND: '{term}' — every match is inside an excerpt printed above."
+            )
+        elif not term_hits:
             result_parts.append(f"NOT FOUND: '{term}' — not in any uploaded file.")
 
     if not result_parts:

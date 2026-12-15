@@ -531,6 +531,7 @@ async def _execute_single_edit(
     on_text=None,
     hard_ceiling_s: float | None = None,
     window_description: str | None = None,
+    anchored_only: bool = False,
 ) -> str | None:
     """
     Focused single-symbol edit call for Plan→Execute orchestration.
@@ -542,6 +543,10 @@ async def _execute_single_edit(
     window. The model still reads ``change_description``. A follow-up carries
     the whole step's wording in the prompt, but only the one remaining part
     should pull the window, or the generic words win again.
+
+    ``anchored_only`` (follow-up passes): ask for old_code/new_code only. A
+    follow-up block is applied by exact text match, so a line-range block or a
+    whole-symbol block would be dropped (session 5f3fb45a).
     """
     import json as _json
 
@@ -565,18 +570,36 @@ async def _execute_single_edit(
     from services.agent_tool_spec import plan_step_lead as _plan_step_lead
     _step_lead = _plan_step_lead(symbol_name, filename, _symbol_in_index)
 
+    if anchored_only:
+        _edit_form_rules = (
+            "- Use old_code and new_code. Copy old_code exactly from the file shown, without the "
+            "line-number prefixes. It must match one place only, so add a neighbouring line if it "
+            "could match twice. To insert code, put the existing line next to the insertion point "
+            "in old_code and repeat it in new_code with your addition. "
+            "Do NOT use edit_start_line/edit_end_line.\n"
+        )
+        _edit_fields_rule = (
+            "- The JSON must have: filename, symbol, description, old_code, new_code\n"
+        )
+    else:
+        _edit_form_rules = (
+            "- For large files: use edit_start_line/edit_end_line (absolute line numbers shown in context)\n"
+            "- For small symbols you can see entirely: include the COMPLETE edited symbol in new_code\n"
+            "- For large symbols (>200 lines): PREFER old_code/new_code — copy only the few lines changing. "
+            "Avoid edit_start_line/edit_end_line unless the change is a contiguous block you can fully output without truncation.\n"
+        )
+        _edit_fields_rule = (
+            "- The JSON must have: filename, symbol, description, new_code (and optionally old_code, "
+            "or edit_start_line + edit_end_line)\n"
+        )
     focused_system = (
         "You are SurgicalAI. Produce exactly ONE <surgical_edit> block for the requested change.\n\n"
         "Rules:\n"
-        "- For large files: use edit_start_line/edit_end_line (absolute line numbers shown in context)\n"
-        "- For small symbols you can see entirely: include the COMPLETE edited symbol in new_code\n"
-        "- For large symbols (>200 lines): PREFER old_code/new_code — copy only the few lines changing. "
-        "Avoid edit_start_line/edit_end_line unless the change is a contiguous block you can fully output without truncation.\n"
-        "- Match original indentation exactly\n"
+        + _edit_form_rules
+        + "- Match original indentation exactly\n"
         "- Copy ALL unchanged lines verbatim\n"
-        "- The JSON must have: filename, symbol, description, new_code (and optionally old_code, "
-        "or edit_start_line + edit_end_line)\n"
-        "- Do NOT produce explanatory text outside the <surgical_edit> block\n"
+        + _edit_fields_rule
+        + "- Do NOT produce explanatory text outside the <surgical_edit> block\n"
         "\n\n"
         + BUILD_BEST_PRACTICES
     )
@@ -733,7 +756,12 @@ async def _execute_single_edit(
             f"{sym_index}"
             f"⚠️ LARGE FILE ({file_line_count} lines) — showing focused window "
             f"with absolute line numbers.\n"
-            f"Use edit_start_line/edit_end_line for precise edits.\n\n"
+            + (
+                "Use old_code/new_code for precise edits: copy old_code exactly from the file "
+                "below, without the line numbers.\n\n"
+                if anchored_only else
+                "Use edit_start_line/edit_end_line for precise edits.\n\n"
+            ) +
             f"File content (focused):\n```\n{file_display}\n```\n\n"
             "Produce exactly ONE <surgical_edit> block now."
         )
@@ -831,7 +859,8 @@ async def _execute_single_edit(
                 return await _execute_single_edit(
                     aclient, _fb, filename, symbol_name, change_description, file_content,
                     symbol_map, user_request, session_id, user_id,
-                    max_wait_s=max_wait_s, on_text=on_text, hard_ceiling_s=hard_ceiling_s)
+                    max_wait_s=max_wait_s, on_text=on_text, hard_ceiling_s=hard_ceiling_s,
+                    anchored_only=anchored_only)
 
         text = "".join(_chunks)
 
@@ -900,6 +929,45 @@ _PLAN_FOLLOWUP_SYSTEM = (
 )
 
 
+def _followup_raw_to_json(raw) -> str | None:
+    """One follow-up block as strict JSON text, or None if no edit can be read.
+
+    A follow-up pass answers in whatever form an edit block takes: strict JSON,
+    JSON that needs repair, or the ``<filename>``/``<old_code>``/``<new_code>``
+    tag form the model prefers. Session 5f3fb45a: two of three follow-up blocks
+    were correct and exactly anchored, were in tag form, and were dropped because
+    only ``json.loads`` was tried. This is the same fallback chain the main edit
+    parser uses, in the same order.
+    """
+    import json as _j
+
+    text = (raw or "").strip() if isinstance(raw, str) else ""
+    if not text:
+        return None
+
+    def _repaired():
+        cleaned = _extract_json_from_text(text)
+        return _j.loads(_repair_json(
+            cleaned.strip() if isinstance(cleaned, str) else _j.dumps(cleaned)
+        ))
+
+    attempts = (
+        lambda: _j.loads(text),
+        lambda: _j.loads(_repair_json(text)),
+        _repaired,
+        lambda: _regex_extract_edit_block(text),
+    )
+    for attempt in attempts:
+        try:
+            data = attempt()
+        except Exception:
+            continue
+        if isinstance(data, dict) and data:
+            data.pop("_extraction_format", None)
+            return _j.dumps(data)
+    return None
+
+
 async def _plan_step_followups(
     aclient, model: str, *,
     filename: str, symbol_name: str, description: str,
@@ -907,6 +975,7 @@ async def _plan_step_followups(
     user_request: str, chain_seq: int,
     session_id: str = "", user_id: str = "",
     budget_s: float = 120.0, on_progress=None,
+    unapplied: list | None = None,
 ):
     """Finish the parts of a plan step that one focused window could not reach.
 
@@ -915,6 +984,15 @@ async def _plan_step_followups(
     pass leaves the first edit exactly as it was. Credit exhaustion and timeouts
     stop the follow-ups and are reported through ``status``; the next plan step
     surfaces them itself.
+
+    ``unapplied``: when given, every part the judge listed that did not make it
+    into the file (no block, unreadable block, no exact match, timeout) is
+    appended to it, so the caller can say so instead of reporting a finished step.
+
+    Small symbols are judged too. Session 5f3fb45a: the ConfidenceBadge step
+    ("render 'Editor 9/10' when compact") came back as a signature-only edit in
+    3 of 3 replays, and the judge named the missing button text 3 of 3 times.
+    ``plan_step_followup_small=false`` restores the old mega-symbol-only judge.
     """
     import asyncio as _aio
     import json as _json
@@ -924,7 +1002,6 @@ async def _plan_step_followups(
     def _left() -> float:
         return max(5.0, budget_s - (time.monotonic() - t0))
 
-    # Only mega-symbols run in a capped window; a small symbol is shown whole.
     target = None
     for s_ in getattr(symbol_map, "symbols", None) or []:
         if symbol_name in (getattr(s_, "full_path", ""), getattr(s_, "name", "")):
@@ -933,7 +1010,10 @@ async def _plan_step_followups(
     if target is None:
         return [], content, "symbol_not_in_map"
     sym_lines = int(target.end_line) - int(target.start_line) + 1
-    if sym_lines <= PLAN_EXECUTE_MAX_WINDOW:
+    if (
+        sym_lines <= PLAN_EXECUTE_MAX_WINDOW
+        and get_setting("plan_step_followup_small", "true") == "false"
+    ):
         return [], content, "small_symbol"
 
     try:
@@ -987,6 +1067,10 @@ async def _plan_step_followups(
 
     introduced = _new_names(first_raw)
 
+    def _miss(p: str) -> None:
+        if unapplied is not None:
+            unapplied.append(p)
+
     extra: list = []
     cur = content
     cur_map = symbol_map
@@ -1018,31 +1102,43 @@ async def _plan_step_followups(
                     lambda m: "" if m.group(0) in introduced else m.group(0),
                     part,
                 ),
+                anchored_only=True,
             )
         except _PlanStepTimeout:
             status = "timeout"
+            for p_ in parts[n:]:
+                _miss(p_)
             break
         except _AnthropicCreditExhaustedError:
             status = "credit_exhausted"
+            for p_ in parts[n:]:
+                _miss(p_)
             break
         except Exception as e:
             _dlog("plan_followup_pass_error", session_id=session_id, user_id=user_id,
                   filename=filename, symbol=symbol_name, part=part[:200], error=str(e)[:200])
             status = "pass_error"
+            _miss(part)
             continue
         if not raw:
             _dlog("plan_followup_no_block", session_id=session_id, user_id=user_id,
                   filename=filename, symbol=symbol_name, part=part[:200])
+            _miss(part)
             continue
-        new_content, parsed = apply_plan_edit_to_content(raw, cur)
+        # The model answers in the forms any edit block can take, not only strict
+        # JSON. Read it the way the main edit parser does (session 5f3fb45a).
+        raw_json = _followup_raw_to_json(raw)
+        new_content, parsed = apply_plan_edit_to_content(raw_json or raw, cur)
         if new_content is None or new_content == cur:
             _dlog("plan_followup_not_applicable", session_id=session_id, user_id=user_id,
                   filename=filename, symbol=symbol_name, part=part[:200],
-                  has_old_code=bool(parsed and parsed.get("old_code")))
+                  has_old_code=bool(parsed and parsed.get("old_code")),
+                  parsed=bool(raw_json), raw_len=len(raw))
+            _miss(part)
             continue
         parsed["_chain_seq"] = chain_seq
         extra.append(_json.dumps(parsed))
-        introduced |= _new_names(raw)
+        introduced |= _new_names(raw_json or raw)
         cur = new_content
         _dlog("plan_followup_applied", session_id=session_id, user_id=user_id,
               filename=filename, symbol=symbol_name, part=part[:200],
@@ -2051,6 +2147,9 @@ async def run_natural_pipeline_stream(
         new_file_blocks_raw: list = []
         _plan_answered_steps: list = []
         _plan_created_steps: list = []
+        # Parts of a plan step the follow-up passes could not apply. Reported on
+        # the result so a half-built step is never shown as "Built 3 of 3".
+        _plan_unapplied_parts: list = []
         edit_plan_data: list | None = None
         # Round7: at most one mega-symbol plan→surgical reroute per request.
         _mega_plan_reroute_count = 0
@@ -7048,6 +7147,7 @@ async def run_natural_pipeline_stream(
                             and _fu_content != p_content
                         ):
                             _fu_msgs: list = []
+                            _fu_unapplied: list = []
                             _fu_budget = max(
                                 5.0, min(_step_cap * 2, PIPELINE_DEADLINE_S - (time.time() - _pipeline_t0)),
                             )
@@ -7059,6 +7159,7 @@ async def run_natural_pipeline_stream(
                                 user_request=user_request, chain_seq=plan_idx,
                                 session_id=session_id, user_id=user_id,
                                 budget_s=_fu_budget, on_progress=_fu_msgs.append,
+                                unapplied=_fu_unapplied,
                             ))
                             while not _fu_task.done():
                                 await asyncio.wait({_fu_task}, timeout=5)
@@ -7077,10 +7178,18 @@ async def run_natural_pipeline_stream(
                                 file_content_lookup_stream[p_filename] = _fu_new
                                 yield sse({"type": "progress",
                                            "content": f"✅ {p_symbol}: {len(_fu_blocks)} more part(s) of this step done"})
+                            for _part in _fu_unapplied:
+                                _plan_unapplied_parts.append({
+                                    "filename": p_filename, "symbol": p_symbol, "part": _part,
+                                })
+                            if _fu_unapplied:
+                                yield sse({"type": "progress",
+                                           "content": f"⚠️ {p_symbol}: {len(_fu_unapplied)} part(s) of this step could not be applied"})
                             _dlog("plan_followup_done",
                                   session_id=session_id, user_id=user_id,
                                   filename=p_filename, symbol=p_symbol,
-                                  added_blocks=len(_fu_blocks), status=_fu_status)
+                                  added_blocks=len(_fu_blocks), status=_fu_status,
+                                  unapplied=len(_fu_unapplied))
                     else:
                         try:
                             for _x in _step_discard(
@@ -14284,6 +14393,10 @@ async def run_natural_pipeline_stream(
             "intent": intent,
             "summary": (
                 f"Built {_step_done} of {_step_done + len(_still)} steps across {_file_n} files"
+                + (
+                    f"; {len(_plan_unapplied_parts)} part(s) of a step were not applied"
+                    if _plan_unapplied_parts else ""
+                )
                 if _plan_build
                 else "; ".join(summary_parts[:3])
             ),
@@ -14302,6 +14415,8 @@ async def run_natural_pipeline_stream(
             result["lint_notes"] = _lint_notes
             result["plan_answered_steps"] = list(_plan_answered_steps)
             result["plan_created_steps"] = list(_plan_created_steps)
+            if _plan_unapplied_parts:
+                result["unapplied_parts"] = list(_plan_unapplied_parts)
             result["failed_steps"] = [
                 {
                     "filename": s.get("filename") or "",

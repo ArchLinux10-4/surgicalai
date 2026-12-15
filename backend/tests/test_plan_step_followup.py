@@ -280,3 +280,150 @@ def test_the_symbol_map_is_refreshed_after_an_earlier_step_grew_the_file(monkeyp
     refreshed = [kw for n, kw in logs if n == "plan_symbol_map_refreshed"]
     assert len(refreshed) == 1, [n for n in _names(logs) if "plan" in n]
     assert refreshed[0]["running_lines"] == refreshed[0]["original_lines"] + 1
+
+
+# ── session 5f3fb45a: valid follow-up edits were thrown away ────────────────
+#
+# Plan: "Collapsed diff card badges" (3 steps: QABadge, ConfidenceBadge,
+# FileChangeCard). The FileChangeCard step names five places in one 1130-line
+# component. The judge listed three parts as undone and each got its own pass.
+# Replaying the step with the same model (claude-sonnet-5-5) returned, for two
+# of the three passes, a correct edit in the model's usual tag form:
+#
+#   <filename>..</filename><symbol>..</symbol><description>..</description>
+#   <old_code>{applying && applyProgress && (</old_code><new_code>..</new_code>
+#
+# and, for the third, JSON with edit_start_line/edit_end_line and no old_code.
+# apply_plan_edit_to_content only accepted JSON with old_code, so all three were
+# logged ``plan_followup_not_applicable`` and dropped. The build reported
+# "Built 3 of 3 steps" and the header work never existed.
+
+def _xml_edit(old, new, description="edit"):
+    return _text_events(
+        "<surgical_edit>"
+        "<filename>big.py</filename>\n<symbol>big</symbol>\n"
+        f"<description>{description}</description>\n"
+        f"<old_code>{old}</old_code>\n<new_code>{new}</new_code>"
+        "</surgical_edit>"
+    )
+
+
+def _result_card(events) -> dict:
+    cards = [json.loads(e["content"]) for e in events if e.get("type") == "smart_result"]
+    assert cards, [e.get("type") for e in events]
+    return cards[-1]
+
+
+def test_a_follow_up_in_tag_form_is_applied_not_dropped(monkeypatch, plan_db):
+    second = _xml_edit("    marker_b = 2  # SITE_B", "    marker_b = 2  # SITE_B\n    use(alpha_flag)")
+    _client, events, logs = _run_plan(
+        monkeypatch, plan_db, [_first_edit(), _verdict(REMAINING), second])
+
+    code = _card_code(events)
+    assert "use(alpha_flag)" in code, "the follow-up block was dropped"
+    assert "plan_followup_applied" in _names(logs)
+    assert "plan_followup_not_applicable" not in _names(logs)
+    assert _result_card(events).get("unapplied_parts") in (None, [])
+
+
+def test_a_follow_up_part_that_cannot_be_applied_is_reported_not_silent(monkeypatch, plan_db):
+    bad = _edit("    this line does not exist", "    nope")
+    _client, events, logs = _run_plan(
+        monkeypatch, plan_db, [_first_edit(), _verdict(REMAINING), bad])
+
+    card = _result_card(events)
+    assert card["unapplied_parts"] == [
+        {"filename": "big.py", "symbol": "big", "part": "Read `alpha_flag` next to `SITE_B`"}
+    ]
+    assert "not applied" in card["summary"].lower()
+    assert "alpha_flag = True" in _card_code(events)  # the first edit still ships
+
+
+def test_a_follow_up_pass_is_told_to_anchor_on_old_code(monkeypatch, plan_db):
+    # The replay returned edit_start_line/edit_end_line for one part because the
+    # shared edit prompt says "For large files: use edit_start_line/edit_end_line".
+    # A follow-up block can only be applied by exact text, so ask for that.
+    client, _events, _logs = _run_plan(
+        monkeypatch, plan_db, [_first_edit(), _verdict(REMAINING), _second_edit()])
+
+    first_pass = json.dumps(client.messages.calls[0])
+    follow_up = json.dumps(client.messages.calls[2])
+    assert "Do NOT use edit_start_line" in follow_up
+    assert "Do NOT use edit_start_line" not in first_pass
+    assert "use edit_start_line/edit_end_line (absolute line numbers" in first_pass  # first pass unchanged
+
+
+# ── a small symbol is judged too (ConfidenceBadge) ──────────────────────────
+#
+# Same session. Step: "Add optional `compact` prop rendering 'Editor 9/10'".
+# The model's edit, 3 of 3 replays: the function signature only (old_code 55
+# chars, new_code 91 chars, no "Editor"). The judge, asked about that edit,
+# named the missing button text 3 of 3 times. The judge never ran because the
+# symbol is 107 lines: small symbols returned "small_symbol" before it.
+
+SMALL_SRC = "def tiny(x):\n    a = x\n    return a\n"
+SMALL_DESC = "Add `b` next to `a` and return `b` too"
+SMALL_PLAN = f"""Do it.
+
+```implementation_plan
+{{"steps": [
+  {{"filename": "tiny.py", "symbol": "tiny", "description": "{SMALL_DESC}"}}
+]}}
+```
+"""
+SMALL_FILES = [{"id": "f-tiny", "filename": "tiny.py", "content": SMALL_SRC, "language": "python", "file_type": "code"}]
+
+
+def _small_edit(old, new):
+    return _text_events("<surgical_edit>" + json.dumps({
+        "filename": "tiny.py", "symbol": "tiny", "description": "edit",
+        "old_code": old, "new_code": new,
+    }) + "</surgical_edit>")
+
+
+def _run_small(monkeypatch, plan_db, rounds, settings=None):
+    monkeypatch.setattr(pipeline, "run_qa_agent", _safe_qa)
+    ev = persist_plan_from_assistant_text(plan_db, SMALL_PLAN)
+    steps = forced_edit_plan_from_run(plan_db, ev["run_id"])
+    logs: list = []
+    st = {"qa_enabled": "0", "qa_auto_fix_rounds": "0"}
+    st.update(settings or {})
+    client, events = asyncio.run(_run(
+        monkeypatch, "Implement the attached implementation_plan steps exactly.", rounds,
+        logs=logs, session_files=[dict(f) for f in SMALL_FILES], session_id=plan_db,
+        user_id="user-a", forced_edit_plan=steps, plan_run_id=ev["run_id"], settings=st,
+    ))
+    return client, events, logs
+
+
+SMALL_REMAINING = {"complete": False, "remaining": [{"what": "Return `b` as well, next to `return a`"}]}
+
+
+def test_a_small_symbol_whose_edit_missed_part_of_the_step_is_finished(monkeypatch, plan_db):
+    first = _small_edit("    a = x", "    a = x\n    b = x")
+    second = _small_edit("    return a", "    return a, b")
+    client, events, logs = _run_small(
+        monkeypatch, plan_db, [first, _verdict(SMALL_REMAINING), second])
+
+    code = _card_code(events)
+    assert "b = x" in code and "return a, b" in code, code
+    assert "plan_followup_applied" in _names(logs)
+    assert len(client.messages.calls) == 3  # step, judge, one follow-up pass
+
+
+def test_a_complete_small_step_costs_one_judge_call(monkeypatch, plan_db):
+    first = _small_edit("    a = x", "    a = x\n    b = x")
+    client, events, _logs = _run_small(
+        monkeypatch, plan_db, [first, _verdict({"complete": True})])
+
+    assert len(client.messages.calls) == 2
+    assert "b = x" in _card_code(events)
+
+
+def test_small_symbol_judge_has_its_own_kill_switch(monkeypatch, plan_db):
+    first = _small_edit("    a = x", "    a = x\n    b = x")
+    client, _events, logs = _run_small(
+        monkeypatch, plan_db, [first], settings={"plan_step_followup_small": "false"})
+
+    assert len(client.messages.calls) == 1
+    assert "plan_followup_verdict" not in _names(logs)
