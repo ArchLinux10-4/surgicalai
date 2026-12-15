@@ -142,20 +142,43 @@ def test_hallucination_rejection_is_logged():
 
 def test_every_non_edit_round_now_records_correction_history():
     """The historical gap: `if not _got_edit: ... continue` used to skip
-    straight past history recording. Assert the continue now happens AFTER
-    a history append, not before."""
-    marker = 'if not _got_edit:'
-    i_block = _SRC.index(marker)
-    # Slice out this specific if-block (bounded by the next top-level
-    # `if ei != -1 and ec != -1:` that follows it in source order).
-    i_next = _SRC.index("if ei != -1 and ec != -1:", i_block)
-    block = _SRC[i_block:i_next]
-    assert '_correction_history.setdefault(idx, []).append(' in block, (
+    straight past history recording. Assert the `continue` happens AFTER a
+    `_correction_history.setdefault(idx, []).append(...)` in that same block."""
+    blocks = []
+    for node in ast.walk(ast.parse(_SRC)):
+        if (isinstance(node, ast.If)
+                and isinstance(node.test, ast.UnaryOp)
+                and isinstance(node.test.op, ast.Not)
+                and isinstance(node.test.operand, ast.Name)
+                and node.test.operand.id == "_got_edit"):
+            blocks.append(node)
+    assert blocks, "no `if not _got_edit:` block found in the pipeline"
+
+    def _is_history_append(stmt):
+        if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)):
+            return False
+        call = stmt.value
+        # _correction_history.setdefault(idx, []).append({...})
+        return (
+            isinstance(call.func, ast.Attribute) and call.func.attr == "append"
+            and isinstance(call.func.value, ast.Call)
+            and isinstance(call.func.value.func, ast.Attribute)
+            and call.func.value.func.attr == "setdefault"
+            and isinstance(call.func.value.func.value, ast.Name)
+            and call.func.value.func.value.id == "_correction_history"
+        )
+
+    for blk in blocks:
+        body = blk.body
+        append_idx = [i for i, st in enumerate(body) if _is_history_append(st)]
+        cont_idx = [i for i, st in enumerate(body) if isinstance(st, ast.Continue)]
+        if append_idx and cont_idx and min(append_idx) < max(cont_idx):
+            return
+    raise AssertionError(
         "a non-edit round (clean_abort / no_edit_block) must still be "
-        "recorded in _correction_history so later retry rounds aren't blind "
-        "to what was already tried"
+        "recorded in _correction_history before `continue`, so later retry "
+        "rounds aren't blind to what was already tried"
     )
-    assert "continue" in block
 
 
 def test_pipeline_module_still_parses():

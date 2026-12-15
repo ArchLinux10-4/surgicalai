@@ -185,28 +185,84 @@ def test_iter_openai_stream_chunks_helper_defined_once():
     assert src.count("def _iter_openai_stream_chunks(") == 1
 
 
+def _locate_marker(marker: str):
+    """Return (module_ast, marker_lineno) for the leaf module holding `marker`."""
+    import ast
+    for path in pipeline_files(include_init=False):
+        text = path.read_text(encoding="utf-8")
+        if marker in text:
+            line = text.count("\n", 0, text.index(marker)) + 1
+            return ast.parse(text), line
+    raise AssertionError(f"marker not found in any pipeline module: {marker!r}")
+
+
+def _helper_call_lines_in_enclosing_function(tree, marker_line: int) -> list[int]:
+    """Lines of `_iter_openai_stream_chunks(...)` calls in the innermost function
+    that encloses `marker_line` and starts at/after it."""
+    import ast
+    best = None
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                and node.lineno <= marker_line <= node.end_lineno:
+            if best is None or node.lineno >= best.lineno:
+                best = node
+    assert best is not None, "marker is not inside a function"
+    return [
+        n.lineno for n in ast.walk(best)
+        if isinstance(n, ast.Call)
+        and getattr(n.func, "id", None) == "_iter_openai_stream_chunks"
+        and n.lineno >= marker_line
+    ]
+
+
 @pytest.mark.parametrize("marker", [
-    # 1. Ask/Plan "GPT / Gemini shared tool loop" — reachable by Grok via
-    #    _get_client_for_model (services/pipeline.py, run_chat_stream).
+    # 1. run_chat_stream's Ask/Plan tag-protocol tool loop (Gemini / non-native
+    #    OpenAI-compatible models; Grok and GPT Ask/Plan now use the native loop
+    #    in services/grok_ask_plan_native.py, covered by the next test).
     "_oai_client = _get_client_for_model(chat_model, user_id, session_id=session_id)",
     # 2. run_chat_stream's shared OpenAI/GPT/Grok streaming branch.
     'if _is_grok_model(chat_model):\n                _dlog("run_chat_stream_grok_client"',
-    # 3. Smart pipeline chat's shared GPT/Grok streaming branch.
+    # 3. Natural pipeline's GPT/Grok streaming branch (Grok client selection).
     '_dlog("natural_pipeline_grok_client"',
-    # 4. Natural pipeline's Grok-native-tools streaming loop.
-    '_dlog("natural_grok_native_tools_attached"',
+    # 4. Natural pipeline's native-function-tools streaming loop (Grok + GPT).
+    '_dlog("natural_native_tools_attached"',
 ])
 def test_each_identified_grok_reachable_loop_uses_the_shared_helper(marker):
-    """For each Grok-reachable streaming loop identified in this repo, the
-    `_iter_openai_stream_chunks(` call must appear within a bounded window
-    after the loop's own identifying marker — proving that specific loop was
-    migrated to the guarded helper, not just that the helper exists
-    somewhere in the file."""
-    src = _pipeline_src()
-    assert marker in src, f"marker not found (source may have shifted): {marker!r}"
-    start = src.index(marker)
-    window = src[start:start + 2000]
-    assert "_iter_openai_stream_chunks(" in window
+    """For each streaming loop identified in this repo, the
+    `_iter_openai_stream_chunks(` call must appear shortly after the loop's own
+    identifying marker, inside the same function — proving that specific loop
+    was migrated to the guarded helper, not just that the helper exists
+    somewhere."""
+    tree, marker_line = _locate_marker(marker)
+    calls = _helper_call_lines_in_enclosing_function(tree, marker_line)
+    assert calls, f"no _iter_openai_stream_chunks( call after marker {marker!r}"
+    assert min(calls) - marker_line <= 120, (
+        f"nearest helper call is {min(calls) - marker_line} lines after {marker!r}; "
+        "the loop that marker introduces is probably unguarded")
+
+
+def test_grok_ask_plan_native_loop_uses_injected_helper_and_chat_stream_wires_it():
+    """Ask/Plan for Grok/GPT streams via services/grok_ask_plan_native.py, which
+    must iterate chunks through the injected `iter_chunks_fn`, and run_chat_stream
+    must inject the guarded helper."""
+    import ast
+    mod = _BACKEND / "services" / "grok_ask_plan_native.py"
+    tree = ast.parse(mod.read_text(encoding="utf-8"))
+    guarded = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "iter_chunks_fn"
+    ]
+    assert guarded, "grok_ask_plan_native no longer iterates via iter_chunks_fn"
+    # Wiring: run_chat_stream passes the real helper as iter_chunks_fn.
+    chat_tree = ast.parse((_BACKEND / "services" / "pipeline" / "chat_stream.py")
+                          .read_text(encoding="utf-8"))
+    wired = [
+        kw for n in ast.walk(chat_tree) if isinstance(n, ast.Call)
+        for kw in n.keywords
+        if kw.arg == "iter_chunks_fn"
+        and getattr(kw.value, "id", None) == "_iter_openai_stream_chunks"
+    ]
+    assert wired, "run_chat_stream does not pass _iter_openai_stream_chunks as iter_chunks_fn"
 
 
 def test_no_remaining_unguarded_choices_index_in_streaming_loops():

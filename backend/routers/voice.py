@@ -71,6 +71,47 @@ def _transcribe_sync(client: OpenAI, ext: str, data: bytes, ctype: str):
     raise RuntimeError("no transcription model configured")
 
 
+def _usage_field(usage, name: str) -> int:
+    value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, 0)
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _record_voice_usage(user_id: str, model: str, result) -> None:
+    """Log the billed transcription call. usage_meter does not patch audio calls.
+
+    Token models report input/output tokens. Duration-billed models (whisper-1)
+    report seconds only, so they are recorded with zero tokens and estimated=True:
+    the call shows up for the user instead of being invisible, and its cost stays
+    unpriced until the price table can price audio.
+    """
+    try:
+        import uuid
+
+        from services.usage_context import UsageCtx
+        from services.usage_meter import record_manual
+
+        usage = getattr(result, "usage", None)
+        in_tokens = _usage_field(usage, "input_tokens") if usage is not None else 0
+        out_tokens = _usage_field(usage, "output_tokens") if usage is not None else 0
+        record_manual(
+            "openai",
+            model,
+            input_tokens=in_tokens,
+            output_tokens=out_tokens,
+            purpose="voice",
+            estimated=not (in_tokens or out_tokens),
+            unattributed=False,
+            ctx=UsageCtx(
+                session_id="", user_id=user_id, turn_id=str(uuid.uuid4()), purpose="voice",
+            ),
+        )
+    except Exception as exc:
+        _dlog("voice_usage_record_failed", user_id=user_id, error=type(exc).__name__)
+
+
 @router.post("/transcribe")
 async def transcribe(request: Request, file: UploadFile = File(...)):
     user_id = getattr(request.state, "user_id", "") or ""
@@ -111,6 +152,7 @@ async def transcribe(request: Request, file: UploadFile = File(...)):
             detail="Voice transcription failed. Try again in a moment.",
         )
 
+    _record_voice_usage(user_id, model, result)
     text = (getattr(result, "text", None) or "").strip()
     _dlog(
         "voice_transcribe",

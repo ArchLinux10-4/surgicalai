@@ -221,15 +221,31 @@ def test_settings_get_resolves_and_post_stores_the_replacement(env):
     assert after.json()["anthropic_api_key_set"] is False
 
 
-def test_dispatch_modules_use_the_resolving_get_setting():
-    import database
-    from services import task_planner
-    from services.pipeline import chat_stream, natural_pipeline, smart_pipeline
+_DISPATCH_CHECK = r"""
+import database
+from services import task_planner
+from services.pipeline import chat_stream, natural_pipeline, smart_pipeline
 
-    assert chat_stream.get_setting is database.get_setting
-    assert natural_pipeline.get_setting is database.get_setting
-    assert smart_pipeline.get_setting is database.get_setting
-    assert task_planner.get_setting is database.get_setting
+for mod in (chat_stream, natural_pipeline, smart_pipeline, task_planner):
+    if mod.get_setting is not database.get_setting:
+        raise SystemExit(f"{mod.__name__}.get_setting is not database.get_setting")
+print("ok")
+"""
+
+
+def test_dispatch_modules_use_the_resolving_get_setting():
+    # Fresh interpreter: in-process, other tests importlib.reload(database) or
+    # import task_planner while database.get_setting is monkeypatched, which
+    # leaves these modules bound to a different function object.
+    with tempfile.TemporaryDirectory() as state:
+        run_env = {**os.environ, "SURGICALAI_STATE_DIR": state}
+        run_env.pop("DATABASE_URL", None)
+        out = subprocess.run(
+            [sys.executable, "-c", _DISPATCH_CHECK],
+            cwd=str(BACKEND), env=run_env, capture_output=True, text=True,
+        )
+    assert out.returncode == 0, out.stderr or out.stdout
+    assert "ok" in out.stdout
 
 
 class _Ctx:

@@ -627,7 +627,14 @@ def test_wiring_matches_local():
     assert "resolve_local_call" in native
     assert "local_cli_response" in steering
     assert '_streaming_t0 += float(_local_done.get("waited_s") or 0)' in pipeline
-    assert '"local"' in pipeline[pipeline.find("Recover a context-request tag"):pipeline.find("Recover a context-request tag") + 500]
+    # A <local> block halted by its stop sequence is recovered through the shared helper.
+    from services.pipeline.file_requests import CONTEXT_TAG_KINDS, recover_stopped_context_tag
+    assert "local" in CONTEXT_TAG_KINDS
+    body = '{"command": "ls"}'
+    tag_defs = {"local": {"open": "<local>", "close": "</local>"}}
+    got = recover_stopped_context_tag(
+        "in_local", "text <local>" + body, body, tag_defs, lambda kind, b: (kind, b))
+    assert got == ("local", body)
 
 
 def test_wiring_matches_aws():

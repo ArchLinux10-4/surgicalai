@@ -310,11 +310,22 @@ def test_parse_web_search_request_accepts_json_and_rejects_prose():
     assert len(long["query"]) == 300
 
 
+def _stop_tag_order(pipeline: str) -> list:
+    """The agent stop-tag list as declared in the pipeline source (it is a
+    function-local, so parse the literal instead of matching exact text)."""
+    import ast
+    import re
+    m = re.search(r"_stop_tag_order = (\[[^\]]*\])", pipeline)
+    assert m, "_stop_tag_order literal not found in pipeline source"
+    return ast.literal_eval(m.group(1))
+
+
 def test_pipeline_and_grok_wiring_guards():
     pipeline = pipeline_source()
     assert 'if _kind == "websearch"' in pipeline
     assert 'TAG_DEFS["websearch"]' in pipeline
-    assert '_stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent"]' in pipeline
+    # GPT only accepts the first four stop sequences; these must stay first.
+    assert _stop_tag_order(pipeline)[:4] == ["search", "filereq", "github", "plan"]
     assert "request_web_search" in gat.CONTEXT_TOOLS
     off = {t["function"]["name"] for t in gat.build_grok_agent_tools("agent", websearch_enabled=False)}
     on = {t["function"]["name"] for t in gat.build_grok_agent_tools("agent", websearch_enabled=True)}

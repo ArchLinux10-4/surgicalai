@@ -36,9 +36,17 @@ def _fresh(monkeypatch_env):
     return importlib.import_module("linter_validator")
 
 
+def _no_local_tsc(lv):
+    """Hermetic: a dev machine may have a real tsc on disk/PATH, which makes
+    linter_available() True regardless of the remote-service flag. These tests
+    are about the remote path, so pretend no local binary exists."""
+    lv._find_tsc = lambda: None
+    return lv
+
+
 def test_flag_off_by_default():
-    lv = _fresh({"TSC_ENABLED": None, "TSC_SERVICE_URL": "https://x/api/tsc"})
-    # flag off + no local tsc in CI -> not available, honest skip
+    lv = _no_local_tsc(_fresh({"TSC_ENABLED": None, "TSC_SERVICE_URL": "https://x/api/tsc"}))
+    # flag off + no local tsc -> not available, honest skip
     assert lv.linter_available("a.ts") is False
     assert lv._tsc_service_enabled() is False
 
@@ -49,7 +57,7 @@ def test_flag_on_with_url_is_available():
 
 
 def test_flag_on_without_url_not_available():
-    lv = _fresh({"TSC_ENABLED": "true", "TSC_SERVICE_URL": None})
+    lv = _no_local_tsc(_fresh({"TSC_ENABLED": "true", "TSC_SERVICE_URL": None}))
     assert lv.linter_available("a.ts") is False
 
 
@@ -109,6 +117,10 @@ def test_successful_parse_and_secret_header(stub_server):
         "line": 1, "column": 7,
         "message": "Type 'string' is not assignable to type 'number'.",
         "detail": "line 1, col 7: bad",
+        # `code`/`kind` were added by the syntactic-vs-semantic gate (b564dee).
+        # The stub service sends neither, so kind falls back to the derived
+        # default: unknown code -> "semantic" (advisory, never blocks).
+        "code": "", "kind": "semantic",
     }
     assert lv.count_linter_errors('const x: number = "no";', "a.ts") == 1
     assert _Handler.captured["secret"] == "s3cr3t"

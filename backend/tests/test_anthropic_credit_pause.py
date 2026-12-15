@@ -131,7 +131,12 @@ def test_save_and_load_credit_pause_roundtrip(tmp_path, monkeypatch):
 
 
 def test_execute_single_edit_rethrows_credit_error(monkeypatch):
-    """Regression: credit errors must not be swallowed as None (cb380321)."""
+    """Regression: credit errors must not be swallowed as None (cb380321).
+
+    The symbol must exist in ``file_content``; a missing symbol raises
+    ``_PlanSymbolNotFound`` before the model is called (see
+    ``test_execute_single_edit_missing_symbol_skips_model``).
+    """
     from services import pipeline as pl
 
     class _BoomStream:
@@ -163,7 +168,7 @@ def test_execute_single_edit_rethrows_credit_error(monkeypatch):
                 _BoomClient(),
                 "claude-sonnet-5",
                 "index.html",
-                "script_2",
+                "_setSmartExportStep",
                 "fix step indicator",
                 "function _setSmartExportStep(n) {}",
                 None,
@@ -174,6 +179,32 @@ def test_execute_single_edit_rethrows_credit_error(monkeypatch):
             )
 
     asyncio.run(_run())
+
+
+def test_execute_single_edit_missing_symbol_skips_model():
+    """A plan step whose symbol is not in the file must not call the model."""
+    from services import pipeline as pl
+    from services.pipeline.natural_pipeline import _PlanSymbolNotFound
+
+    calls = []
+
+    class _Client:
+        class messages:
+            @staticmethod
+            def stream(**kwargs):
+                calls.append(kwargs)
+                raise AssertionError("model must not be called")
+
+    async def _run():
+        with pytest.raises(_PlanSymbolNotFound):
+            await pl._execute_single_edit(
+                _Client(), "claude-sonnet-5", "index.html", "script_2",
+                "fix step indicator", "function _setSmartExportStep(n) {}",
+                None, "retry", "sess-test", "user-test", max_wait_s=5.0,
+            )
+
+    asyncio.run(_run())
+    assert calls == []
 
 
 def test_plan_gate_stashes_held_writes():

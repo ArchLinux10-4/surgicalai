@@ -63,6 +63,7 @@ import time
 from typing import Callable, Optional
 
 from services.best_practices import PLAN_FENCE_SYMBOL_RULES_SHORT
+from services.live_prose import LiveProse
 from services.grok_agent_tools import (
     build_grok_agent_tools,
     build_grok_system_suffix,
@@ -375,6 +376,17 @@ async def run_grok_ask_plan_native_stream(
             content, break_pending=_prose_break_pending, needs_break=_prose_needs_break,
         )
         return content
+
+    def _live_prose_enabled() -> bool:
+        """``ask_plan_live_prose`` = on (default) / off. Off keeps one token per round."""
+        try:
+            from database import get_setting
+            raw = get_setting("ask_plan_live_prose", "on")
+        except Exception:
+            raw = os.environ.get("SURGICALAI_ASK_PLAN_LIVE_PROSE", "on")
+        return (raw or "on").strip().lower() != "off"
+
+    _live_on = _live_prose_enabled()
     if steer_inbox is not None:
         yield _sse({"type": "steer_ready"})
     _ws_budget = None
@@ -448,6 +460,7 @@ async def run_grok_ask_plan_native_stream(
                                mode=mode, turn=tool_round))
 
             round_text = ""
+            _live = LiveProse() if _live_on else None
             reasoning_text = ""
             round_reasoning_items = None
             acc = StreamedToolCallAccumulator(dlog=dlog, session_id=session_id, user_id=user_id)
@@ -501,6 +514,11 @@ async def run_grok_ask_plan_native_stream(
                             thinking_open = False
                             yield _sse({"type": "thinking_end", "content": ""})
                         round_text += content
+                        if _live is not None:
+                            _shown = _live.feed(content)
+                            if _shown:
+                                yield _sse({"type": "token",
+                                            "content": _emit_prose(_shown)})
                     tc_delta = getattr(delta, "tool_calls", None)
                     if tc_delta:
                         named = acc.add_delta(tc_delta) or []
@@ -588,7 +606,8 @@ async def run_grok_ask_plan_native_stream(
                      text_chars=len(round_text), thinking_chars=len(reasoning_text),
                      tool_names=[], finish_reason=finish_reason)
                 _end_reason = "answer"
-                yield _sse({"type": "token", "content": _emit_prose(final_text)})
+                if _live is None or not _live.emitted:
+                    yield _sse({"type": "token", "content": _emit_prose(final_text)})
                 break
 
             calls = acc.finalize()
@@ -612,11 +631,15 @@ async def run_grok_ask_plan_native_stream(
                 dlog("grok_ask_plan_native_blocked", session_id=session_id,
                      user_id=user_id, tool_round=tool_round,
                      reason=translated.blocked_reason[:200])
-                blocked_text = round_text.strip()
-                blocked_text = (
-                    f"{blocked_text}\n\n{translated.blocked_reason}" if blocked_text
-                    else translated.blocked_reason
-                )
+                if _live is not None and _live.emitted:
+                    # The round's text is already on screen; add only the reason.
+                    blocked_text = f"\n\n{translated.blocked_reason}"
+                else:
+                    blocked_text = round_text.strip()
+                    blocked_text = (
+                        f"{blocked_text}\n\n{translated.blocked_reason}" if blocked_text
+                        else translated.blocked_reason
+                    )
                 yield _sse({"type": "token", "content": _emit_prose(blocked_text)})
                 _end_reason = "blocked"
                 break

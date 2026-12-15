@@ -139,32 +139,59 @@ async def test_ask_plan_search_request_round_trip(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ask_plan_gpt_search_request_round_trip(monkeypatch):
-    """Proves the fix: GPT (and, by the same code path, Gemini) now gets
-    the exact same search_request tool loop as Claude — this is the bug
-    this patch closes. Before this fix, GPT/Gemini fell straight into the
-    bare legacy branch below with zero tool access."""
+    """GPT Ask/Plan runs the NATIVE tool loop (grok_ask_plan_native, routed in
+    chat_stream.run_chat_stream), not the XML tag loop Claude/Gemini use.
+    Round 1 is a native ``request_search`` tool call; the loop must execute
+    it against the session files, feed the result back as a ``role: tool``
+    message, and stream the round-2 answer with no raw markup."""
     session_files = [
         {"filename": "utils.py", "content": "def compute_total(items):\n    return sum(items)\n"},
         {"filename": "main.py", "content": "from utils import compute_total\n\ndef run():\n    return compute_total([1, 2, 3])\n"},
     ]
 
-    round1_text = '<search_request>{"terms": ["compute_total"]}</search_request>'
-    round2_text = "compute_total sums a list of items. No tags here."
+    class _Fn:
+        def __init__(self, name=None, arguments=None):
+            self.name = name
+            self.arguments = arguments
 
-    class _FakeChoice:
-        def __init__(self, content):
-            self.delta = types.SimpleNamespace(content=content)
+    class _TCDelta:
+        def __init__(self, index, id=None, name=None, arguments=None):
+            self.index = index
+            self.id = id
+            self.function = _Fn(name, arguments)
 
-    class _FakeChunk:
-        def __init__(self, content):
-            self.choices = [_FakeChoice(content)]
+    class _Delta:
+        def __init__(self, content=None, tool_calls=None):
+            self.content = content
+            self.tool_calls = tool_calls
+            self.reasoning_content = None
 
+    class _Choice:
+        def __init__(self, delta=None, finish_reason=None):
+            self.delta = delta
+            self.finish_reason = finish_reason
+
+    class _Chunk:
+        def __init__(self, delta=None, finish_reason=None):
+            self.choices = [_Choice(delta, finish_reason)]
+
+    round1 = [
+        _Chunk(_Delta(tool_calls=[_TCDelta(
+            0, id="call_1", name="request_search",
+            arguments=json.dumps({"terms": ["compute_total"], "reason": "find it"}),
+        )])),
+        _Chunk(finish_reason="tool_calls"),
+    ]
+    round2 = [
+        _Chunk(_Delta(content="compute_total sums a list of items.")),
+        _Chunk(finish_reason="stop"),
+    ]
+    rounds = [round1, round2]
     calls = []
 
-    def _fake_chat_create(client, **kwargs):
-        calls.append(kwargs)
-        text = round1_text if len(calls) == 1 else round2_text
-        return iter([_FakeChunk(text)])
+    def _fake_chat_create(client, model=None, messages=None, **kwargs):
+        calls.append({"messages": list(messages), "tools": kwargs.get("tools")})
+        return iter(rounds[len(calls) - 1])
 
     monkeypatch.setattr(pipeline, "_is_claude_model", lambda m: False)
     monkeypatch.setattr(pipeline, "_is_gemini_model", lambda m: False)
@@ -180,13 +207,15 @@ async def test_ask_plan_gpt_search_request_round_trip(monkeypatch):
         session_files=session_files,
     ))
 
-    # Two model calls happened: initial + one tool round — same shape as
-    # the Claude test above, proving GPT gets the identical tool loop.
+    # Two model calls: the tool call, then the answer.
     assert len(calls) == 2
-    second_call_msgs = calls[1]["messages"]
-    joined = json.dumps(second_call_msgs)
-    assert "Search results for" in joined
-    assert "compute_total" in joined
+    tool_names = {t["function"]["name"] for t in calls[0]["tools"]}
+    assert "request_search" in tool_names
+    assert not tool_names & {"write_surgical_edit", "write_new_file", "write_edit_plan"}
+    # The search really ran against the session files and came back as a tool message.
+    tool_msgs = [m for m in calls[1]["messages"] if m.get("role") == "tool"]
+    assert tool_msgs, "expected the search result fed back as a tool message"
+    assert "compute_total" in json.dumps(tool_msgs)
 
     token_events = [e for e in events if e.get("type") == "token"]
     assert token_events, "expected at least one token event"

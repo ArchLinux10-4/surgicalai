@@ -18,7 +18,8 @@ run_suite() {
 
 extract_failed() {
   # Print failed/error nodeids, stripping leading ../ for root tests.
-  rg "^(FAILED|ERROR) " "$1" | sed -E 's/^(FAILED|ERROR) //; s|^\.\./||; s/ - .*//' | sort -u
+  # rg exits 1 when nothing matches (a clean run); pipefail must not treat that as an error.
+  { rg "^(FAILED|ERROR) " "$1" || true; } | sed -E 's/^(FAILED|ERROR) //; s|^\.\./||; s/ - .*//' | sort -u
 }
 
 extract_passed() {

@@ -1,12 +1,18 @@
 """
-Tests for decomposed pipeline: Phase 1 (search) + Phase 2 (edit).
+Tests for the interleaved agent loop in the natural pipeline.
+
+History: the pipeline briefly had a rigid Phase 1 (search-only) -> Phase 2
+(edit-only) wall (20a38b8). 42de116 replaced it with ONE governed agent loop
+in which every tool (search / file_request / github) and every output
+(surgical_edit / new_file / edit_plan) is legal on every turn, so search can
+never starve edits. The PHASE1_* constants, phase1_* dlogs, the Phase-2
+file_request safety net and the one-shot zero-text recovery stream no longer
+exist; the equivalents now live under `agent_*` names.
 
 Verifies:
-- Phase 1: search rounds, token budget, tag parsing, search results
-- Phase 2: edit streaming, tag parsing, deadline checks
-- Phase separation: search cannot starve edits (structural guarantee)
-
-Replaces the old monolithic starvation recovery tests (b88174c and prior).
+- Agent loop: search / file_request / github tool handling and budgets
+- Streaming: tag parsing, deadline + dead-stream governors, heartbeat
+- Empty-turn nudging, no-edits notice, Railway deadline gates on QA/plan-exec
 """
 import sys as _sys_ps
 from pathlib import Path as _Path_ps
@@ -79,59 +85,41 @@ _CORRECTION_INPUT_CHAR_BUDGET = NS["_CORRECTION_INPUT_CHAR_BUDGET"]
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Phase 1: Code Discovery Tests
+# Agent loop: code discovery (search / file_request / github) tests
 # ═══════════════════════════════════════════════════════════════════════
 
-class TestPhase1SearchConstants(unittest.TestCase):
-    """Verify Phase 1 constants and structure exist."""
+class TestAgentLoopSearchAndBudgets(unittest.TestCase):
+    """The interleaved agent loop replaced the Phase 1 constants (42de116).
+
+    Search can no longer starve edits because there is no search-only phase:
+    termination is governed by AGENT_MAX_TURNS plus the wall-clock governors.
+    """
 
     def setUp(self):
         self.src = pipeline_source()
 
-    def test_phase1_max_search_rounds_exists(self):
-        """PHASE1_MAX_SEARCH_ROUNDS must be defined."""
-        self.assertIn("PHASE1_MAX_SEARCH_ROUNDS = 3", self.src)
+    def test_agent_max_turns_is_runaway_backstop(self):
+        """AGENT_MAX_TURNS (default 60) replaced PHASE1_MAX_SEARCH_ROUNDS."""
+        self.assertIn('AGENT_MAX_TURNS = int(_os.getenv("AGENT_MAX_TURNS", "60"))', self.src)
+        self.assertIn("if _turn > AGENT_MAX_TURNS:", self.src)
+        self.assertIn("agent_loop_max_turns", self.src)
 
-    def test_phase1_max_tokens_exists(self):
-        """PHASE1_MAX_TOKENS must be small (search only needs tiny budget)."""
-        self.assertIn("PHASE1_MAX_TOKENS = 4096", self.src)
+    def test_agent_loop_lifecycle_dlogs_exist(self):
+        """Loop start / per-turn / done trace events (replaced phase1_complete etc.)."""
+        for ev in ("agent_loop_start", "agent_turn_start", "agent_loop_done"):
+            self.assertIn(f'"{ev}"', self.src, ev)
 
-    def test_phase1_instruction_exists(self):
-        """Phase 1 instruction must tell model to search OR say READY_TO_EDIT."""
-        self.assertIn("PHASE: CODE DISCOVERY", self.src)
-        self.assertIn("READY_TO_EDIT", self.src)
+    def test_agent_search_requested_dlog_exists(self):
+        """Loop must log search requests (was phase1_search_requested)."""
+        self.assertIn('"agent_search_requested"', self.src)
 
-    def test_phase1_no_thinking(self):
-        """Phase 1 must NOT include thinking kwargs — fast search only."""
-        # Find Phase 1 kwargs construction
-        idx = self.src.find("PHASE1_MAX_TOKENS")
-        p1_block = self.src[idx:idx + 500]
-        # _get_effort_kwargs is fine but _get_thinking_kwargs should NOT be there
-        self.assertNotIn("_get_thinking_kwargs", p1_block)
-
-    def test_phase1_complete_dlog_exists(self):
-        """Phase 1 must log completion with stats."""
-        self.assertIn("phase1_complete", self.src)
-
-    def test_phase1_ready_to_edit_dlog_exists(self):
-        """Phase 1 must log when model says READY_TO_EDIT."""
-        self.assertIn("phase1_ready_to_edit", self.src)
-
-    def test_phase1_search_round_done_dlog_exists(self):
-        """Phase 1 must log each round completion."""
-        self.assertIn("phase1_search_round_done", self.src)
-
-    def test_phase1_search_requested_dlog_exists(self):
-        """Phase 1 must log search requests."""
-        self.assertIn("phase1_search_requested", self.src)
-
-    def test_phase1_search_results_dlog_exists(self):
-        """Phase 1 must log search results."""
-        self.assertIn("phase1_search_results", self.src)
+    def test_agent_search_results_dlog_exists(self):
+        """Loop must log search results (was phase1_search_results)."""
+        self.assertIn('"agent_search_results"', self.src)
 
 
 class TestPhase1SearchDedup(unittest.TestCase):
-    """Verify Phase 1 deduplicates search terms."""
+    """Verify the agent loop deduplicates search terms."""
 
     def setUp(self):
         self.src = pipeline_source()
@@ -145,28 +133,33 @@ class TestPhase1SearchDedup(unittest.TestCase):
         """New terms must be filtered against already-searched terms."""
         self.assertIn("if t.lower() not in", self.src)
 
-    def test_all_terms_searched_exits(self):
-        """If all terms already searched, break out of search loop."""
-        self.assertIn("phase1_all_terms_searched", self.src)
+    def test_all_terms_searched_is_not_re_run(self):
+        """If every term was already searched, the loop logs it and tells the
+        model to use the earlier results instead of re-running the search
+        (was phase1_all_terms_searched)."""
+        idx = self.src.index('"agent_search_all_seen"')
+        block = self.src[idx:idx + 800]
+        self.assertIn("already searched", block)
+        self.assertIn("continue", block)
 
 
 class TestPhase1FileRequest(unittest.TestCase):
-    """Verify Phase 1 file request handling."""
+    """Verify agent-loop file request handling."""
 
     def setUp(self):
         self.src = pipeline_source()
 
     def test_tier1_guard_exists(self):
         """Tier-1 guard must prevent re-fetching files already in context."""
-        self.assertIn("phase1_filereq_tier1_guard", self.src)
+        self.assertIn("agent_filereq_tier1_guard", self.src)
 
     def test_max_file_req_total_exists(self):
         """MAX_FILE_REQ_TOTAL must cap total fetchable files."""
         self.assertIn("MAX_FILE_REQ_TOTAL = 15", self.src)
 
     def test_file_request_resolved_dlog_exists(self):
-        """Phase 1 must log resolved file requests."""
-        self.assertIn("phase1_file_request_resolved", self.src)
+        """The loop must log resolved file requests (was phase1_file_request_resolved)."""
+        self.assertIn("agent_file_request_resolved", self.src)
 
     def test_missing_file_note(self):
         """Missing files must produce a user-visible note."""
@@ -174,23 +167,25 @@ class TestPhase1FileRequest(unittest.TestCase):
 
 
 class TestPhase1GitHub(unittest.TestCase):
-    """Verify Phase 1 GitHub request handling."""
+    """Verify agent-loop GitHub request handling."""
 
     def setUp(self):
         self.src = pipeline_source()
 
     def test_github_budget_constants(self):
-        """GitHub round and attempt limits must exist."""
-        self.assertIn("MAX_GITHUB_ROUNDS = 6", self.src)
-        self.assertIn("MAX_GITHUB_ATTEMPTS = 12", self.src)
+        """GitHub read/write round and total attempt limits must exist
+        (MAX_GITHUB_ROUNDS=6/ATTEMPTS=12 became split read/write limits)."""
+        self.assertIn("MAX_GITHUB_READ_ROUNDS = 30", self.src)
+        self.assertIn("MAX_GITHUB_WRITE_ROUNDS = 30", self.src)
+        self.assertIn("MAX_GITHUB_ATTEMPTS = 60", self.src)
 
     def test_github_budget_exhausted_dlog(self):
         """Must log when GitHub budget is exhausted."""
-        self.assertIn("phase1_github_budget_exhausted", self.src)
+        self.assertIn("agent_github_budget_exhausted", self.src)
 
     def test_github_result_dlog(self):
         """Must log GitHub results."""
-        self.assertIn("phase1_github_result", self.src)
+        self.assertIn("agent_github_result", self.src)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -207,28 +202,26 @@ class TestPhase2EditStreaming(unittest.TestCase):
         """Phase 2 must log completion with stats."""
         self.assertIn("phase2_complete", self.src)
 
-    def test_phase2_uses_full_thinking(self):
-        """Phase 2 must use _get_thinking_kwargs for full thinking."""
-        # Find Phase 2 stream_kwargs construction (after PHASE 2 comment)
-        idx = self.src.find("PHASE 2: EDIT GENERATION")
-        self.assertGreater(idx, 0, "Phase 2 section must exist")
-        p2_block = self.src[idx:idx + 4500]
-        self.assertIn("_get_thinking_kwargs", p2_block)
+    def test_agent_turn_uses_full_thinking(self):
+        """Every agent-loop turn streams with the full thinking kwargs
+        (there is no thinking-free search phase any more)."""
+        idx = self.src.index('_dlog("agent_turn_start"')
+        block = self.src[idx:idx + 3000]
+        self.assertIn("stream_kwargs.update(_get_thinking_kwargs(arch_model", block)
 
-    def test_phase2_uses_full_max_tokens(self):
-        """Phase 2 must use _max_output_tokens (full budget)."""
-        idx = self.src.find("PHASE 2: EDIT GENERATION")
-        p2_block = self.src[idx:idx + 4500]
-        self.assertIn("_max_output_tokens", p2_block)
+    def test_agent_turn_uses_full_max_tokens(self):
+        """Every agent-loop turn uses the model's full output budget
+        (no small PHASE1_MAX_TOKENS turn)."""
+        idx = self.src.index('_dlog("agent_turn_start"')
+        block = self.src[idx:idx + 3000]
+        self.assertIn('"max_tokens": _max_output_tokens(arch_model)', block)
 
-    def test_phase2_ignores_search_tags(self):
-        """Phase 2 must ignore search/filereq tags (search phase is over)."""
-        self.assertIn("phase2_search_tag_ignored", self.src)
-
-    def test_phase2_search_injection(self):
-        """Phase 2 must inject accumulated search results into messages."""
-        self.assertIn("accumulated_search_results", self.src)
-        self.assertIn("all code discovery is complete", self.src)
+    def test_search_results_accumulate_and_feed_qa(self):
+        """Search results accumulate across turns (output contract of the loop)
+        and are handed to QA as extra context. (Replaces the Phase-2
+        "all code discovery is complete" injection, which no longer exists.)"""
+        self.assertIn("accumulated_search_results += search_results", self.src)
+        self.assertIn("_qa_other_context += \"\\n\\n\" + accumulated_search_results", self.src)
 
     def test_edit_heartbeat_exists(self):
         """Edit heartbeat progress must emit during long edits."""
@@ -250,17 +243,16 @@ class TestPhase2DeadlineChecks(unittest.TestCase):
         self.assertIn("STREAMING_THINKING_STALL_S = 120", self.src)
 
     def test_starvation_abort_flag_initialized(self):
-        """_streaming_starvation_abort must be initialized before Phase 2."""
+        """_streaming_starvation_abort must be initialized before the agent loop."""
         idx_flag = self.src.index("_streaming_starvation_abort = False")
-        idx_p2 = self.src.index("PHASE 2: EDIT GENERATION")
-        self.assertLess(idx_flag, idx_p2,
-                        "Flag must be initialized before Phase 2")
+        idx_loop = self.src.index('_dlog("agent_loop_start"')
+        self.assertLess(idx_flag, idx_loop,
+                        "Flag must be initialized before the agent loop")
 
     def test_round_text_timestamp_initialized(self):
-        """_round_last_text_ts must be set at start of Phase 2."""
-        # Find the Phase 2 _round_t0
-        idx_p2 = self.src.index("PHASE 2: EDIT GENERATION")
-        block = self.src[idx_p2:idx_p2 + 5000]
+        """_round_last_text_ts must be reset at the start of every agent turn."""
+        idx = self.src.index("# ── Per-turn state")
+        block = self.src[idx:idx + 2500]
         self.assertIn("_round_last_text_ts = time.time()", block)
 
     def test_text_timestamp_updated_on_text_chunk(self):
@@ -316,15 +308,19 @@ class TestPhase2TotalFailure(unittest.TestCase):
         self.assertIn("starvation_total_failure", self.src)
 
     def test_total_failure_user_message(self):
-        """User must see an error if Phase 2 produces nothing."""
-        self.assertIn("spent all available time thinking", self.src)
+        """User must see an honest, actionable message if the loop produces nothing
+        (old "spent all available time thinking" text was replaced)."""
+        idx = self.src.index('_dlog("starvation_total_failure"')
+        block = self.src[idx:idx + 4000]
+        self.assertIn("I wasn't able to produce code changes", block)
 
     def test_total_failure_returns(self):
         """Total failure must yield done and return."""
-        idx = self.src.find("starvation_total_failure")
-        after = self.src[idx:idx + 1000]
-        self.assertIn('"done"', after)
-        self.assertIn("return", after)
+        idx = self.src.index('_dlog("starvation_total_failure"')
+        after = self.src[idx:idx + 4000]
+        end = after.index("\n            return\n")
+        self.assertIn("_natural_done_payload(", after[:end])
+        self.assertIn('"type": "token"', after[:end])
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -332,30 +328,19 @@ class TestPhase2TotalFailure(unittest.TestCase):
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestPhaseDecompositionStructure(unittest.TestCase):
-    """Verify the structural guarantee: Phase 1 and Phase 2 are separate.
+    """Verify the old monolithic search/recovery machinery stays gone.
 
-    The core invariant: search (Phase 1) physically cannot starve
-    edits (Phase 2) because they are separate API calls with
-    independent token budgets.
+    The core invariant (now provided by the interleaved agent loop, not by a
+    phase wall): search cannot starve edits because every output is legal on
+    every turn.
     """
 
     def setUp(self):
         self.src = pipeline_source()
 
-    def test_two_phases_exist(self):
-        """Both PHASE 1 and PHASE 2 sections must exist."""
-        self.assertIn("PHASE 1: CODE DISCOVERY", self.src)
-        self.assertIn("PHASE 2: EDIT GENERATION", self.src)
-
-    def test_phase1_before_phase2(self):
-        """Phase 1 must come before Phase 2."""
-        idx1 = self.src.index("PHASE 1: CODE DISCOVERY")
-        idx2 = self.src.index("PHASE 2: EDIT GENERATION")
-        self.assertLess(idx1, idx2)
-
     def test_no_monolithic_search_loop(self):
         """Old monolithic search loop (search_round in range(MAX_SEARCH_ROUNDS))
-        must NOT exist — replaced by Phase 1 loop."""
+        must NOT exist — replaced by the interleaved agent loop."""
         # The old loop used "for search_round in range(MAX_SEARCH_ROUNDS"
         self.assertNotIn("for search_round in range(MAX_SEARCH_ROUNDS", self.src)
 
@@ -367,44 +352,38 @@ class TestPhaseDecompositionStructure(unittest.TestCase):
         self.assertNotIn("_forced_write_nudge_sent", self.src)
 
     def test_no_search_time_budget(self):
-        """Old SEARCH_TIME_BUDGET_S must NOT exist — Phase 1 has round limits."""
+        """Old SEARCH_TIME_BUDGET_S must NOT exist — the agent loop is bounded by AGENT_MAX_TURNS."""
         self.assertNotIn("SEARCH_TIME_BUDGET_S", self.src)
 
     def test_no_total_preedit_budget(self):
         """Old TOTAL_PREEDIT_BUDGET_S must NOT exist — each phase has own budget."""
         self.assertNotIn("TOTAL_PREEDIT_BUDGET_S", self.src)
 
-    def test_phase1_small_tokens(self):
-        """Phase 1 uses PHASE1_MAX_TOKENS (small), not full model budget."""
-        self.assertIn("PHASE1_MAX_TOKENS = 4096", self.src)
-
-    def test_phase2_full_tokens(self):
-        """Phase 2 uses _max_output_tokens (full model budget)."""
-        idx = self.src.index("PHASE 2: EDIT GENERATION")
-        p2_block = self.src[idx:idx + 4500]
-        self.assertIn("_max_output_tokens(arch_model)", p2_block)
-
 
 class TestPhase1TagParsing(unittest.TestCase):
-    """Verify Phase 1 tag parsing only handles search-phase tags."""
+    """Verify the agent loop parses tool-request tags and stop sequences."""
 
     def setUp(self):
         self.src = pipeline_source()
 
     def test_p1_tags_defined(self):
-        """Phase 1 tag set must include search and filereq."""
+        """Tool tag set must include search and filereq."""
         self.assertIn('"search", "filereq"', self.src)
 
     def test_p1_stop_sequences(self):
-        """Phase 1 must use stop sequences for its tag set."""
-        self.assertIn("_p1_stop_seqs", self.src)
+        """The loop must halt the stream at tool-call stop sequences
+        (was _p1_stop_seqs)."""
+        self.assertIn("_agent_stop_seqs", self.src)
+        self.assertIn('stream_kwargs["stop_sequences"] = _agent_stop_seqs', self.src)
 
     def test_unclosed_tag_handling(self):
-        """Phase 1 must handle unclosed tags from stop_sequence."""
-        idx = self.src.find("phase1_search_round_done")
-        # Before that dlog, unclosed tag handling should exist
-        block = self.src[max(0, idx - 2000):idx]
-        self.assertIn("_p1_state.startswith", block)
+        """The loop must recover a tool/plan tag that stop_sequence halted
+        before it closed (was _p1_state.startswith)."""
+        idx = self.src.index("# ── Recover a context-request tag the stop_sequence halted")
+        block = self.src[idx:idx + 600]
+        self.assertIn('state.startswith("in_")', block)
+        self.assertIn('"agent_plan_tag_recover_attempt"', self.src)
+        self.assertIn('"agent_request_tag_recovered"', self.src)
 
 
 class TestPhase2TagParsing(unittest.TestCase):
@@ -527,68 +506,76 @@ class TestAgentModeCodePresence(unittest.TestCase):
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestNoEditsTextOnlyNotice(unittest.TestCase):
-    """When model produces text but no edit blocks, user must see a notice."""
+    """When model produces text but no edit blocks, user must see a notice.
+
+    The decision lives in `pick_no_edits_notice` (file_requests.py); see also
+    backend/tests/test_no_edits_notice.py for the full matrix."""
 
     def setUp(self):
         self.src = pipeline_source()
 
     def test_no_edits_text_only_sends_user_notice(self):
-        self.assertIn("no_edits_text_only_notice", self.src)
-        self.assertIn("No code changes were produced", self.src)
+        from services.pipeline import pick_no_edits_notice
+        event, msg = pick_no_edits_notice(
+            hit_agent_max_turns=False, has_skipped_changes=False,
+            normal_buf="Here is how that works...", full_response="Here is how that works...",
+            agent_max_turns=60, edit_requested=True)
+        self.assertEqual(event, "no_edits_text_only_notice")
+        self.assertIn("No code was changed", msg)
+        # ...and the pipeline actually streams that message to the user
+        self.assertIn("pick_no_edits_notice(", self.src)
+        self.assertIn('yield sse({"type": "token", "content": _noedit_msg})', self.src)
 
     def test_no_edits_text_only_dlog(self):
-        idx = self.src.find("no_edits_text_only_notice")
-        self.assertGreater(idx, 0)
-        after = self.src[idx:idx + 300]
+        idx = self.src.index("_dlog(_notice_event,")
+        after = self.src[idx:idx + 600]
         self.assertIn("was_starvation_recovery", after)
 
     def test_no_edits_text_only_after_skipped_changes_check(self):
-        idx = self.src.find("no_edits_text_only_notice")
-        before = self.src[max(0, idx - 700):idx]
-        self.assertIn("elif full_response.strip()", before)
+        """The notice is only chosen when the plan produced no skipped steps
+        (skipped steps are reported via the failed-steps result instead)."""
+        idx = self.src.index("_notice_event, _noedit_msg = pick_no_edits_notice(")
+        before = self.src[max(0, idx - 3500):idx]
+        self.assertIn("elif not skipped_changes_struct:", before)
 
 
 class TestPhase1NoActionNudge(unittest.TestCase):
-    """Fix 1: Phase 1 no-action should nudge, not exit immediately."""
+    """An empty agent turn gets one nudge, a second consecutive one exits
+    (was the Phase 1 no-action nudge; now `_consecutive_empty_turns`)."""
 
     def setUp(self):
         self.src = pipeline_source()
 
     def test_consecutive_no_action_counter_exists(self):
-        """_consecutive_no_action counter is initialized before Phase 1 loop."""
-        idx = self.src.find("for _search_round in range(PHASE1_MAX_SEARCH_ROUNDS)")
-        self.assertNotEqual(idx, -1)
-        before = self.src[max(0, idx - 500):idx]
-        self.assertIn("_consecutive_no_action", before,
-                       "Must initialize _consecutive_no_action before loop")
+        """_consecutive_empty_turns is initialized before the agent loop starts."""
+        idx_init = self.src.index("_consecutive_empty_turns = 0")
+        idx_loop = self.src.index("_turn += 1")
+        self.assertLess(idx_init, idx_loop,
+                        "Must initialize _consecutive_empty_turns before loop")
 
     def test_no_action_sends_nudge_not_break(self):
-        """First no-action sends a nudge message, not an immediate break."""
-        idx = self.src.find("phase1_no_action")
-        self.assertNotEqual(idx, -1)
-        after = self.src[idx:idx + 1500]
-        self.assertIn("_consecutive_no_action", after,
-                       "No-action handler must track consecutive count")
-        self.assertIn("You MUST pick one", after,
-                       "No-action handler must nudge model to pick an action")
+        """First empty turn sends a nudge message, not an immediate break."""
+        idx = self.src.index('"agent_loop_empty_nudge"')
+        after = self.src[idx:idx + 1800]
+        self.assertIn("You didn't take an action", after,
+                      "No-action handler must nudge model to pick an action")
         self.assertIn("continue", after,
-                       "First no-action must continue the loop, not break")
+                      "First no-action must continue the loop, not break")
 
     def test_second_no_action_exits(self):
-        """Second consecutive no-action exits the loop."""
-        idx = self.src.find("phase1_no_action")
-        self.assertNotEqual(idx, -1)
-        after = self.src[idx:idx + 1500]
-        self.assertIn("consecutive_no_action >= 2", after,
-                       "Must exit on 2nd consecutive no-action")
+        """Second consecutive empty turn exits the loop."""
+        idx = self.src.index("_consecutive_empty_turns += 1")
+        after = self.src[idx:idx + 400]
+        self.assertIn("_consecutive_empty_turns >= 2", after)
+        self.assertIn('"agent_loop_empty_exit"', after)
+        self.assertIn("break", after)
 
     def test_action_resets_counter(self):
-        """Taking an action resets the consecutive no-action counter."""
-        idx = self.src.find("READY_TO_EDIT — model says it has enough context")
-        self.assertNotEqual(idx, -1)
-        before = self.src[max(0, idx - 500):idx]
-        self.assertIn("_consecutive_no_action = 0", before,
-                       "Action must reset no-action counter")
+        """Dispatching a requested tool (an action) resets the empty-turn counter."""
+        idx = self.src.index("            if pending_tool is not None:\n                _held = _flush_prose()")
+        after = self.src[idx:idx + 400]
+        self.assertIn("_consecutive_empty_turns = 0", after,
+                      "Action must reset no-action counter")
 
 
 class TestPhase1PostSearchHint(unittest.TestCase):
@@ -616,58 +603,6 @@ class TestPhase1PostSearchHint(unittest.TestCase):
                        "Hint condition must check that no files were requested yet")
 
 
-class TestPhase2FileRequestSafetyNet(unittest.TestCase):
-    """Fix 3: Phase 2 fulfills one file_request as safety net instead of ignoring."""
-
-    def setUp(self):
-        self.src = pipeline_source()
-
-    def test_phase2_filereq_flag_exists(self):
-        """_phase2_filereq_used flag is initialized."""
-        idx = self.src.find("PHASE 2: EDIT GENERATION")
-        self.assertNotEqual(idx, -1)
-        after = self.src[idx:idx + 2500]
-        self.assertIn("_phase2_filereq_used", after,
-                       "Must have _phase2_filereq_used flag near Phase 2 start")
-
-    def test_phase2_filereq_fulfills_files(self):
-        """Phase 2 branches set retry flag after fulfilling file requests."""
-        self.assertIn("phase2_filereq_safety_net", self.src,
-                       "Must have phase2_filereq_safety_net dlog")
-        # Both Claude and GPT branches must set the retry flag
-        self.assertGreaterEqual(
-            self.src.count("_phase2_filereq_retry = True"), 2,
-            "Must set _phase2_filereq_retry=True in both Claude and GPT branches")
-
-    def test_phase2_filereq_limited_to_once(self):
-        """Phase 2 file_request safety net only fires once."""
-        count = self.src.count('not _phase2_filereq_used')
-        self.assertGreaterEqual(count, 2,
-                                "Guard must appear in both Claude and GPT branches")
-        count_set = self.src.count('_phase2_filereq_used = True')
-        self.assertGreaterEqual(count_set, 2,
-                                "Flag must be set in both Claude and GPT branches")
-
-    def test_phase2_retry_continues_loop(self):
-        """After filereq safety net, retry loop continues instead of breaking."""
-        import re
-        # Claude branch also gates on the zero-text recovery retry
-        # (`or _no_text_retry`); GPT branch remains filereq-only.
-        checks = list(re.finditer(r'if _phase2_filereq_retry( or _no_text_retry)?:', self.src))
-        self.assertGreaterEqual(len(checks), 2,
-                                "Must check _phase2_filereq_retry in both branches")
-        for m in checks:
-            after = self.src[m.start():m.start() + 300]
-            self.assertIn("continue", after,
-                           f"Must continue retry loop at pos {m.start()}")
-
-    def test_gpt_phase2_filereq_safety_net(self):
-        """GPT branch also has file_request safety net."""
-        idx = self.src.find("phase2_filereq_safety_net_gpt")
-        self.assertNotEqual(idx, -1,
-                            "GPT branch must have phase2_filereq_safety_net_gpt dlog")
-
-
 class TestPhase2ThinkingStallDeadStream(unittest.TestCase):
     """Phase 2 stall detector must measure a DEAD stream (no bytes of any
     kind), not "thinking without text". Adaptive models (claude-sonnet-5)
@@ -687,7 +622,7 @@ class TestPhase2ThinkingStallDeadStream(unittest.TestCase):
         # then yield the thinking chunk (all in one block).
         i = self.src.find("_round_thinking_deltas += 1")
         self.assertNotEqual(i, -1)
-        window = self.src[max(0, i - 200):i + 200]
+        window = self.src[max(0, i - 300):i + 500]
         self.assertIn("_round_last_activity_ts = time.time()", window)
         self.assertIn("_round_last_thinking_ts", window)
         self.assertIn('yield sse({"type": "thinking", "content": thinking_chunk})', window)
@@ -700,13 +635,20 @@ class TestPhase2ThinkingStallDeadStream(unittest.TestCase):
         self.assertIn("_round_last_activity_ts", window)
 
     def test_stall_log_records_thinking_activity(self):
-        # Diagnostics must record thinking-delta count so future traces prove
-        # whether the stream was truly dead vs legitimately thinking.
+        # The stall abort records how long the stream was dead (age of the last
+        # byte of ANY kind), and the per-interval heartbeat + the "thinking
+        # active, ceiling waived" event carry the thinking-delta count, so a
+        # trace proves whether the stream was truly dead vs legitimately
+        # thinking. (The stall dlog itself no longer carries thinking_deltas /
+        # last_thinking_age_s since 42de116.)
         i = self.src.find('_dlog("streaming_thinking_stall"')
         self.assertNotEqual(i, -1)
-        window = self.src[i:i + 600]
-        self.assertIn("thinking_deltas=", window)
-        self.assertIn("last_thinking_age_s", window)
+        window = self.src[i:i + 400]
+        self.assertIn("stall_s=", window)
+        j = self.src.index('_dlog("streaming_heartbeat"')
+        self.assertIn("thinking_deltas=", self.src[j:j + 700])
+        k = self.src.index('_dlog("streaming_thinking_active_no_abort"')
+        self.assertIn("thinking_deltas=", self.src[k:k + 500])
 
     def test_runaway_backstops_still_present(self):
         # Dead-stream guard must NOT be the only bound — the phase deadline and
@@ -823,7 +765,9 @@ class TestRailwayDeadlineGates(unittest.TestCase):
         )
 
     def test_plan_exec_clamps_edit_timeout_to_budget(self):
-        self.assertIn("max_wait_s=max(5.0, min(120.0, _budget_left))", self.src)
+        # 120.0 became the per-step cap `_step_cap` (default 120s, overridable
+        # per (file, symbol) via plan_step_timeouts) in 3cba987.
+        self.assertIn("max_wait_s=max(5.0, min(_step_cap, _budget_left))", self.src)
         self.assertIn("_budget_left = PIPELINE_DEADLINE_S - (time.time() - _pipeline_t0)", self.src)
 
     # ── Killer 2: QA judge + pre-checks cannot run past the wall ─────────
@@ -832,25 +776,29 @@ class TestRailwayDeadlineGates(unittest.TestCase):
         self.assertIn("qa_skipped_over_budget", self.src)
 
     def test_qa_tasks_empty_when_over_budget(self):
-        self.assertIn("qa_tasks = [] if _qa_over_budget else [", self.src)
+        # `_skip_llm_qa` = over budget OR plan build OR QA disabled
+        self.assertIn("_skip_llm_qa = _qa_over_budget or", self.src)
+        self.assertIn("qa_tasks = [] if _skip_llm_qa else [", self.src)
 
     def test_qa_results_synthesized_when_skipped(self):
-        # Skipped QA must still yield one accepting verdict per change so the
-        # results stay aligned with change_shells and clear the 8/10 gate.
-        self.assertIn(
-            'if _qa_over_budget:\n            qa_results = [{',
-            self.src,
-        )
-        self.assertIn('"qa_score": 8,', self.src)
+        # Skipped QA must still yield exactly one verdict per change so the
+        # results stay aligned with change_shells. Since bce903f these are
+        # honest "skipped" verdicts (no fake 8/10 score) with
+        # skipped_reason="over_budget"; the gate treats "skipped" as advisory.
+        idx = self.src.index("        if _skip_llm_qa:\n            _qa_not_run = (")
+        block = self.src[idx:idx + 1200]
+        self.assertIn('"over_budget"', block)
+        self.assertIn('"verdict": "skipped", "qa_score": None', block)
+        self.assertIn("for _ in change_shells]", block)
 
     def test_structural_qa_gated_on_budget(self):
-        self.assertIn("if _has_sq_blocking is not None and not _qa_over_budget:", self.src)
+        self.assertIn("if _has_sq_blocking is not None and not _skip_llm_qa:", self.src)
 
     def test_tsc_precheck_gated_on_budget(self):
         # tsc pre-check loop must break out when over budget
-        _anchor = self.src.index("_tsc_orig_cache: dict = {}")
-        _window = self.src[_anchor:_anchor + 400]
-        self.assertIn("if _qa_over_budget:", _window)
+        _anchor = self.src.index("for _tfname, _tidxs in _tsc_pre_groups.items():")
+        _window = self.src[_anchor:_anchor + 200]
+        self.assertIn("if _skip_llm_qa:", _window)
         self.assertIn("break", _window)
 
     def test_qa_gate_before_results_collected(self):
@@ -882,9 +830,11 @@ class TestRailwayDeadlineGates(unittest.TestCase):
 # observability that makes any recurrence diagnosable.
 # ═══════════════════════════════════════════════════════════════════════
 class TestZeroTextCeiling(unittest.TestCase):
-    """Structural anti-starvation guard: a stream that yields no usable text
-    for STREAMING_NO_TEXT_CEILING_S must recover once, then abort — it can
-    never burn the full phase deadline producing nothing."""
+    """Structural anti-starvation guard: a stream that yields no text AND no
+    thinking for STREAMING_NO_TEXT_CEILING_S is aborted for that turn — it can
+    never burn the full phase deadline producing nothing. (The former one-shot
+    "recover with a direct nudge" stream was removed in 42de116; empty turns are
+    now handled by the agent loop's empty-turn nudge, see TestPhase1NoActionNudge.)"""
 
     def setUp(self):
         self.src = pipeline_source()
@@ -904,80 +854,38 @@ class TestZeroTextCeiling(unittest.TestCase):
 
     # ── Ceiling fires only when there is NO usable text ──────────────────
     def test_ceiling_guarded_on_empty_response(self):
-        """Ceiling must only trigger when full_response is empty — never
-        aborting a stream that has already produced editable text."""
-        idx = self.src.index("streaming_no_text_recovery")
-        block = self.src[max(0, idx - 400):idx]
-        self.assertIn("if (not full_response", block)
+        """Ceiling must only trigger when this turn's full_response is empty
+        AND the model is not thinking (63d30e8: ceiling honors active thinking)
+        — never aborting a stream that has produced text or is working."""
+        idx = self.src.index('_dlog("streaming_no_text_ceiling_abort"')
+        block = self.src[max(0, idx - 800):idx]
+        self.assertIn("not full_response", block)
+        self.assertIn("not had_thinking", block)
         self.assertIn("_stall_elapsed >= STREAMING_NO_TEXT_CEILING_S", block)
 
-    # ── Recovery-then-abort semantics ────────────────────────────────────
-    def test_recovery_used_flag_initialized(self):
-        self.assertIn("_no_text_recovery_used = False", self.src)
+    def test_ceiling_waived_while_thinking(self):
+        """When thinking is active the ceiling declines to abort and logs it once."""
+        idx = self.src.index('_dlog("streaming_thinking_active_no_abort"')
+        block = self.src[max(0, idx - 1000):idx]
+        self.assertIn("and had_thinking", block)
+        self.assertIn("_stall_elapsed >= STREAMING_NO_TEXT_CEILING_S", block)
 
-    def test_recovery_is_one_shot(self):
-        """First hit recovers (guarded by _no_text_recovery_used); a second
-        hit aborts. Recovery must be gated so it happens at most once."""
-        idx = self.src.index("streaming_no_text_recovery")
-        block = self.src[max(0, idx - 200):idx + 100]
-        self.assertIn("if not _no_text_recovery_used:", block)
-
-    def test_recovery_sets_used_flag(self):
-        idx = self.src.index("streaming_no_text_recovery")
-        block = self.src[max(0, idx - 200):idx]
-        self.assertIn("_no_text_recovery_used = True", block)
-
-    def test_recovery_injects_direct_nudge(self):
-        """Recovery must inject a hard 'stop thinking, emit edits now' prompt."""
-        idx = self.src.index("streaming_no_text_recovery")
-        block = self.src[idx:idx + 1200]
-        self.assertIn("Do NOT think further", block)
-        self.assertIn("<surgical_edit>", block)
-
-    def test_recovery_is_safe_no_double_apply(self):
-        """Recovery only re-prompts while full_response is empty, so no partial
-        edits can be double-applied. The guard condition proves this."""
-        idx = self.src.index("streaming_no_text_recovery")
-        cond = self.src[max(0, idx - 400):idx]
-        self.assertIn("not full_response", cond)
-
-    def test_recovery_resets_round_timers(self):
-        idx = self.src.index("streaming_no_text_recovery")
-        block = self.src[idx:idx + 2200]
-        for sym in ("_round_t0 = time.time()",
-                    "_round_last_activity_ts = time.time()",
-                    "_last_hb_ts = time.time()"):
-            self.assertIn(sym, block)
-
-    def test_recovery_triggers_retry_flag(self):
-        idx = self.src.index("streaming_no_text_recovery")
-        block = self.src[idx:idx + 2400]
-        self.assertIn("_no_text_retry = True", block)
-
-    def test_second_hit_aborts(self):
-        self.assertIn("streaming_no_text_ceiling_abort", self.src)
-        idx = self.src.index("streaming_no_text_ceiling_abort")
-        block = self.src[max(0, idx - 200):idx + 600]
+    def test_ceiling_abort_ends_turn_with_starvation_flag(self):
+        idx = self.src.index('_dlog("streaming_no_text_ceiling_abort"')
+        block = self.src[idx:idx + 600]
         self.assertIn("_streaming_starvation_abort = True", block)
-
-    # ── Retry gate wiring ────────────────────────────────────────────────
-    def test_retry_flag_initialized(self):
-        self.assertIn("_no_text_retry = False", self.src)
-
-    def test_retry_gate_handles_no_text_retry(self):
-        """The Claude retry gate must continue the stream loop on either the
-        filereq safety-net OR the zero-text recovery."""
-        self.assertIn("if _phase2_filereq_retry or _no_text_retry:", self.src)
-        idx = self.src.index("if _phase2_filereq_retry or _no_text_retry:")
-        block = self.src[idx:idx + 200]
-        self.assertIn("_no_text_retry = False", block)
-        self.assertIn("continue", block)
+        self.assertIn("break", block)
 
     # ── Structural ordering: ceiling < phase deadline ────────────────────
     def test_ceiling_is_stricter_than_phase_deadline(self):
         """The zero-text ceiling (180s) must be well under the 480s phase
         deadline so starvation is caught early — structurally, not by luck."""
-        self.assertLess(180, 480)
+        import re
+        m = re.search(r'"STREAMING_NO_TEXT_CEILING_S", "(\d+)"', self.src)
+        d = re.search(r"STREAMING_PHASE_DEADLINE_S = (\d+)", self.src)
+        self.assertIsNotNone(m)
+        self.assertIsNotNone(d)
+        self.assertLess(int(m.group(1)), int(d.group(1)))
 
 
 class TestStreamingHeartbeat(unittest.TestCase):

@@ -80,7 +80,11 @@ def test_checkpoint_yield_wrapped_in_try_except():
     resolution-phase checkpoints' own try/except pattern."""
     src = inspect.getsource(run_natural_pipeline_stream)
     idx = src.index('"phase": "plan_execute"')
-    surrounding = src[max(0, idx - 200):idx + 3400]
+    # Bound the window by the block's end (the next per-item progress yield)
+    # rather than a fixed char count, so unrelated growth doesn't break it.
+    end = src.index('f"Editing {p_symbol}', idx)
+    assert end - idx < 12000, "checkpoint block unexpectedly large; re-check bounds"
+    surrounding = src[max(0, idx - 200):end]
     assert "except Exception as _plan_ckpt_err:" in surrounding
     assert '"plan_execute_checkpoint_error"' in surrounding
     assert "except Exception as _enrich_err:" in surrounding

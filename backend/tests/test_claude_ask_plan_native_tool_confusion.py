@@ -109,6 +109,15 @@ def _mocks(monkeypatch, client):
     monkeypatch.setattr(pipeline, "_max_output_tokens", lambda m: 4096)
     monkeypatch.setattr(pipeline, "_get_thinking_kwargs", lambda m, budget: {})
     monkeypatch.setattr(pipeline, "_get_effort_kwargs", lambda m: {})
+    # The global web-search toggle lives in the shared settings DB (new installs
+    # seed it on, and other tests can leave it on). Pin it off so only the
+    # per-message `web_search_enabled` argument decides, as these tests assume.
+    real_get_setting = cs.get_setting
+    monkeypatch.setattr(
+        cs, "get_setting",
+        lambda key, default=None: "false" if key == "web_search_enabled"
+        else real_get_setting(key, default),
+    )
 
 
 _FILES = [{"filename": "a.py", "content": "def f():\n    return 1\n"}]

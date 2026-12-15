@@ -206,7 +206,10 @@ def test_pipeline_hooks_are_present_and_guarded():
     src = pipeline_source()
     assert 'get_setting("build_ux_events", "true")' in src
     assert "def _build_step(" in src
-    assert src.count("_bs = _build_step(") == 9
+    # 9 sites at 221c103/e9863c1, 10th added by 4a23d43 (oversize-file block).
+    # Every site is checked below, so count only guards against losing hooks.
+    n_sites = src.count("_bs = _build_step(")
+    assert n_sites >= 10
     assert "yield sse(build_steps_event" in src
     assert src.count("build_edit_event(") >= 2
     # The seed and every call site sit in their own try/except, and the
@@ -219,7 +222,7 @@ def test_pipeline_hooks_are_present_and_guarded():
     close_window = src[close_at:close_at + 500]
     assert "except Exception:" in close_window
     rest = src
-    for _ in range(9):
+    for _ in range(n_sites):
         at = rest.index("_bs = _build_step(")
         window = rest[max(0, at - 120):at + 420]
         assert "try:" in window

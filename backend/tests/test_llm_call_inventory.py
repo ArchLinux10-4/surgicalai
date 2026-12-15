@@ -5,8 +5,11 @@
 2. Every file that builds an SDK client must either set a usage context itself or be
    listed as inheriting one from a request-scoped generator (with the reason).
 """
+import os
 import re
 from pathlib import Path
+
+import pytest
 
 from pipeline_source import is_split, pipeline_files
 
@@ -67,11 +70,16 @@ def _is_raw_llm_line(line: str) -> bool:
 
 
 def _source_files():
-    for path in _BACKEND.rglob("*.py"):
-        rel = path.relative_to(_BACKEND)
-        if rel.parts[0] in _SKIP_TOP or "tests" in rel.parts:
-            continue
-        yield str(rel), path.read_text(encoding="utf-8", errors="ignore")
+    # os.walk with pruning: rglob would descend into .venv (thousands of files).
+    for dirpath, dirnames, filenames in os.walk(_BACKEND):
+        base = Path(dirpath)
+        if base == _BACKEND:
+            dirnames[:] = [d for d in dirnames if d not in _SKIP_TOP]
+        dirnames[:] = [d for d in dirnames if d != "tests" and d != "__pycache__"]
+        for name in filenames:
+            if name.endswith(".py"):
+                path = base / name
+                yield str(path.relative_to(_BACKEND)), path.read_text(encoding="utf-8", errors="ignore")
 
 
 def test_no_unlisted_raw_llm_http():
@@ -135,8 +143,29 @@ SDK_CALL_SITES: dict[str, str] = {
         "inherits: called from the pipeline (asyncio.to_thread copies the context)"
     ),
     "services/grok_provider.py": "inherits: client factory used by the pipeline",
+    "routers/voice.py": (
+        "metered by hand: audio.transcriptions is not patched by usage_meter, so the route "
+        "records each billed call with usage_meter.record_manual (see _record_voice_usage)"
+    ),
+    "services/context_usage/providers.py": (
+        "free endpoints: only calls Anthropic messages.count_tokens and OpenAI "
+        "responses.input_tokens.count, which are not billed and are not patched by "
+        "usage_meter (no tokens are generated, so there is no spend to attribute)"
+    ),
+    "scripts/probe_model_effort.py": (
+        "operator tool, not an app runtime path: opt-in live probe (needs "
+        "SURGICALAI_LIVE_PROBE=1 and --yes), runs against a throwaway state dir, never "
+        "calls usage_meter.install, and enforces its own --max-usd budget cap from "
+        "pricing.compute_cost; its spend is intentionally outside llm_usage_events"
+    ),
     **_SDK_PIPELINE,
 }
+
+# Files that build an SDK client and make PAID calls that no usage context covers and
+# usage_meter does not patch. These are real, known attribution gaps (not policy
+# exceptions): the strict xfail below flips to a failure the moment one is fixed, so the
+# entry must then be deleted. Do not move a file into SDK_CALL_SITES to silence this.
+KNOWN_UNATTRIBUTED_SPEND: dict[str, str] = {}
 
 
 def test_every_sdk_call_site_is_attributed_or_explicitly_inherits():
@@ -145,6 +174,8 @@ def test_every_sdk_call_site_is_attributed_or_explicitly_inherits():
         code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
         if not _SDK_CTOR.search(code):
             continue
+        if rel in KNOWN_UNATTRIBUTED_SPEND:
+            continue  # reported by the strict-xfail test below, not silently allowed
         kind = SDK_CALL_SITES.get(rel)
         if kind is None:
             unknown.append(rel)
@@ -156,3 +187,25 @@ def test_every_sdk_call_site_is_attributed_or_explicitly_inherits():
         "it inherits one; otherwise its spend is unattributed."
     )
     assert not missing_ctx, f"Listed as setting a context but does not: {missing_ctx}"
+
+
+def test_known_unattributed_entries_are_not_also_allowlisted():
+    overlap = sorted(set(KNOWN_UNATTRIBUTED_SPEND) & set(SDK_CALL_SITES))
+    assert not overlap, f"Pick one: known gap or attributed, not both: {overlap}"
+
+
+@pytest.mark.xfail(
+    condition=bool(KNOWN_UNATTRIBUTED_SPEND),
+    strict=True,
+    reason="Known unattributed paid LLM spend (see KNOWN_UNATTRIBUTED_SPEND). Fix the "
+    "call site, then delete its entry; this test then passes.",
+)
+def test_known_unattributed_spend_sites_are_fixed():
+    files = dict(_source_files())
+    still_gaps = []
+    for rel in KNOWN_UNATTRIBUTED_SPEND:
+        assert rel in files, f"stale known-gap entry: {rel}"
+        text = files[rel]
+        if not any(h in text for h in (*_CTX_HELPERS, "usage_meter", "record_manual")):
+            still_gaps.append(rel)
+    assert not still_gaps, f"Unattributed paid LLM spend: {still_gaps}"

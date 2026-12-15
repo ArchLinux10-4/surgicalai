@@ -9,9 +9,21 @@ from services.pipeline.file_requests import CONTEXT_TAG_KINDS
 from tests.pipeline_source import pipeline_source
 
 
+def _stop_tag_order(pipeline: str) -> list:
+    """The agent stop-tag list as declared in the pipeline source (it is a
+    function-local, so parse the literal instead of matching exact text)."""
+    import ast
+    import re
+    m = re.search(r"_stop_tag_order = (\[[^\]]*\])", pipeline)
+    assert m, "_stop_tag_order literal not found in pipeline source"
+    return ast.literal_eval(m.group(1))
+
+
 def test_stop_tag_order_includes_sheet():
-    pipeline = pipeline_source()
-    assert '_stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent"]' in pipeline
+    order = _stop_tag_order(pipeline_source())
+    assert "sheet" in order
+    # GPT only accepts the first four stop sequences; sheet must sit past them.
+    assert order.index("sheet") >= 4
 
 
 def test_context_tag_kinds_sheet():

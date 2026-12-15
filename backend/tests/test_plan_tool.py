@@ -31,11 +31,41 @@ def test_lookup_reply_is_a_link_without_a_fence():
     assert not is_plan_lookup_reply("no link here")
 
 
+def _ask_plan_gates(**overrides):
+    gates = {
+        "ask_plan_has_files": False, "ask_plan_is_ollama": False, "local_tool_turn": False,
+        "gh_nat_enabled": False, "gh_known_repos": [], "gh_session_target": None,
+        "aws_connected": False, "oa_search_enabled": False, "ask_plan_websearch": False,
+        "ask_plan_mcp": False, "ask_plan_mcp_guidance": "", "repo_tools": False,
+        "git_tools": False, "local_tools": False, "browser_agent_tools": False,
+        "screenshot_app_tools": False, "deploy_watch_tools": False, "process_tools": False,
+        "ask_plan_sheet_enabled": False, "plans_tools": False, "ask_plan_tools_enabled": False,
+        "claude_web_search": False, "is_claude": True, "is_gpt": False, "is_grok": False,
+        "max_rounds": 60,
+    }
+    gates.update(overrides)
+    return gates
+
+
+def _ask_plan_system(gates):
+    from services.context_usage.compose_ask_plan import build_ask_plan_system_and_messages
+    return build_ask_plan_system_and_messages(
+        messages=[{"role": "user", "content": "what does this do?"}],
+        chat_model="claude-sonnet-5-5", session_files=[], project_memory=None,
+        session_summary="", pinned_context=None, symbol_context=None,
+        file_content="def only_in_the_active_file():\n    return 1\n",
+        web_search_enabled=False, user_id="", session_id="s-plan-preview", gates=gates,
+    )["system_prompt"]
+
+
 def test_preview_stays_on_when_only_plan_tools_would_have_enabled_the_loop():
-    from services.pipeline.chat_stream import run_chat_stream
-    src = inspect.getsource(run_chat_stream)
-    assert "not _other_tools and file_content" in src
-    assert "_plans_tools" in src
+    # Plan tools alone turn the tool loop on, but must not suppress the legacy
+    # single-file preview (only "real" tools such as GitHub/files do).
+    only_plans = _ask_plan_system(_ask_plan_gates(plans_tools=True, ask_plan_tools_enabled=True))
+    assert "only_in_the_active_file" in only_plans
+    other_tools = _ask_plan_system(_ask_plan_gates(
+        gh_nat_enabled=True, plans_tools=True, ask_plan_tools_enabled=True))
+    assert "only_in_the_active_file" not in other_tools
 
 
 @pytest.fixture()

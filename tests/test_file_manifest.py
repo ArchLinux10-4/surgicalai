@@ -9,124 +9,39 @@ Validates:
   5. Hash stability
   6. Graceful fallback when no session_id
 """
-import sys as _sys_ps
-from pathlib import Path as _Path_ps
-_sys_ps.path.insert(0, str(_Path_ps(__file__).resolve().parents[1] / 'backend' / 'tests'))
-from pipeline_source import pipeline_files, pipeline_source  # noqa: E402
-import ast
-import os
-import sys
-import types
-import textwrap
 import sqlite3
+import sys
+from pathlib import Path
+
 import pytest
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_PIPELINE_SRC = pipeline_source()
-_PIPELINE = "<pipeline>"
+# Import the real implementation from the pipeline package. The old version of
+# this test AST-extracted functions from the pre-split monolith into a stub
+# namespace, which broke once helpers like _humanize_elapsed / _FILE_LISTED_ONLY
+# were referenced and the code moved to services/pipeline/file_manifest.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-# ── AST-based extraction (same pattern as test_safe_claude_call.py) ──────────
+from services.pipeline import file_manifest as _fm  # noqa: E402
 
-_FUNCS_TO_EXTRACT = [
-    "_file_content_hash",
-    "_ensure_file_manifest_table",
-    "_classify_session_files",
-    "_file_status_badge",
-]
-
-_CONSTANTS_TO_EXTRACT = [
-    "_FILE_NEW",
-    "_FILE_MODIFIED",
-    "_FILE_UNCHANGED",
-]
-
-_DB_PATH = "/tmp/test_file_manifest.db"
+_classify = _fm._classify_session_files
+_badge = _fm._file_status_badge
+_hash = _fm._file_content_hash
+_FILE_NEW = _fm._FILE_NEW
+_FILE_MODIFIED = _fm._FILE_MODIFIED
+_FILE_UNCHANGED = _fm._FILE_UNCHANGED
 
 
-def _extract_functions():
-    src = _PIPELINE_SRC
-    tree = ast.parse(src)
+@pytest.fixture(autouse=True)
+def _manifest_db(tmp_path, monkeypatch):
+    """Point the manifest's `from database import get_db_connection` at a temp
+    SQLite file and capture _dlog events. Restored automatically."""
+    import database
 
-    # Collect top-level function source
-    func_sources = {}
-    lines = src.splitlines(keepends=True)
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if node.name in _FUNCS_TO_EXTRACT:
-                start = node.lineno - 1
-                end = node.end_lineno
-                func_sources[node.name] = "".join(lines[start:end])
-
-    # Collect constants
-    const_sources = {}
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id in _CONSTANTS_TO_EXTRACT:
-                    start = node.lineno - 1
-                    end = node.end_lineno
-                    const_sources[target.id] = "".join(lines[start:end])
-
-    # Build namespace with stubs
-    ns = {}
-
-    # Stub _hashlib
-    import hashlib
-    ns["_hashlib"] = hashlib
-
-    # Stub _dlog
-    _dlog_calls = []
-    def _dlog(event, **kwargs):
-        _dlog_calls.append((event, kwargs))
-    ns["_dlog"] = _dlog
-    ns["_dlog_calls"] = _dlog_calls
-
-    # Stub database module with real SQLite
-    stub_db = types.ModuleType("database")
-
-    def get_db_connection():
-        conn = sqlite3.connect(_DB_PATH)
-        conn.row_factory = sqlite3.Row
-        return conn
-
-    class _Ctx:
-        def __enter__(self):
-            self.conn = sqlite3.connect(_DB_PATH)
-            return self.conn
-        def __exit__(self, *a):
-            self.conn.close()
-
-    stub_db.get_db_connection = get_db_connection
-    stub_db.get_db_ctx = lambda: _Ctx()
-    sys.modules["database"] = stub_db
-
-    # Execute constants first, then functions
-    for name, source in const_sources.items():
-        exec(compile(source, _PIPELINE, "exec"), ns)
-
-    for name, source in func_sources.items():
-        exec(compile(source, _PIPELINE, "exec"), ns)
-
-    return ns
-
-
-NS = _extract_functions()
-
-_classify = NS["_classify_session_files"]
-_badge = NS["_file_status_badge"]
-_hash = NS["_file_content_hash"]
-_FILE_NEW = NS["_FILE_NEW"]
-_FILE_MODIFIED = NS["_FILE_MODIFIED"]
-_FILE_UNCHANGED = NS["_FILE_UNCHANGED"]
-
-
-def _cleanup_db():
-    """Reset the test DB between tests."""
-    if os.path.exists(_DB_PATH):
-        conn = sqlite3.connect(_DB_PATH)
-        conn.execute("DROP TABLE IF EXISTS session_file_manifest")
-        conn.commit()
-        conn.close()
+    db_path = str(tmp_path / "manifest.db")
+    monkeypatch.setattr(database, "get_db_connection", lambda: sqlite3.connect(db_path))
+    calls = []
+    monkeypatch.setattr(_fm, "_dlog", lambda event, **kw: calls.append((event, kw)))
+    return calls
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -162,12 +77,6 @@ class TestFileBadge:
 
 
 class TestClassifySessionFiles:
-    def setup_method(self):
-        _cleanup_db()
-
-    def teardown_method(self):
-        _cleanup_db()
-
     def test_first_turn_all_new(self):
         files = [
             {"filename": "App.tsx", "content": "export function App() {}"},
@@ -241,10 +150,9 @@ class TestClassifySessionFiles:
         assert r3["B.py"]["status"] == _FILE_UNCHANGED
         assert r3["C.css"]["status"] == _FILE_NEW
 
-    def test_dlog_called_on_classify(self):
+    def test_dlog_called_on_classify(self, _manifest_db):
         """Verify _dlog is called with file_manifest_classified event."""
-        NS["_dlog_calls"].clear()
         files = [{"filename": "test.py", "content": "print('hi')"}]
         _classify("session-dlog", files, [])
-        events = [call[0] for call in NS["_dlog_calls"]]
+        events = [call[0] for call in _manifest_db]
         assert "file_manifest_classified" in events
