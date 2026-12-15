@@ -380,6 +380,20 @@ def test_git_diff_is_described_for_both_forms():
         "tool": "semantic_search", "path": "", "terms": [], "query": "x", "limit": 5,
     }
 
+    # read_lints: paths must survive the schema and the normalizer.
+    assert "read_lints" in enum
+    assert "paths" in props
+    for text in (tag, function):
+        assert "read_lints" in text
+        assert "waiting to be applied is not included" in text
+    assert '<repo_request>{"tool":"read_lints","paths":["src/app.py"]}</repo_request>' in tag
+    assert "read_lints (needs paths)" in function
+    _kind, lints = _context_body("request_repo", {
+        "tool": "read_lints", "paths": ["a.py"]})
+    assert json.loads(lints) == {
+        "tool": "read_lints", "path": "", "terms": [], "paths": ["a.py"],
+    }
+
 
 def test_history_text_names_the_three_views():
     for form in ("tag", "function"):
@@ -412,8 +426,10 @@ def test_code_tools_text_matches_both_forms():
         assert "Nothing is written to disk until the user applies it." in function
         if flags.get("repo"):
             assert "read_repo_file" in tag and "read_repo_file" in function
+            assert "read_lints" in tag and "read_lints" in function
         else:
             assert "read_repo_file" not in tag and "request_repo" not in function
+            assert "read_lints" not in tag and "read_lints" not in function
         if flags.get("local"):
             assert "<local_cli>" in tag and "run_local" in function
         else:

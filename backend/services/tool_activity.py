@@ -68,6 +68,7 @@ _REPO_LABELS = {
     "find_symbol": ("Finding a definition", "Found definitions"),
     "outline": ("Outlining a file", "Outlined a file"),
     "semantic_search": ("Searching by meaning", "Searched by meaning"),
+    "read_lints": ("Checking for errors", "Checked for errors"),
 }
 
 # Replies a repo tool sends when it could not do the job. They are plain text, so the
@@ -76,6 +77,7 @@ _REPO_FAIL_PREFIXES = (
     "Repo tool failed", "That path is outside the open folder",
     "Semantic search is turned off", "Semantic search needs",
     "Semantic search could not", "Semantic search failed", "The embedding model ",
+    "read_lints needs",
 )
 
 _prefix_n = 0
@@ -229,6 +231,7 @@ def _describe(kind, data):
             # filename pattern, and only then the path (read_repo_file, outline, git_diff).
             target = (_clip(parsed.get("query") or "", MAX_TARGET)
                       or _names(parsed.get("terms"))
+                      or _names(parsed.get("paths"))
                       or _clip(parsed.get("regex") or "", MAX_TARGET)
                       or _clip(parsed.get("pattern") or "", MAX_TARGET)
                       or _clip(parsed.get("path") or "", MAX_TARGET))

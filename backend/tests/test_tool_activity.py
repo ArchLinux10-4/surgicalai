@@ -244,12 +244,17 @@ def test_repo_rows_name_find_symbol_outline_and_semantic_search():
     out = describe_request("repo", {"tool": "outline", "path": "a.py"})
     assert out["label"] == "Outlining a file" and out["target"] == "a.py"
 
+    lint = describe_request("repo", {"tool": "read_lints", "paths": ["src/a.py", "src/b.js"]})
+    assert lint["label"] == "Checking for errors" and lint["done_label"] == "Checked for errors"
+    assert lint["target"] == "src/a.py, src/b.js" and lint["tool"] == "read_lints"
+
 
 def test_repo_target_falls_back_from_query_to_terms_regex_pattern_then_path():
     assert describe_request("repo", {"tool": "search_repo", "regex": r"def \w+_handler"})["target"] == r"def \w+_handler"
     assert describe_request("repo", {"tool": "search_repo", "terms": ["alpha", "beta"]})["target"] == "alpha, beta"
     assert describe_request("repo", {"tool": "find_files", "pattern": "**/*.tsx"})["target"] == "**/*.tsx"
     assert describe_request("repo", {"tool": "read_repo_file", "path": "src/x.py"})["target"] == "src/x.py"
+    assert describe_request("repo", {"tool": "read_lints", "paths": ["a.py"]})["target"] == "a.py"
     # terms still win over a path, as before
     assert describe_request("repo", {"tool": "search_repo", "terms": ["t"], "path": "src"})["target"] == "t"
 
@@ -273,6 +278,7 @@ def test_repo_failure_replies_show_as_failed_but_results_and_building_do_not():
         "Semantic search could not reach the embedding model right now. Use search_repo.",
         "Semantic search failed (RuntimeError). Use search_repo meanwhile.",
         "The embedding model qwen3-embedding:0.6b is not downloaded yet. The user can download it",
+        "read_lints needs paths (up to 10 files).",
     ):
         ok, summary, preview = summarize_result("repo", text)
         assert ok is False, text

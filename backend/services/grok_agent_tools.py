@@ -740,10 +740,17 @@ def _schema_request_repo():
                         "type": "string",
                         "enum": [
                             "list_repo_files", "find_files", "read_repo_file", "search_repo",
-                            "find_symbol", "outline", "semantic_search", "git_status", "git_diff",
+                            "find_symbol", "outline", "semantic_search", "read_lints",
+                            "git_status", "git_diff",
                         ],
                     },
-                    "path": {"type": "string", "description": "Repo-relative path. search_repo, find_files and semantic_search use it to limit the folder."},
+                    "path": {"type": "string", "description": "Repo-relative path. search_repo, find_files and semantic_search use it to limit the folder. read_lints accepts a single path here when paths is omitted."},
+                    "paths": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 10,
+                        "description": "read_lints only. Up to 10 files to check for real errors.",
+                    },
                     "query": {"type": "string", "description": "semantic_search only. A plain-English description of the code you want."},
                     "limit": {"type": "integer", "description": "semantic_search only. How many results, up to 30."},
                     "pattern": {
@@ -1614,7 +1621,7 @@ def _context_body(name, args):
                 payload[field] = sent.strip()
         # search_repo and paging fields, same rule. parse_repo_request clamps them.
         for field in ("regex", "glob", "context", "case", "files_only", "max_hits", "offset",
-                      "query", "limit"):
+                      "query", "limit", "paths"):
             if field in args and args[field] not in (None, "", [], False):
                 payload[field] = args[field]
         return "repo", _json.dumps(payload)

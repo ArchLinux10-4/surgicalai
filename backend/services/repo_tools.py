@@ -33,7 +33,8 @@ from services.repositories import (
 from services.repo_apply import stage_path
 
 _TOOLS = ("list_repo_files", "find_files", "read_repo_file", "search_repo",
-          "find_symbol", "outline", "semantic_search", "git_status", "git_diff")
+          "find_symbol", "outline", "semantic_search", "read_lints",
+          "git_status", "git_diff")
 _DIFF_FIELDS = ("scope", "base", "head", "view", "dots")
 _DIFF_FIELD_MAX = 200
 _MAX_LIST = REPO_LIST_MAX
@@ -119,6 +120,20 @@ def parse_repo_request(raw: str):
             raw = data.get(field)
             if isinstance(raw, str) and raw.strip():
                 parsed[field] = raw.strip()[:_DIFF_FIELD_MAX]
+    # read_lints only. Keep every other tool's parsed shape identical.
+    if tool == "read_lints":
+        raw_paths = data.get("paths")
+        paths: list = []
+        if isinstance(raw_paths, str) and raw_paths.strip():
+            paths = [raw_paths.strip()[:200]]
+        elif isinstance(raw_paths, list):
+            for item in raw_paths:
+                if isinstance(item, str) and item.strip():
+                    paths.append(item.strip()[:200])
+                if len(paths) >= 10:
+                    break
+        if paths:
+            parsed["paths"] = paths
     return parsed
 
 
@@ -600,6 +615,14 @@ def execute_repo_tool(session_id: str, user_id: str, data: dict, session_files=N
             from services.semantic_index import search
             return search(repo, data.get("query") or "", data.get("path") or "",
                           limit=data.get("limit") or 10)
+        if tool == "read_lints":
+            from services.repo_lints import lint_paths
+            paths = list(data.get("paths") or [])
+            if not paths and data.get("path"):
+                paths = [data["path"]]
+            return lint_paths(
+                repo, paths, content_lookup=content_lookup, session_id=session_id,
+            )
         if tool == "outline":
             from services.repo_symbols import outline
             return outline(root, data.get("path") or "")
