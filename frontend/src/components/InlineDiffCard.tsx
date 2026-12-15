@@ -7,7 +7,7 @@ import { api } from '../api/client'
 import { TestRunnerPanel } from './TestRunnerPanel'
 import { toast } from '../lib/toast'
 import { saveBlob } from '../lib/saveBlob'
-import type { SmartResult, QAResult } from '../types'
+import type { SmartResult, QAResult, SurgicalChange } from '../types'
 import { LivePreview, isVisualFile } from './LivePreview'
 import { useAppStore } from '../stores/appStore'
 import { qaCardState } from '../lib/qaCardState'
@@ -98,7 +98,7 @@ function diffLineCounts(diff: string): { added: number; removed: number } {
 // ------------------------------------------------------------------------------------------------------------------------------------------
 
 
-function QABadge({ qa }: { qa: QAResult }) {
+function QABadge({ qa, compact = false }: { qa: QAResult; compact?: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const btnRef = useRef<HTMLButtonElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
@@ -114,13 +114,18 @@ function QABadge({ qa }: { qa: QAResult }) {
   // every auto-retry gets a visually distinct badge from a routine
   // warning/skipped/borderline advisory, so it doesn't blend in as "just
   // another small yellow badge" the way the 2/10 case did.
-  const color = qa.hard_blocked ? 'text-danger bg-danger/25 border-danger/50 font-bold' : (styles[qa.verdict] || styles.skipped)
-  const icon = qa.hard_blocked ? '⛔' : (icons[qa.verdict] || '⏭')
-  const score = qa.qa_score !== null ? ` ${qa.qa_score}/10` : ''
+  const verdict = qa.verdict || 'skipped'
+  const color = qa.hard_blocked ? 'text-danger bg-danger/25 border-danger/50 font-bold' : (styles[verdict] || styles.skipped)
+  const icon = qa.hard_blocked ? '⛔' : (icons[verdict] || '⏭')
+  const score = qa.qa_score != null ? ` ${qa.qa_score}/10` : ''
+  const verdictLabel = qa.hard_blocked ? 'Blocked' : verdict.charAt(0).toUpperCase() + verdict.slice(1)
+  const label = verdict === 'skipped' && !(compact && qa.hard_blocked)
+    ? 'QA not run'
+    : compact ? `QA · ${verdictLabel}${score}` : `QA ${icon}${score}`
   const issues = [
-    ...qa.import_issues,
-    ...qa.downstream_risks,
-    ...qa.type_errors,
+    ...(qa.import_issues || []),
+    ...(qa.downstream_risks || []),
+    ...(qa.type_errors || []),
     ...(qa.logic_errors || []),
     ...(qa.plan_deviation ? [qa.plan_deviation] : []),
   ].filter(Boolean)
@@ -159,7 +164,7 @@ function QABadge({ qa }: { qa: QAResult }) {
         className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border cursor-pointer ${color}`}
         title={qa.summary}
       >
-        {qa.verdict === 'skipped' ? 'QA not run' : <>QA {icon}{score}</>}
+        {label}
       </button>
       {expanded && createPortal(
         <div
@@ -296,7 +301,7 @@ function BlastRadius({ change }: { change: any }) {
   )
 }
 
-function ConfidenceBadge({ change }: { change: any }) {
+function ConfidenceBadge({ change, compact = false }: { change: any; compact?: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const btnRef = useRef<HTMLButtonElement>(null)
   const popupRef = useRef<HTMLDivElement>(null)
@@ -358,7 +363,7 @@ function ConfidenceBadge({ change }: { change: any }) {
         className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border cursor-pointer ${color}`}
         title="How confident the editor is in this change — click for details"
       >
-        {label} {score}/10
+        {compact ? `Editor ${score}/10` : `${label} ${score}/10`}
       </button>
       {expanded && createPortal(
         <div
@@ -408,6 +413,40 @@ function ConfidenceBadge({ change }: { change: any }) {
 function parseDiffStartLine(diff: string): number | null {
   const match = diff.match(/@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/)
   return match ? parseInt(match[1], 10) : null
+}
+
+const QA_VERDICT_RANK: Record<string, number> = { blocked: 3, warning: 2, skipped: 1, safe: 0 }
+
+/** Select the header QA and Editor badges and collect risks across the summarized edits. */
+function summarizeFileReview(changes: SurgicalChange[], qaFor: (change: SurgicalChange) => QAResult | undefined) {
+  const severity = (qa: QAResult) => qa.hard_blocked ? 4 : (QA_VERDICT_RANK[qa.verdict] ?? QA_VERDICT_RANK.skipped)
+  let worstQa: QAResult | undefined
+  let lowestConfidence: SurgicalChange | undefined
+  let checkedCount = 0
+  const risks = new Set<string>()
+
+  for (const change of changes) {
+    if (typeof change.confidence === 'number' &&
+        (lowestConfidence?.confidence == null || change.confidence < lowestConfidence.confidence)) {
+      lowestConfidence = change
+    }
+
+    const qa = qaFor(change)
+    if (!qa) continue
+    checkedCount++
+    if (!worstQa || severity(qa) > severity(worstQa) ||
+        (severity(qa) === severity(worstQa) && (qa.qa_score ?? Infinity) < (worstQa.qa_score ?? Infinity))) {
+      worstQa = qa
+    }
+
+    const symbol = change.symbol?.full_path || change.symbol?.name || 'change'
+    const prefix = changes.length > 1 ? `${symbol}: ` : ''
+    for (const risk of [...(qa.downstream_risks || []), ...(qa.import_issues || []), ...(qa.type_errors || [])]) {
+      if (risk) risks.add(prefix + risk)
+    }
+  }
+
+  return { worstQa, lowestConfidence, risks: Array.from(risks), checkedCount }
 }
 
 // ── Language detection from file extension ─────────────────────────────────
@@ -845,6 +884,13 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   // "allowed": the reviewer has not read it and the builder may still fix it.
   const gateFor = (c: any) => getApplyGate(qaFor(c), { qaPending: qaStatus === 'pending' })
   const reviewPending = pendingChanges.some((c: any) => gateFor(c).kind === 'pending')
+  const summaryChanges = pendingChanges.length ? pendingChanges : realChanges
+  const { worstQa, lowestConfidence: lowestConfChange, risks, checkedCount } = summarizeFileReview(summaryChanges, qaFor)
+  const reviewQa = worstQa && checkedCount > 1 ? {
+    ...worstQa,
+    summary: `QA results for ${checkedCount} of ${summaryChanges.length} edits. Showing the worst verdict.${worstQa.summary ? ` ${worstQa.summary}` : ''}`,
+  } : worstQa
+  const reviewRiskQa = reviewQa ? { ...reviewQa, downstream_risks: risks, import_issues: [], type_errors: [] } : undefined
   const selectedChanges = pendingChanges.filter((c: any) => {
     if (!checked[c.id]) return false
     const gate = gateFor(c)
@@ -1334,6 +1380,17 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
           </span>
         </button>
 
+        {!fileExpanded && (
+          <div
+            className="flex items-center gap-1.5 flex-shrink-0"
+            onClick={e => e.stopPropagation()}
+          >
+            {lowestConfChange && <ConfidenceBadge change={lowestConfChange} compact />}
+            {reviewQa && <QABadge qa={reviewQa} compact />}
+            {reviewRiskQa && <BlastRadius change={{ qa_result: reviewRiskQa }} />}
+          </div>
+        )}
+
         <div
           className="flex items-center gap-1.5 flex-shrink-0 relative"
           onClick={e => e.stopPropagation()}
@@ -1475,6 +1532,31 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
         </div>
       </div>
 
+      {!fileExpanded && realChanges.length > 1 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 border-t border-border/40 bg-surface/60">
+          {realChanges.map((change: any) => {
+            const qa = qaFor(change)
+            return (
+              <div key={change.id} className="flex items-center gap-1.5 min-w-0">
+                <code className="text-[11px] text-accent font-mono truncate max-w-[160px]">
+                  {change.symbol?.full_path || change.symbol?.name || 'unknown'}
+                </code>
+                {applied[change.id] ? (
+                  <span className="text-[10px] font-semibold text-success">Applied</span>
+                ) : skipped[change.id] ? (
+                  <span className="text-[10px] font-semibold text-muted/70">Skipped</span>
+                ) : (
+                  <>
+                    <ConfidenceBadge change={change} compact />
+                    {qa && <QABadge qa={qa} compact />}
+                  </>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
       {applying && applyProgress && (
         <div className="px-3 pb-2 border-t border-border/40 bg-surface/60">
           <ApplyProgressStrip progress={applyProgress} startedAt={applyStartedAt} />
@@ -1582,7 +1664,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
                       if (qaStatus === 'unfinished') return <span className="text-[10px] font-medium text-warning">QA unfinished</span>
                       return null
                     })()}
-                    {change.qa_result && <BlastRadius change={{ qa: change.qa_result }} />}
+                    {shownQa && <BlastRadius change={{ qa_result: shownQa }} />}
                     {typeof change.confidence === 'number' && change.confidence < 7 && shownQa?.verdict !== 'safe' && !applyLocked && (
                       <span className="flex items-center gap-1 text-[10px] text-warning">
                         <Warning sx={{ fontSize: 10 }} /> Review
