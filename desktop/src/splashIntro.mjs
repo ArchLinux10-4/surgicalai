@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs'
 
 /**
- * Startup intro ("Source to Mark", under 3 seconds). Plays on the "Starting
- * SurgicalAI" splash only; error pages stay static. The mark is built from the
- * same surgical-ai-logo.svg the splash already ships, so the two cannot drift.
+ * Startup intro ("Source to Mark"). Plays on the "Starting SurgicalAI" splash
+ * only; error pages stay static. The mark is built from the same
+ * surgical-ai-logo.svg the splash already ships, so the two cannot drift.
  */
-export const INTRO_MS = 2800
-export const INTRO_MIN_HOLD_MS = 3000
+const INTRO_OPENING_HOLD_MS = 700
+export const INTRO_MS = 2800 + INTRO_OPENING_HOLD_MS
+export const INTRO_MIN_HOLD_MS = INTRO_MS + 200
 
 const logoSvg = readFileSync(new URL('./surgical-ai-logo.svg', import.meta.url), 'utf8')
 
@@ -31,7 +32,10 @@ const img=LAYERS.map(p=>{const i=new Image;i.src='data:image/svg+xml;charset=utf
 function fit(){const s=Math.min(innerWidth/1440,innerHeight/900);document.documentElement.style.setProperty('--s',s)}
 fit();addEventListener('resize',fit);
 const clamp=x=>Math.max(0,Math.min(1,x)),mix=(a,b,t)=>a+(b-a)*t,e=(a,b,t)=>{let u=clamp((t-a)/(b-a));return u*u*(3-2*u)},line=(p,color,w=1)=>{g.beginPath();p.forEach(([x,y])=>g.lineTo(x,y));g.strokeStyle=color;g.lineWidth=w;g.stroke()},glow=(x,y,r,a)=>{let z=g.createRadialGradient(x,y,0,x,y,r);z.addColorStop(0,'rgba(81,177,255,'+a+')');z.addColorStop(1,'rgba(54,125,227,0)');g.fillStyle=z;g.fillRect(x-r,y-r,2*r,2*r)};
-function draw(t){g.setTransform(K,0,0,K,0,0);g.globalAlpha=1;g.fillStyle='#0d1117';g.fillRect(0,0,1440,900);g.translate(720,450);let fold=e(.44,1.04,t),out=e(1.56,2.32,t),pulse=Math.sin(Math.PI*e(.35,1.98,t));glow(-153*out,-32,630,.095+.11*pulse);glow(0,0,235,.13*pulse);
+function draw(elapsed){
+// Pause at the first text fade keyframe, after all letters have been revealed.
+const holdAt=.41,t=elapsed<=holdAt?elapsed:Math.max(holdAt,elapsed-${INTRO_OPENING_HOLD_MS}/1000);
+g.setTransform(K,0,0,K,0,0);g.globalAlpha=1;g.fillStyle='#0d1117';g.fillRect(0,0,1440,900);g.translate(720,450);let fold=e(.44,1.04,t),out=e(1.56,2.32,t),pulse=Math.sin(Math.PI*e(.35,1.98,t));glow(-153*out,-32,630,.095+.11*pulse);glow(0,0,235,.13*pulse);
 g.save();g.transform(1,-.36,1,.36,0,0);let s=38+fold*14-out*6;for(let k=-19;k<=19;k++){let a=(.055+.11*pulse)*(1-Math.abs(k)/20);line([[k*s,-1100],[k*s,1100]],'rgba(106,163,209,'+a+')');line([[-1100,k*s],[1100,k*s]],'rgba(106,163,209,'+a+')')}g.restore();
 let vign=g.createRadialGradient(0,0,90,0,0,750);vign.addColorStop(0,'#0d111700');vign.addColorStop(1,'#0d1117');g.fillStyle=vign;g.fillRect(-720,-450,1440,900);
 let colors=['#82baff','#bfa4fc','#68dfca','#a4b8d0'];
