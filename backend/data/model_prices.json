@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-07.1",
+  "version": "2026-12-15.1",
   "models": {
     "claude-fable-5-2": {
       "provider": "anthropic",
@@ -208,6 +208,31 @@
           "cache_write_5m": "0.625"
         }
       ]
+    },
+    "gpt-6.3-astra": {
+      "provider": "openai",
+      "input": "8",
+      "output": "40",
+      "cache_read": "0.40",
+      "per_call": {
+        "web_search": "0.01"
+      },
+      "tiers": [
+        {
+          "prompt_tokens_max": 272000,
+          "input": "8",
+          "output": "40",
+          "cache_read": "0.40"
+        },
+        {
+          "prompt_tokens_max": 1000000000,
+          "input": "16",
+          "output": "60",
+          "cache_read": "0.80"
+        }
+      ],
+      "verified_on": "2026-12-15",
+      "source_url": "https://developers.openai.com/api/docs/pricing"
     },
     "gpt-6.2-astra": {
       "provider": "openai",

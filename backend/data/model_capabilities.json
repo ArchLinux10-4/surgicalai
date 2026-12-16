@@ -267,6 +267,22 @@
         "app_default": null
       }
     },
+    "gpt-6.3-astra": {
+      "provider": "openai",
+      "thinking": "none",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": null,
+        "app_default": "low"
+      },
+      "note": "Official model page and reasoning guide (checked 2026-12-15): supports low, medium, high, xhigh, max; none is not listed. Pro and Ultrafast modes are not supported."
+    },
     "gpt-6.2-astra": {
       "provider": "openai",
       "thinking": "none",

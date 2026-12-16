@@ -44,6 +44,8 @@ class Caps:
 
 
 CAPS: dict[str, Caps] = {
+    # --- GPT-6.3 ------------------------------------------------------------------------------
+    "gpt-6.3-astra": Caps((), tools_chat="no", note="efforts low..max (docs list no none); reasoning guide: use Responses for function calling; checked 2026-12-15"),
     # --- GPT-6.2 ------------------------------------------------------------------------------
     "gpt-6.2-astra": Caps((), tools_chat="no", note="API rejects effort none; omit temperature/top_p; tools need Responses"),
     "gpt-6.2-sol": Caps((), tools_chat="no", note="API rejects effort none; omit temperature/top_p; tools need Responses"),

@@ -61,6 +61,8 @@ CLAUDE_MODELS = [
 ]
 
 OPENAI_MODELS = [
+    {"id": "gpt-6.3-astra", "name": "GPT-6.3 Astra", "role": "architect",
+     "description": "OpenAI flagship — hardest coding, design & research, 1.05M context ($8/$40 per M tokens)", "provider": "openai", "cost": 4},
     {"id": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "role": "architect",
      "description": "Most capable GPT — hardest end-to-end work ($10/$50 per M tokens)", "provider": "openai", "cost": 4},
     {"id": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "role": "architect",
