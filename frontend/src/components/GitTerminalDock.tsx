@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import { useAppStore } from '../stores/appStore'
 import { GitApprovalCard, GitLevelPill } from './GitApprovalCard'
+import { DockResizeHandle, useCommandDockHeight } from './DockResizeHandle'
 
 export function refreshRepoBranch(sessionId: string) {
   const state = useAppStore.getState()
@@ -31,6 +32,8 @@ export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
     : null
   const [open, setOpen] = useState(true)
   const latest = visible[visible.length - 1]
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const size = useCommandDockHeight(compact)
 
   useEffect(() => {
     if (approval || visible.length || steps.length || result) setOpen(true)
@@ -39,7 +42,19 @@ export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
   if (!approval && !latest && !steps.length && !result) return null
 
   return (
-    <div className={`border-t border-white/10 bg-[#0c1014] ${compact ? '' : ''}`}>
+    <div className="border-t border-white/10 bg-[#0c1014]">
+      {open && (steps.length > 0 || result || latest) && (
+        <DockResizeHandle
+          targetRef={bodyRef}
+          targetId="git-dock-output"
+          height={size.height}
+          max={size.max}
+          compact={compact}
+          label="Resize Git command output"
+          onResize={size.setHeight}
+          onReset={size.reset}
+        />
+      )}
       <button
         type="button"
         className="flex w-full items-center gap-2 px-3 py-1 text-left text-[11px] text-muted"
@@ -54,50 +69,54 @@ export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
           </span>
         )}
       </button>
-      {open && steps.length > 0 && (
-        <ul className="space-y-0.5 px-3 pb-2 text-[11px]">
-          {steps.map((step, i) => (
-            <li key={`${step.name}-${i}`} className={step.ok ? 'text-success' : 'text-danger'}>
-              {step.ok ? '✓' : '✗'} {step.name}. {step.detail.split('\n')[0]}
-            </li>
-          ))}
-        </ul>
-      )}
-      {open && result && (
-        <div className="flex flex-wrap items-center gap-2 px-3 pb-2 text-[11px]">
-          <span className={result.ok ? 'text-success' : 'text-danger'}>
-            {result.ok
-              ? (result.pr_url || result.verified.length ? 'Verified on GitHub' : 'Git finished')
-              : 'Git did not finish'}
-            {result.branch ? ` · ${result.branch}` : ''}
-            {result.commit ? ` · ${result.commit.slice(0, 7)}` : ''}
-          </span>
-          {result.pr_url && (
-            <a className="text-accent underline" href={result.pr_url} target="_blank" rel="noreferrer">
-              Open pull request
-            </a>
-          )}
-          {result.fix_url && !result.ok && (
-            <a className="text-[#ff9900] underline" href={result.fix_url} target="_blank" rel="noreferrer">
-              Fix GitHub access
-            </a>
-          )}
-          {!result.ok && (
-            <button
-              type="button"
-              className="rounded border border-white/15 px-2 py-0.5 text-ink"
-              onClick={() => setGitFollowup('continue publishing')}
-            >
-              Retry
-            </button>
-          )}
-          {result.next && <span className="w-full text-muted">{result.next.split('\n')[0]}</span>}
+      {open && (steps.length > 0 || result || latest) && (
+        <div ref={bodyRef} id="git-dock-output" style={size.style} className="min-h-0 overflow-auto">
+        {steps.length > 0 && (
+          <ul className="space-y-0.5 px-3 pb-2 text-[11px]">
+            {steps.map((step, i) => (
+              <li key={`${step.name}-${i}`} className={step.ok ? 'text-success' : 'text-danger'}>
+                {step.ok ? '✓' : '✗'} {step.name}. {step.detail.split('\n')[0]}
+              </li>
+            ))}
+          </ul>
+        )}
+        {result && (
+          <div className="flex flex-wrap items-center gap-2 px-3 pb-2 text-[11px]">
+            <span className={result.ok ? 'text-success' : 'text-danger'}>
+              {result.ok
+                ? (result.pr_url || result.verified.length ? 'Verified on GitHub' : 'Git finished')
+                : 'Git did not finish'}
+              {result.branch ? ` · ${result.branch}` : ''}
+              {result.commit ? ` · ${result.commit.slice(0, 7)}` : ''}
+            </span>
+            {result.pr_url && (
+              <a className="text-accent underline" href={result.pr_url} target="_blank" rel="noreferrer">
+                Open pull request
+              </a>
+            )}
+            {result.fix_url && !result.ok && (
+              <a className="text-[#ff9900] underline" href={result.fix_url} target="_blank" rel="noreferrer">
+                Fix GitHub access
+              </a>
+            )}
+            {!result.ok && (
+              <button
+                type="button"
+                className="rounded border border-white/15 px-2 py-0.5 text-ink"
+                onClick={() => setGitFollowup('continue publishing')}
+              >
+                Retry
+              </button>
+            )}
+            {result.next && <span className="w-full text-muted">{result.next.split('\n')[0]}</span>}
+          </div>
+        )}
+        {latest && !steps.length && (
+          <pre className="px-3 pb-2 font-mono text-[11px] text-[#c8c8c8] whitespace-pre-wrap">
+            {(latest.stdout || latest.stderr || '').slice(0, 32000)}
+          </pre>
+        )}
         </div>
-      )}
-      {open && latest && !steps.length && (
-        <pre className="max-h-28 overflow-auto px-3 pb-2 font-mono text-[11px] text-[#c8c8c8] whitespace-pre-wrap">
-          {(latest.stdout || latest.stderr || '').slice(0, 2000)}
-        </pre>
       )}
       {approval && (
         <GitApprovalCard

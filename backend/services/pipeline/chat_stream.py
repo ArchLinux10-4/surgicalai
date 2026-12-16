@@ -13,6 +13,7 @@ from services.claude_web_search import (
 )
 from services.grok_ask_plan_native import run_grok_ask_plan_native_stream as _grok_run_ask_plan_native_stream
 from services.ask_plan_empty import empty_answer_text as _ask_plan_empty_answer
+from services.cli_approval import approval_wait_s as _approval_wait_s
 from services.tool_markup import (
     close_dangling_tags,
     has_malformed_tool_markup,
@@ -1240,7 +1241,7 @@ async def run_chat_stream(
                     if _plans_tools else None
                 )
 
-                _ask_plan_elapsed = time.time() - _ask_plan_t0
+                _ask_plan_elapsed = time.time() - _ask_plan_t0 - _approval_wait_s(client_inbox)
                 _ask_plan_no_more_tools = (
                     not _sr_match and not _fr_match and not _gr_match and not _rr_match
                     and not _hr_match and not _aws_match and not _git_match and not _local_match
@@ -2034,7 +2035,7 @@ async def run_chat_stream(
                               user_id=user_id, tool_round=_tool_round)
                         _tool_round += 1
                         if (_tool_round <= _ASK_PLAN_MAX_ROUNDS
-                                and time.time() - _ask_plan_t0 < _ASK_PLAN_DEADLINE_S):
+                                and time.time() - _ask_plan_t0 - _approval_wait_s(client_inbox) < _ASK_PLAN_DEADLINE_S):
                             continue
                     elif _ask_plan_empty_retries < 2:
                         _ask_plan_empty_retries += 1
@@ -2048,7 +2049,7 @@ async def run_chat_stream(
                               block_types=[getattr(b, "type", "?")
                                            for b in (getattr(_final_msg, "content", None) or [])])
                         continue
-                _ask_plan_elapsed = time.time() - _ask_plan_t0
+                _ask_plan_elapsed = time.time() - _ask_plan_t0 - _approval_wait_s(client_inbox)
                 _ask_plan_no_more_tools = (
                     not _sr_match and not _fr_match and not _gr_match and not _rr_match
                     and not _hr_match and not _aws_match and not _git_match and not _local_match

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../stores/appStore'
 import { LocalApprovalCard, LocalLevelPill } from './LocalApprovalCard'
+import { DockResizeHandle, useCommandDockHeight } from './DockResizeHandle'
 
 export function LocalTerminalDock({ compact = false }: { compact?: boolean }) {
   const activeSessions = useAppStore(s => s.activeSessions)
@@ -13,6 +14,8 @@ export function LocalTerminalDock({ compact = false }: { compact?: boolean }) {
     : null
   const [open, setOpen] = useState(true)
   const latest = visible[visible.length - 1]
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const size = useCommandDockHeight(compact)
 
   useEffect(() => {
     if (approval || visible.length) setOpen(true)
@@ -21,7 +24,19 @@ export function LocalTerminalDock({ compact = false }: { compact?: boolean }) {
   if (!approval && !latest) return null
 
   return (
-    <div className={`border-t border-white/10 bg-[#0c1014] ${compact ? '' : ''}`}>
+    <div className="border-t border-white/10 bg-[#0c1014]">
+      {open && latest && (
+        <DockResizeHandle
+          targetRef={bodyRef}
+          targetId="local-dock-output"
+          height={size.height}
+          max={size.max}
+          compact={compact}
+          label="Resize This Mac command output"
+          onResize={size.setHeight}
+          onReset={size.reset}
+        />
+      )}
       <button
         type="button"
         className="flex w-full items-center gap-2 px-3 py-1 text-left text-[11px] text-muted"
@@ -37,9 +52,11 @@ export function LocalTerminalDock({ compact = false }: { compact?: boolean }) {
         )}
       </button>
       {open && latest && (
-        <pre className="max-h-28 overflow-auto px-3 pb-2 font-mono text-[11px] text-[#c8c8c8] whitespace-pre-wrap">
-          {(latest.stdout || latest.stderr || '').slice(0, 2000)}
-        </pre>
+        <div ref={bodyRef} id="local-dock-output" style={size.style} className="min-h-0 overflow-auto">
+          <pre className="px-3 pb-2 font-mono text-[11px] text-[#c8c8c8] whitespace-pre-wrap">
+            {(latest.stdout || latest.stderr || '').slice(0, 32000)}
+          </pre>
+        </div>
       )}
       {approval && (
         <LocalApprovalCard

@@ -4234,6 +4234,9 @@ async def _ws_pump(websocket: WebSocket, handler, endpoint_name: str):
                 # own except blocks below, since it runs as a separate task.
                 _dlog("ws_receiver_ended", endpoint=endpoint_name, user_id=user_id,
                       reason=type(_recv_e).__name__)
+                # Nobody can answer an approval card now. Approval waits do not
+                # expire, so they watch this flag to stop instead of hanging.
+                inbox.closed = True
                 break
             try:
                 msg_in = json.loads(raw_in)

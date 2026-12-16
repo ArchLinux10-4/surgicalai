@@ -10,6 +10,7 @@ import time
 import uuid
 from database import get_setting
 from services.model_roles import model_for
+from services.cli_approval import approval_wait_s as _approval_wait_s
 from models.schemas import (
     SurgicalChange,
     SymbolInfo,
@@ -1267,9 +1268,13 @@ async def run_natural_pipeline_stream(
     NATIVE_COMPLETENESS_MAX_CHECKS = 8
     STREAMING_THINKING_STALL_S = 120   # 2 min of thinking-only in a round → abort
 
+    def _pipeline_elapsed() -> float:
+        """Pipeline seconds spent working. Time spent waiting on an approval card is not."""
+        return time.time() - _pipeline_t0 - _approval_wait_s(client_inbox)
+
     def _pipeline_over_budget() -> bool:
         """True when elapsed pipeline time exceeds the Railway safety margin."""
-        return (time.time() - _pipeline_t0) >= PIPELINE_DEADLINE_S
+        return _pipeline_elapsed() >= PIPELINE_DEADLINE_S
 
     # ── Human-in-the-loop: pause and ask the user for a missing file ───────
     # Max time to wait for the user to respond to a file request. The socket
@@ -4037,6 +4042,7 @@ async def run_natural_pipeline_stream(
                         ]
                         continue
                     _mcp_done = {"note": "", "counted": False}
+                    _mcp_wait0 = _approval_wait_s(client_inbox)
                     async for _mcp_ev in _resolve_mcp(
                         _mcp_raw, user_id=user_id, client_inbox=client_inbox,
                         calls_so_far=_mcp_calls, dlog=_dlog, session_id=session_id or "",
@@ -4048,6 +4054,7 @@ async def run_natural_pipeline_stream(
                             if _o:
                                 yield sse(_o)
                             yield sse(_mcp_ev)
+                    _streaming_t0 += _approval_wait_s(client_inbox) - _mcp_wait0
                     if _mcp_done.get("counted"):
                         _mcp_calls += 1
                     from services.tool_footer import tool_footer as _tool_footer
@@ -6580,7 +6587,7 @@ async def run_natural_pipeline_stream(
                 # valid blocks; mark the rest skipped.
                 _segment_over = (
                     segment_budget_s is not None
-                    and (time.time() - _pipeline_t0) >= float(segment_budget_s)
+                    and _pipeline_elapsed() >= float(segment_budget_s)
                 )
                 if _pipeline_over_budget() or _segment_over:
                     from services.plan_artifact import DEFER_REASON
@@ -6686,7 +6693,7 @@ async def run_natural_pipeline_stream(
                                 "No model was available for a new file."
                             )
                         else:
-                            _budget_left = PIPELINE_DEADLINE_S - (time.time() - _pipeline_t0)
+                            _budget_left = PIPELINE_DEADLINE_S - _pipeline_elapsed()
                             try:
                                 if _stream_plan and _PlanStepLive is not None:
                                     _step_stream = _PlanStepLive(
@@ -6929,7 +6936,7 @@ async def run_natural_pipeline_stream(
                     # Clamp this edit's timeout to the pipeline's REMAINING
                     # budget so a hung call near the deadline cannot push past
                     # Railway's 900s SSE wall (session aaade983).
-                    _budget_left = PIPELINE_DEADLINE_S - (time.time() - _pipeline_t0)
+                    _budget_left = PIPELINE_DEADLINE_S - _pipeline_elapsed()
                     try:
                         if _stream_plan and _PlanStepLive is not None:
                             _step_stream = _PlanStepLive(
@@ -7201,7 +7208,7 @@ async def run_natural_pipeline_stream(
                             _fu_msgs: list = []
                             _fu_unapplied: list = []
                             _fu_budget = max(
-                                5.0, min(_step_cap * 2, PIPELINE_DEADLINE_S - (time.time() - _pipeline_t0)),
+                                5.0, min(_step_cap * 2, PIPELINE_DEADLINE_S - _pipeline_elapsed()),
                             )
                             _fu_task = asyncio.ensure_future(_plan_step_followups(
                                 aclient, model_for("plan_step"),

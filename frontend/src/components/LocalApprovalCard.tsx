@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { canAlwaysAllowLocal } from '../lib/localAllow'
+import { ApprovalFrame, approveButtonClass, secondaryButtonClass } from './ApprovalFrame'
 
 const PILLS: Record<string, { label: string; className: string }> = {
   read: { label: 'Read', className: 'bg-success/15 text-success' },
@@ -34,7 +35,8 @@ export function LocalApprovalCard({
   const changed = draft.trim() !== command.trim()
   const allowAlways = canAlwaysAllowLocal(level, command) && !changed
   return (
-    <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 border-t border-white/10 bg-[#10140c]">
+    <ApprovalFrame source="This Mac" danger={level === 'delete' || level === 'protected'}>
+    <div className="flex flex-wrap items-center gap-2">
       <LocalLevelPill level={level} />
       {title && (
         <span className="shrink-0 max-w-[18rem] truncate text-[10px] font-semibold uppercase tracking-wide text-[#ff9900]">
@@ -43,17 +45,17 @@ export function LocalApprovalCard({
       )}
       {cwd && <span className="w-full truncate font-mono text-[10px] text-muted">{cwd}</span>}
       <input
-        className="min-w-[12rem] flex-1 rounded border border-white/10 bg-black/40 px-2 py-1 font-mono text-[12px] text-[#d6d6d6] outline-none focus:border-white/30"
+        className="min-w-[12rem] flex-1 rounded border border-white/20 bg-black/50 px-2 py-1.5 font-mono text-[12px] text-[#d6d6d6] outline-none focus:border-white/30"
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         aria-label="Local command to approve"
       />
       {summary && (
-        <pre className="w-full max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-muted">{summary}</pre>
+        <pre className="w-full max-h-[40vh] overflow-auto whitespace-pre-wrap font-mono text-[11px] text-[#c8c8c8]">{summary}</pre>
       )}
       <button
         type="button"
-        className="shrink-0 rounded border border-[#ff9900]/40 px-2 py-1 text-[11px] font-semibold text-[#ff9900] hover:bg-[#ff9900]/15 disabled:opacity-40"
+        className={approveButtonClass(level === 'delete' || level === 'protected')}
         disabled={!draft.trim()}
         onClick={() => onDecide(changed ? 'edit' : 'approve', changed ? draft.trim() : command)}
       >
@@ -62,7 +64,7 @@ export function LocalApprovalCard({
       {allowAlways && (
         <button
           type="button"
-          className="shrink-0 rounded border border-white/15 px-2 py-1 text-[11px] font-semibold text-ink hover:bg-white/5"
+          className={secondaryButtonClass}
           onClick={() => onDecide('approve', command, true)}
         >
           Always allow
@@ -70,11 +72,12 @@ export function LocalApprovalCard({
       )}
       <button
         type="button"
-        className="shrink-0 rounded border border-white/15 px-2 py-1 text-[11px] font-semibold text-[#d6d6d6] hover:bg-white/5"
+        className={secondaryButtonClass}
         onClick={() => onDecide('reject', command)}
       >
         Reject
       </button>
     </div>
+    </ApprovalFrame>
   )
 }

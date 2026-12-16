@@ -41,4 +41,5 @@ TYPE_MAX_CHARS = 4000            # Input.insertText is capped at 4000 in inapp_b
 WAIT_MAX_MS = 10_000
 ACTION_TIMEOUT_S = 15.0
 SETTLE_TIMEOUT_S = 8.0
-APPROVAL_TIMEOUT_S = 180.0
+# Approval requests do not expire. Kept so a caller can still bound a wait.
+APPROVAL_TIMEOUT_S = None

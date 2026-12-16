@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useAppStore } from '../stores/appStore'
 import { useAppCaptureStore } from '../stores/appCaptureStore'
 import { captureAppViewportJpegB64 } from '../lib/captureAppViewport'
+import { ApprovalFrame, approveButtonClass, secondaryButtonClass } from './ApprovalFrame'
 
 /**
  * Approval row for screenshot_app. Always asks; captures the SurgicalAI UI on Allow.
@@ -33,22 +34,21 @@ export function AppCaptureDock() {
     }
   }
 
-  const btn = 'shrink-0 rounded border border-white/15 px-2 py-1 text-[11px] font-semibold text-ink hover:bg-white/5 disabled:opacity-50'
   return (
-    <div
-      data-app-capture-dock="1"
-      className="flex flex-wrap items-center gap-2 border-t border-white/10 bg-[#0c1014] px-3 py-1.5 text-[11px]"
-    >
-      <span className="font-semibold text-ink">Screenshot</span>
-      <span className="truncate text-[#d6d6d6]">
-        Allow agent to {slot.summary || 'screenshot SurgicalAI'}?
-      </span>
-      <button type="button" className={btn} disabled={busy} onClick={() => void decide('approve')}>
-        {busy ? 'Capturing…' : 'Allow'}
-      </button>
-      <button type="button" className={btn} disabled={busy} onClick={() => void decide('reject')}>
-        Reject
-      </button>
+    <div data-app-capture-dock="1">
+      <ApprovalFrame source="Screenshot">
+        <div className="flex flex-wrap items-center gap-2 text-[12px]">
+          <span className="min-w-0 flex-1 text-[#e6e6e6]">
+            Allow agent to {slot.summary || 'screenshot SurgicalAI'}?
+          </span>
+          <button type="button" className={approveButtonClass()} disabled={busy} onClick={() => void decide('approve')}>
+            {busy ? 'Capturing…' : 'Allow'}
+          </button>
+          <button type="button" className={secondaryButtonClass} disabled={busy} onClick={() => void decide('reject')}>
+            Reject
+          </button>
+        </div>
+      </ApprovalFrame>
     </div>
   )
 }
