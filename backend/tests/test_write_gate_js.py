@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import uuid
-from pathlib import Path
-
 import pytest
 
-_REPO = Path(__file__).resolve().parents[2]
-_INLINE = _REPO / "frontend" / "src" / "components" / "InlineDiffCard.tsx"
+# A small valid component, so the test does not depend on what the real frontend file says today.
+# It was reading InlineDiffCard.tsx and broke when that file's badge text changed.
+_TSX = """import React from 'react'
+
+export function ConfidenceBadge({ label, score }: { label: string; score: number }) {
+  return (
+    <span className="badge">
+      {label} {score}/10
+    </span>
+  )
+}
+"""
 
 
 @pytest.fixture()
@@ -21,7 +29,7 @@ def apply_env(monkeypatch, tmp_path):
     db.init_db()
     sid = str(uuid.uuid4())
     fid = str(uuid.uuid4())
-    content = _INLINE.read_text()
+    content = _TSX
     with db.get_db_ctx() as conn:
         conn.execute(
             "INSERT INTO chat_sessions (id, title, user_id) VALUES (?, ?, ?)",
@@ -39,7 +47,7 @@ def apply_env(monkeypatch, tmp_path):
 def _broken_edit(content: str) -> tuple[str, str]:
     """One exact-match splice that leaves a tree-sitter syntax error."""
     old = "{label} {score}/10"
-    assert old in content, "InlineDiffCard.tsx fixture missing ConfidenceBadge label"
+    assert old in content, "fixture missing the badge label"
     new = "{label} {score}/10 {{{"
     return old, new
 
@@ -106,7 +114,7 @@ def test_check_write_holds_tsx_when_enforce(monkeypatch):
     from services import write_gate as wg
 
     monkeypatch.setattr(wg, "_js_mode", lambda: "enforce")
-    content = _INLINE.read_text()
+    content = _TSX
     old, new = _broken_edit(content)
     after = content.replace(old, new, 1)
     held = check_write("frontend/src/components/InlineDiffCard.tsx", content, after)
@@ -119,7 +127,7 @@ def test_check_write_shadow_does_not_hold(monkeypatch):
     from services import write_gate as wg
 
     monkeypatch.setattr(wg, "_js_mode", lambda: "shadow")
-    content = _INLINE.read_text()
+    content = _TSX
     old, new = _broken_edit(content)
     after = content.replace(old, new, 1)
     assert check_write("frontend/src/components/InlineDiffCard.tsx", content, after) is None

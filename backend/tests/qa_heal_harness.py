@@ -164,7 +164,13 @@ class HealTrace:
 
 async def run_heal_scenario(monkeypatch, *, request, files, rounds, reviewer,
                             settings=None, family="claude", client=None,
-                            has_anthropic_key=True) -> HealTrace:
+                            has_anthropic_key=True, preflight=False) -> HealTrace:
+    """``preflight=False`` turns the preflight gate off, so the reviewer loop is what is tested.
+
+    The scripted first edits here are deliberately wrong, often by naming something that is not
+    defined, which is exactly what preflight holds before QA ever sees it. Pass ``preflight=True``
+    to leave the setting alone and get the product default.
+    """
     from services import pipeline
 
     monkeypatch.setattr(pipeline, "run_qa_agent", reviewer)
@@ -174,6 +180,8 @@ async def run_heal_scenario(monkeypatch, *, request, files, rounds, reviewer,
         "qa_diff_first": "1",
         "qa_auto_fix_rounds": "1",
     }
+    if not preflight:
+        st["preflight_gate"] = "off"
     st.update(settings or {})
     client, events = await _run(
         monkeypatch, request, rounds=rounds, session_files=files,
