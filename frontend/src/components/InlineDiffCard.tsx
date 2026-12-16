@@ -1985,6 +1985,33 @@ export function InlineDiffCard({ result, sessionId, onApplied, onRetryWithQA, su
         />
       ))}
 
+      {/* Edits that were dropped after the agent said they were ready. Without this
+          the card looks complete and the user waits on an edit that does not exist. */}
+      {failedSteps.length > 0 && (
+        <div className="mt-2 px-3 py-2 bg-danger/10 border border-danger/30 rounded-lg" role="alert">
+          <div className="text-[12px] font-semibold text-danger">
+            {failedSteps.length === 1 ? '1 edit was not applied' : `${failedSteps.length} edits were not applied`}
+          </div>
+          <ul className="mt-1 space-y-1">
+            {failedSteps.map((step, i) => (
+              <li key={i} className="text-[12px] text-ink/80">{step.reason}</li>
+            ))}
+          </ul>
+          {onRetryWithQA && (
+            <button
+              type="button"
+              onClick={() => onRetryWithQA(
+                `Retry the edit that was not applied: ${failedSteps.map(s => `${s.symbol || 'the edit'} in ${s.filename || 'the file'}`).join(', ')}. ` +
+                'Send it again as a line-range edit (edit_start_line and edit_end_line) with no old_code.',
+              )}
+              className="mt-2 text-[11px] font-semibold px-2 py-1 rounded-lg text-accent border border-accent/30"
+            >
+              Retry as a line edit
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Skipped changes notice */}
       {result.skipped_changes && result.skipped_changes.length > 0 && (
         <>

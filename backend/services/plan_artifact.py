@@ -1315,6 +1315,23 @@ def plain_skip_reason(item: dict) -> str:
         )
     if "time budget" in low or "deadline" in low:
         return f"`{symbol}` in `{filename}` did not run. The time budget ran out first."
+    if low == "correction_no_edit_produced":
+        return (
+            f"`{symbol}` in `{filename}` was not changed. The first attempt could not be "
+            "applied and the second attempt came back without a usable edit. "
+            "There is nothing to apply for this step, so any message above that says "
+            "the fix is ready is out of date. Ask again and the edit will be re-sent."
+        )
+    if low == "correction_failed":
+        return (
+            f"`{symbol}` in `{filename}` was not changed. The first attempt could not be "
+            "applied and the retry failed or timed out. There is nothing to apply for this step."
+        )
+    if low == "edit_anchor_unmatched":
+        return (
+            f"`{symbol}` in `{filename}` was not changed. The edit did not line up with the "
+            "current text of the file, so it was not applied. There is nothing to apply for this step."
+        )
     if reason:
         return f"Could not change `{symbol}` in `{filename}`. {reason}"
     return f"Could not change `{symbol}` in `{filename}`."

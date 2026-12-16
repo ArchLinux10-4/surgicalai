@@ -298,6 +298,8 @@ from .qa import (  # noqa: F401
     run_qa_agent,
     run_qa_for_changes,
     wrong_symbol_reason,
+    qa_needs_heal,
+    companion_may_elevate,
 )
 
 from .snippet_apply import (  # noqa: F401
@@ -312,6 +314,9 @@ from .snippet_apply import (  # noqa: F401
     _apply_snippet_to_symbol,
     _augment_windows_with_qa_refs,
     _bracket_balance_reason,
+    _brace_delta_reason,
+    _is_structural_refusal,
+    snippet_edit_refusal,
     _splice_balance_regression_reason,
     _build_cross_edit_context,
     _compute_target_element,
