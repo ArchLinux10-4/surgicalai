@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { Script } from 'node:vm'
 import {
   buildTabsPayload,
   clampBounds,
@@ -47,11 +48,14 @@ test('busy splashPage plays the startup intro and keeps the status text', () => 
   assert.match(html, /prefers-reduced-motion/)
   assert.doesNotMatch(html, /<b>x<\/b>/)
   assert.doesNotMatch(html, /\u2026/)
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)
+  assert.ok(script)
+  assert.doesNotThrow(() => new Script(script[1]))
 })
 
-test('intro is under three seconds and built from the shipped logo', () => {
-  assert.ok(INTRO_MS <= 3000)
-  assert.ok(INTRO_MIN_HOLD_MS >= INTRO_MS)
+test('intro runs for 3.5 seconds and is built from the shipped logo', () => {
+  assert.equal(INTRO_MS, 3500)
+  assert.equal(INTRO_MIN_HOLD_MS, 3700)
   const layers = introLayers()
   assert.equal(layers.length, 10)
   assert.match(layers[0], /^<path /)
