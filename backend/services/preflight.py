@@ -15,12 +15,34 @@ import re
 import time
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from services.limits import LINT_SCAN_LIMIT
+
 MAX_ROUNDS = 2
+
+# off: never run. shadow: run and report, keep every edit. enforce: hold an edit that adds an
+# error and ask for a corrected one (at most MAX_ROUNDS times, then it goes through).
+MODES = ("off", "shadow", "enforce")
+DEFAULT_MODE = "enforce"
 _SNIPPET = 400
 _MAX_PROBLEMS = 6
 
 # Pyflakes also reports unused imports. Those are not worth a gate round.
 _PYFLAKES_KEEP = ("undefined name", "syntaxerror", "duplicate argument", "indentation")
+
+
+def resolve_mode(read_setting) -> str:
+    """The gate mode for one turn, from the ``preflight_gate`` setting.
+
+    Unset or unrecognised values use DEFAULT_MODE, so every online model gets the gate without
+    anyone configuring it. A stored ``shadow`` or ``off`` is honoured: that is the kill switch.
+    If the setting cannot be read the gate stays off, as it always has.
+    """
+    try:
+        raw = read_setting("preflight_gate", DEFAULT_MODE)
+    except Exception:
+        return "off"
+    mode = str(raw or DEFAULT_MODE).strip().lower()
+    return mode if mode in MODES else DEFAULT_MODE
 
 
 def parse_edit_block(raw) -> Optional[dict]:
@@ -403,7 +425,7 @@ def collect_issues(code: str, filename: str, session_map: Optional[dict] = None)
     if ext in (".ts", ".tsx", ".js", ".jsx", ".py"):
         try:
             from services.syntax_validator import detect_redeclarations, validate_syntax
-            for err in validate_syntax(text, filename) or []:
+            for err in validate_syntax(text, filename, max_errors=LINT_SCAN_LIMIT) or []:
                 issues.append(_issue("syntax", err.get("message") or "syntax error", err.get("line") or 0, filename))
             for err in detect_redeclarations(text, filename) or []:
                 issues.append(_issue(
@@ -430,7 +452,7 @@ def collect_issues(code: str, filename: str, session_map: Optional[dict] = None)
     if ext == ".py":
         try:
             from services.linter_validator import validate_linters
-            for err in validate_linters(text, filename) or []:
+            for err in validate_linters(text, filename, limit=LINT_SCAN_LIMIT) or []:
                 message = err.get("message") or ""
                 if not any(token in message.lower() for token in _PYFLAKES_KEEP):
                     continue

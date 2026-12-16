@@ -31,10 +31,11 @@ def _dlog(event: str, **kwargs):
         pass
 
 
-def validate_syntax(code: str, filename: str) -> List[Dict]:
+def validate_syntax(code: str, filename: str, *, max_errors: int = 8) -> List[Dict]:
     """
     Validate code syntax using tree-sitter.
-    Returns empty list if valid, or list of error dicts.
+    Returns empty list if valid, or list of error dicts. ``max_errors`` caps how many are
+    collected (8 suits a prompt; a before/after comparison passes a larger number).
     Each error: {"line": int, "column": int, "message": str, "detail": str}
     Only validates TSX/JSX/TS/JS files. Returns [] for other file types.
     """
@@ -66,7 +67,7 @@ def validate_syntax(code: str, filename: str) -> List[Dict]:
         # quotes, em dashes, emoji, etc.) appears earlier in the file,
         # producing garbled error text (session ff34af1d: "Spacing: '-"
         # instead of the real offending text).
-        _find_error_nodes(tree.root_node, raw_errors, code_bytes, max_errors=8)
+        _find_error_nodes(tree.root_node, raw_errors, code_bytes, max_errors=max_errors)
 
         if not raw_errors:
             _dlog("syntax_validator_all_errors_suppressed_as_benign", filename=filename)

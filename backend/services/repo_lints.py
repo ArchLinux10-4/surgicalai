@@ -17,6 +17,7 @@ from fastapi import HTTPException
 
 from database import _dlog
 from services.pipeline.qa import diff_introduced_errors
+from services.limits import LINT_SCAN_LIMIT
 from services.preflight import _PYFLAKES_KEEP
 from services.repositories import resolve_inside
 from services.repo_tools import _unreadable_reason
@@ -84,10 +85,10 @@ def _lint_text(code: str, filename: str) -> List[Dict]:
     ext = Path(filename).suffix.lower()
     if ext in _PY_EXT:
         from services.linter_validator import validate_linters
-        return _keep_pyflakes(validate_linters(code or "", filename))
+        return _keep_pyflakes(validate_linters(code or "", filename, limit=LINT_SCAN_LIMIT))
     if ext in _JS_EXT:
         from services.syntax_validator import validate_syntax
-        return list(validate_syntax(code or "", filename) or [])
+        return list(validate_syntax(code or "", filename, max_errors=LINT_SCAN_LIMIT) or [])
     return []
 
 

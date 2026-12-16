@@ -2003,15 +2003,12 @@ async def run_natural_pipeline_stream(
         # gate stay off for that turn. A normal Edit or Agent turn is unchanged.
         _plan_build = bool(plan_run_id or forced_edit_plan)
 
-        # Preflight defaults to shadow: it logs, and does not reject edits,
-        # until the setting is switched to enforce. Preview stays off until
+        # Preflight holds an edit that adds an error and asks the model for a corrected one.
+        # It is on for every model; services.preflight.resolve_mode owns the default, and a
+        # stored preflight_gate of shadow or off is the kill switch. Preview stays off until
         # preview_tool=on, and then only on Agent turns over the WebSocket.
-        try:
-            _preflight_mode = (get_setting("preflight_gate", "shadow") or "shadow").strip().lower()
-        except Exception:
-            _preflight_mode = "off"
-        if _preflight_mode not in ("off", "shadow", "enforce"):
-            _preflight_mode = "shadow"
+        from services.preflight import resolve_mode as _resolve_preflight_mode
+        _preflight_mode = _resolve_preflight_mode(get_setting)
         _preview_enabled = False
         try:
             _preview_setting = (get_setting("preview_tool", "off") or "off").strip().lower()

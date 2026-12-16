@@ -360,3 +360,94 @@ def test_passing_sibling_is_kept_when_one_block_fails():
         assert bad in decision["dropped"]
     else:
         pytest.fail(f"expected the broken edit to fail, got {report}")
+
+
+# -- findings past the first eight ---------------------------------------------------------
+#
+# Found by replaying the gate over this repo's own files (scripts/preflight_replay.py). The
+# linters keep 8 findings, and the gate dropped the ones it ignores AFTER that cut. A file with
+# eight unused imports or eight older syntax errors therefore showed the gate nothing at all, and
+# an error the edit added was never reported.
+
+def _unused_imports(count):
+    return "".join(f"import mod_{i}\n" for i in range(count))
+
+
+def test_new_undefined_name_is_found_in_a_file_full_of_unused_imports():
+    filename = "svc.py"
+    source = _unused_imports(12) + "\n\ndef handler(x):\n    return x\n"
+    new_code = "def handler(x):\n    return zz_missing_name(x)\n"
+    report = run_preflight(
+        [_edit(filename, "handler", new_code)], [], _maps(filename, source), {filename: source}, {},
+    )
+    assert any("undefined name" in item["message"].lower() for item in report["problems"]), report
+
+
+# Twelve garbage lines: tree-sitter reports them as a cluster of error nodes. The old cap of
+# eight raw errors was spent inside that cluster, so an error further down was never collected.
+_MESSY_TS_HEAD = "@@ ) ] ;\n" * 12
+
+
+def test_new_syntax_error_is_found_below_a_cluster_of_old_ones():
+    filename = "Page.tsx"
+    source = _MESSY_TS_HEAD + "\n" * 12 + "export function Page() {\n  return <div>old</div>\n}\n"
+    new_code = "export function Page() {\n  const zz_new = (;\n  return <div>old</div>\n}\n"
+    report = run_preflight(
+        [_edit(filename, "Page", new_code)], [], _maps(filename, source), {filename: source}, {},
+    )
+    assert report["problems"], report
+
+
+def test_old_errors_alone_are_still_not_new_below_a_cluster_of_old_ones():
+    """The wider scan must not turn pre-existing errors into new ones."""
+    filename = "Page.tsx"
+    source = _MESSY_TS_HEAD + "\n" * 12 + "export function Page() {\n  return <div>old</div>\n}\n"
+    new_code = "export function Page() {\n  return <div>new</div>\n}\n"
+    report = run_preflight(
+        [_edit(filename, "Page", new_code)], [], _maps(filename, source), {filename: source}, {},
+    )
+    assert report["problems"] == []
+
+
+def test_validators_keep_their_small_default_for_prompts_and_widen_on_request():
+    from services.linter_validator import validate_linters
+    from services.syntax_validator import validate_syntax
+
+    ts = _MESSY_TS_HEAD + "\n" * 12 + "export function P() {\n  const z = (;\n  return 1\n}\n"
+    assert 26 not in [e["line"] for e in validate_syntax(ts, "a.ts")]
+    assert 26 in [e["line"] for e in validate_syntax(ts, "a.ts", max_errors=200)]
+
+    py = "".join(f"x_{i} = missing_{i}()\n" for i in range(12))
+    assert len(validate_linters(py, "a.py")) == 8
+    assert len(validate_linters(py, "a.py", limit=50)) == 12
+
+
+# -- which mode a turn runs in -------------------------------------------------------------
+
+@pytest.mark.parametrize("stored, expected", [
+    (None, "enforce"),
+    ("", "enforce"),
+    ("enforce", "enforce"),
+    ("ENFORCE ", "enforce"),
+    ("shadow", "shadow"),
+    ("off", "off"),
+    ("Off", "off"),
+    ("typo", "enforce"),
+])
+def test_mode_defaults_to_enforce_and_honours_the_kill_switch(stored, expected):
+    from services.preflight import resolve_mode
+
+    def read(key, default=None):
+        assert key == "preflight_gate"
+        return default if stored is None else stored
+
+    assert resolve_mode(read) == expected
+
+
+def test_mode_is_off_when_the_setting_cannot_be_read():
+    from services.preflight import resolve_mode
+
+    def read(key, default=None):
+        raise RuntimeError("settings store unavailable")
+
+    assert resolve_mode(read) == "off"

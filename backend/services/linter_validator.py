@@ -36,15 +36,16 @@ from typing import Dict, List, Optional
 # Public API
 # ─────────────────────────────────────────────────────────────────────────────
 
-def validate_linters(code: str, filename: str) -> List[Dict]:
+def validate_linters(code: str, filename: str, *, limit: int = 8) -> List[Dict]:
     """
     Run the appropriate linter for *filename* against *code*.
-    Returns a (possibly empty) list of error dicts.
+    Returns a (possibly empty) list of error dicts. ``limit`` caps the pyflakes findings kept
+    (8 suits a prompt; a caller that filters or diffs the findings passes a larger number).
     Returns [] for unsupported file types.
     """
     ext = _ext(filename)
     if ext == ".py":
-        return _run_pyflakes(code, filename)
+        return _run_pyflakes(code, filename, limit=limit)
     if ext in (".ts", ".tsx"):
         return _run_tsc(code, filename)
     if ext in (".js", ".jsx"):
@@ -111,7 +112,7 @@ def format_feedback_block(errors: List[Dict], tool: str) -> str:
 # pyflakes — Python static analysis
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _run_pyflakes(code: str, filename: str) -> List[Dict]:
+def _run_pyflakes(code: str, filename: str, limit: int = 8) -> List[Dict]:
     """
     Run pyflakes programmatically (pure-Python, no subprocess).
 
@@ -154,7 +155,7 @@ def _run_pyflakes(code: str, filename: str) -> List[Dict]:
     except Exception as exc:
         print(f"[LINTER_VALIDATOR] pyflakes raised unexpectedly: {exc}")
 
-    return errors[:8]
+    return errors[:limit]
 
 
 # ─────────────────────────────────────────────────────────────────────────────

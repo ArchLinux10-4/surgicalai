@@ -445,6 +445,7 @@ def search_blurb(form="tag", repo=False) -> str:
     return (
         "Grep files already in this chat for a symbol or text. "
         "Returns matching snippets with file and line. "
+        "Use it to find where something is defined when you do not know the file. "
         "Not the public internet, not GitHub, and not the open folder. "
         "One context request per turn; extra requests are skipped. "
         f"Up to {MAX_SEARCH_TERMS} terms."
@@ -470,6 +471,7 @@ def file_blurb(form="tag", repo=False) -> str:
         )
     return (
         "Load the full text of files already in this chat, by exact name, before you edit. "
+        f"Use it when you know the filename; use {n['search']} when you do not. "
         "One context request per turn; extra requests are skipped. "
         f"Up to {MAX_FILES_PER_REQUEST} files."
         + repo_tail
@@ -529,8 +531,9 @@ def repo_text(form="tag", repo=None) -> str:
         "for a real regular expression. It is case-insensitive unless your query "
         "has a capital letter. glob narrows by path, context adds surrounding "
         "lines, files_only lists filenames. Results are paged: the last line gives "
-        "the total and the offset for the next page, so keep paging until you have "
-        "what you need. Use find_files to look for a filename."
+        "the total and the offset for the next page. If the total is large, narrow the "
+        "search (a more specific term, a glob, a regex, or files_only) before you page "
+        "through it. Use find_files to look for a filename."
     )
     symbol_hint = (
         "find_symbol takes a name in pattern and lists where it is defined across "

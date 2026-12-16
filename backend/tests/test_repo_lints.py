@@ -193,3 +193,16 @@ def test_time_budget_lists_remaining(folder, tmp_path):
     )
     assert "Not checked, time limit:" in note
     assert "Checked 1 file(s)." in note
+
+
+def test_undefined_name_is_reported_after_many_unused_imports(tmp_path):
+    """read_lints used to say "no errors found" here: the linter kept the first 8 findings,
+    all unused imports, and the filter then dropped them."""
+    source = "".join(f"import mod_{i}\n" for i in range(12)) + "\n\ndef go():\n    return zz_missing()\n"
+    (tmp_path / "many.py").write_text(source, encoding="utf-8")
+    folder = {"id": "r1", "root_path": str(tmp_path), "user_id": "u1"}
+
+    note = lint_paths(folder, ["many.py"])
+
+    assert "many.py: no errors found" not in note
+    assert "undefined name" in note.lower()

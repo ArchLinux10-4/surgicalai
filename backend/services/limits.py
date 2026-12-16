@@ -24,3 +24,9 @@ REPO_LIST_MAX = 2000
 REPO_FIND_MAX = 500
 REPO_READ_MAX_CHARS = 120_000
 REPO_ALL_FILES_LIMIT = 200_000
+
+# Findings a checker collects when a caller will filter or diff them. The linters report at most 8
+# by default, which is right for a prompt. A gate that compares before and after, or that drops
+# findings it does not care about (pyflakes unused imports), must see them all first, or a new
+# error lands past the cut-off and is never reported.
+LINT_SCAN_LIMIT = 200
