@@ -20,12 +20,14 @@ import time
 from typing import Any, Optional
 
 from services.limits import MCP_MAX_CHARS as MAX_RESULT_CHARS
+from services.cli_approval import inbox_closed, poll_client_message
 
 CONNECT_TIMEOUT_S = 8
 # npx and uvx cold starts can miss the URL connect budget.
 STDIO_CONNECT_TIMEOUT_S = 45
 CALL_TIMEOUT_S = 25
-APPROVAL_TIMEOUT_S = 180
+# Approval requests do not expire. Kept so a caller can still bound a wait.
+APPROVAL_TIMEOUT_S = None
 MAX_SERVERS = 8
 MAX_CALLS = 8
 MAX_TOOL_PAGES = 20
@@ -524,7 +526,7 @@ def decide_mcp_call(*, known: bool, always_allow: bool, has_inbox: bool, calls_s
     return {"run": False, "needs_approval": True, "note": ""}
 
 
-async def wait_mcp_decision(client_inbox, timeout: float = APPROVAL_TIMEOUT_S) -> dict:
+async def wait_mcp_decision(client_inbox, timeout: float | None = APPROVAL_TIMEOUT_S) -> dict:
     """Wait for approve or reject.
 
     The stored server, tool, and arguments are what will run. Fields on the
@@ -537,15 +539,11 @@ async def wait_mcp_decision(client_inbox, timeout: float = APPROVAL_TIMEOUT_S) -
             client_inbox.get_nowait()
     except Exception:
         pass
-    deadline = time.time() + float(timeout)
-    while time.time() < deadline:
-        remaining = deadline - time.time()
-        if remaining <= 0:
-            break
-        try:
-            msg = await asyncio.wait_for(client_inbox.get(), timeout=min(5.0, remaining))
-        except asyncio.TimeoutError:
-            continue
+    deadline = None if timeout is None else time.time() + float(timeout)
+    while deadline is None or time.time() < deadline:
+        if inbox_closed(client_inbox):
+            return {"action": "no_inbox"}
+        msg = await poll_client_message(client_inbox, deadline)
         if not isinstance(msg, dict) or msg.get("type") != "mcp_call_response":
             continue
         action = str(msg.get("action") or "").lower()

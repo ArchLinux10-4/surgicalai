@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useAppStore } from '../stores/appStore'
+import { ApprovalFrame, approveButtonClass, secondaryButtonClass } from './ApprovalFrame'
 
 export function McpApprovalCard() {
   const activeSessions = useAppStore(s => s.activeSessions)
@@ -23,10 +24,10 @@ export function McpApprovalCard() {
   return (
     <div className="border-t border-border bg-surface px-4 py-3 text-sm">
       {pending && (
-        <div className="rounded-lg border border-border bg-base p-3">
+        <ApprovalFrame source="MCP tool">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="font-medium text-ink">MCP tool needs approval</div>
+              <div className="font-semibold text-ink">Run this MCP tool?</div>
               <div className="mt-1 text-xs text-muted">
                 {pending.serverName || pending.server}.{pending.tool}
               </div>
@@ -45,14 +46,14 @@ export function McpApprovalCard() {
             </pre>
           )}
           <div className="mt-3 flex gap-2">
-            <button type="button" className="btn-primary px-3 py-1 text-xs" onClick={() => decide('approve')}>
+            <button type="button" className={approveButtonClass()} onClick={() => decide('approve')}>
               Approve
             </button>
-            <button type="button" className="btn-ghost border border-border px-3 py-1 text-xs" onClick={() => decide('reject')}>
+            <button type="button" className={secondaryButtonClass} onClick={() => decide('reject')}>
               Reject
             </button>
           </div>
-        </div>
+        </ApprovalFrame>
       )}
       {visibleCalls.length > 0 && (
         <div className={pending ? 'mt-2 space-y-1' : 'space-y-1'}>

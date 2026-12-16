@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from services.cli_approval import inbox_closed, poll_client_message
 from services.cli_output import (
     LOCAL_HINTS,
     bound_streams,
@@ -683,7 +684,7 @@ def _running_label(state: dict) -> str:
     return shown
 
 
-async def wait_local_decision(command: str, client_inbox, timeout: float = 180) -> dict:
+async def wait_local_decision(command: str, client_inbox, timeout: float | None = None) -> dict:
     """Approve returns the server command. The client string is ignored."""
     if client_inbox is None:
         return {"action": "no_inbox", "command": "", "always": False}
@@ -692,15 +693,11 @@ async def wait_local_decision(command: str, client_inbox, timeout: float = 180) 
             client_inbox.get_nowait()
     except Exception:
         pass
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        remaining = deadline - time.time()
-        if remaining <= 0:
-            break
-        try:
-            msg = await asyncio.wait_for(client_inbox.get(), timeout=min(5.0, remaining))
-        except asyncio.TimeoutError:
-            continue
+    deadline = None if timeout is None else time.time() + timeout
+    while deadline is None or time.time() < deadline:
+        if inbox_closed(client_inbox):
+            return {"action": "no_inbox", "command": "", "always": False}
+        msg = await poll_client_message(client_inbox, deadline)
         if not isinstance(msg, dict) or msg.get("type") != "local_cli_response":
             continue
         action = str(msg.get("action") or "").lower()
@@ -729,7 +726,7 @@ def _rebuild_body(state: dict, edited: str) -> str:
     return f"action: {action}\npath: {edited}"
 
 
-async def _after_decision(state: dict, client_inbox, timeout: float, root: str, allow_rules) -> dict:
+async def _after_decision(state: dict, client_inbox, timeout: float | None, root: str, allow_rules) -> dict:
     decision = await wait_local_decision(state["command"], client_inbox, timeout=timeout)
     action = decision["action"]
     if action == "no_inbox":
@@ -794,7 +791,7 @@ async def resolve_local_call(
     dlog=None,
     session_id: str = "",
     root: str = "",
-    timeout: float = 180,
+    timeout: float | None = None,
     force_enabled: bool = False,
 ):
     """Yield SSE payloads, then one local_done dict."""

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ApprovalFrame, approveButtonClass, secondaryButtonClass } from './ApprovalFrame'
 
 const PILLS: Record<string, { label: string; className: string; hint: string }> = {
   read: {
@@ -53,11 +54,9 @@ export function GitApprovalCard({ command, level, title, summary, onDecide }: {
   useEffect(() => { setDraft(command) }, [command])
   const changed = draft.trim() !== command.trim()
   const merge = level === 'merge'
-  const approveClass = merge
-    ? 'text-danger border-danger/40 hover:bg-danger/15'
-    : 'text-[#ff9900] border-[#ff9900]/40 hover:bg-[#ff9900]/15'
   return (
-    <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 border-t border-white/10 bg-[#10140c]">
+    <ApprovalFrame source="Git" danger={merge}>
+    <div className="flex flex-wrap items-center gap-2">
       <GitLevelPill level={level} />
       {title && (
         <span
@@ -73,18 +72,18 @@ export function GitApprovalCard({ command, level, title, summary, onDecide }: {
         </span>
       ) : (
         <input
-          className="min-w-[12rem] flex-1 rounded border border-white/10 bg-black/40 px-2 py-1 font-mono text-[12px] text-[#d6d6d6] outline-none focus:border-white/30"
+          className="min-w-[12rem] flex-1 rounded border border-white/20 bg-black/50 px-2 py-1.5 font-mono text-[12px] text-[#d6d6d6] outline-none focus:border-white/30"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           aria-label="Git command to approve"
         />
       )}
       {summary && (
-        <pre className="w-full max-h-40 overflow-auto whitespace-pre-wrap font-sans text-[11px] text-muted">{summary}</pre>
+        <pre className="w-full max-h-[40vh] overflow-auto whitespace-pre-wrap font-sans text-[11px] text-[#c8c8c8]">{summary}</pre>
       )}
       <button
         type="button"
-        className={`shrink-0 rounded border px-2 py-1 text-[11px] font-semibold disabled:opacity-40 ${approveClass}`}
+        className={approveButtonClass(merge)}
         disabled={!draft.trim()}
         onClick={() => onDecide(merge || !changed ? 'approve' : 'edit', merge ? command : draft.trim())}
       >
@@ -92,11 +91,12 @@ export function GitApprovalCard({ command, level, title, summary, onDecide }: {
       </button>
       <button
         type="button"
-        className="shrink-0 rounded border border-white/15 px-2 py-1 text-[11px] font-semibold text-[#d6d6d6] hover:bg-white/5"
+        className={secondaryButtonClass}
         onClick={() => onDecide('reject', command)}
       >
         Reject
       </button>
     </div>
+    </ApprovalFrame>
   )
 }

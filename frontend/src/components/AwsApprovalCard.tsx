@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ApprovalFrame, approveButtonClass, secondaryButtonClass } from './ApprovalFrame'
 
 const PILLS: Record<string, { label: string; className: string; hint: string }> = {
   on_task: {
@@ -53,12 +54,10 @@ export function AwsApprovalCard({ command, level, title, onDecide }: {
   useEffect(() => { setDraft(command) }, [command])
   const changed = draft.trim() !== command.trim()
   const danger = level === 'deletes' || level === 'sensitive'
-  const approveClass = danger
-    ? 'text-danger border-danger/40 hover:bg-danger/15'
-    : 'text-[#ff9900] border-[#ff9900]/40 hover:bg-[#ff9900]/15'
   const multiline = draft.includes('\n')
   return (
-    <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 border-t border-white/10 bg-[#160c0c]">
+    <ApprovalFrame source="AWS" danger={danger}>
+    <div className="flex flex-wrap items-center gap-2">
       <AwsLevelPill level={level} />
       {title && (
         <span
@@ -71,14 +70,14 @@ export function AwsApprovalCard({ command, level, title, onDecide }: {
       {multiline ? (
         <textarea
           rows={Math.min(3, draft.split('\n').length)}
-          className="min-w-[12rem] flex-1 resize-none rounded border border-white/10 bg-black/40 px-2 py-1 font-mono text-[12px] text-[#d6d6d6] outline-none focus:border-white/30"
+          className="min-w-[12rem] flex-1 resize-none rounded border border-white/20 bg-black/50 px-2 py-1.5 font-mono text-[12px] text-[#d6d6d6] outline-none focus:border-white/30"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           aria-label="Command to approve"
         />
       ) : (
         <input
-          className="min-w-[12rem] flex-1 rounded border border-white/10 bg-black/40 px-2 py-1 font-mono text-[12px] text-[#d6d6d6] outline-none focus:border-white/30"
+          className="min-w-[12rem] flex-1 rounded border border-white/20 bg-black/50 px-2 py-1.5 font-mono text-[12px] text-[#d6d6d6] outline-none focus:border-white/30"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           aria-label="Command to approve"
@@ -86,7 +85,7 @@ export function AwsApprovalCard({ command, level, title, onDecide }: {
       )}
       <button
         type="button"
-        className={`shrink-0 rounded border px-2 py-1 text-[11px] font-semibold disabled:opacity-40 ${approveClass}`}
+        className={approveButtonClass(danger)}
         disabled={!draft.trim()}
         onClick={() => onDecide(changed ? 'edit' : 'approve', draft.trim())}
       >
@@ -94,11 +93,12 @@ export function AwsApprovalCard({ command, level, title, onDecide }: {
       </button>
       <button
         type="button"
-        className="shrink-0 rounded border border-white/15 px-2 py-1 text-[11px] font-semibold text-[#d6d6d6] hover:bg-white/5"
+        className={secondaryButtonClass}
         onClick={() => onDecide('reject', command)}
       >
         Reject
       </button>
     </div>
+    </ApprovalFrame>
   )
 }

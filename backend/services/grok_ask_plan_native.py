@@ -60,6 +60,7 @@ import json
 import os
 import re
 import time
+from services.cli_approval import approval_wait_s as _approval_wait_s
 from typing import Callable, Optional
 
 from services.best_practices import PLAN_FENCE_SYMBOL_RULES_SHORT
@@ -401,7 +402,7 @@ async def run_grok_ask_plan_native_stream(
         while True:
             if tool_round > 0 and _prose_needs_break:
                 _prose_break_pending = True
-            elapsed = time.time() - t0
+            elapsed = time.time() - t0 - _approval_wait_s(client_inbox)
             if elapsed >= deadline_s or tool_round >= max_rounds:
                 reason = "budget_exhausted_deadline" if elapsed >= deadline_s else "budget_exhausted_rounds"
                 dlog("grok_ask_plan_native_budget_exhausted", session_id=session_id,

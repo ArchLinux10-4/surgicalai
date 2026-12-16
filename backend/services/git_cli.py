@@ -25,6 +25,8 @@ import subprocess
 import tempfile
 import time
 
+from services.cli_approval import inbox_closed, poll_client_message
+
 _FORBIDDEN = set(";|&`$<>")
 _OUTPUT_CAP = 32_000
 _TRUNC_NOTE = "[output truncated at 32000 characters]"
@@ -2777,7 +2779,7 @@ def _audit(dlog, **kwargs) -> None:
         return
 
 
-async def wait_git_decision(command: str, level: str, client_inbox, timeout: float = 180) -> dict:
+async def wait_git_decision(command: str, level: str, client_inbox, timeout: float | None = None) -> dict:
     """Wait for approve, edit, or reject.
 
     approve returns the server-stored command. The string on the client
@@ -2790,15 +2792,11 @@ async def wait_git_decision(command: str, level: str, client_inbox, timeout: flo
             client_inbox.get_nowait()
     except Exception:
         pass
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        remaining = deadline - time.time()
-        if remaining <= 0:
-            break
-        try:
-            msg = await asyncio.wait_for(client_inbox.get(), timeout=min(5.0, remaining))
-        except asyncio.TimeoutError:
-            continue
+    deadline = None if timeout is None else time.time() + timeout
+    while deadline is None or time.time() < deadline:
+        if inbox_closed(client_inbox):
+            return {"action": "no_inbox", "command": ""}
+        msg = await poll_client_message(client_inbox, deadline)
         if not isinstance(msg, dict) or msg.get("type") != "git_cli_response":
             continue
         action = str(msg.get("action") or "").lower()
@@ -2814,7 +2812,7 @@ async def wait_git_decision(command: str, level: str, client_inbox, timeout: flo
     return {"action": "timeout", "command": ""}
 
 
-async def _after_decision(state: dict, client_inbox, timeout: float, root: str, head: str, default: str) -> dict:
+async def _after_decision(state: dict, client_inbox, timeout: float | None, root: str, head: str, default: str) -> dict:
     decision = await wait_git_decision(state["command"], state.get("level") or "", client_inbox, timeout=timeout)
     action = decision["action"]
     if action == "no_inbox":
@@ -2940,7 +2938,7 @@ async def resolve_git_call(
     user_id: str = "",
     dlog=None,
     session_id: str = "",
-    timeout: float = 180,
+    timeout: float | None = None,
 ):
     """Yield SSE payloads, then one ``git_done`` dict.
 

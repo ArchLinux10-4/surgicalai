@@ -8,6 +8,7 @@ from .constants import (ACTION_TIMEOUT_S, APPROVAL_TIMEOUT_S, ASK_PLAN_MAX_CALLS
                         MAX_SCREENSHOTS_PER_TURN, RESPONSE_TYPE, SETTLE_TIMEOUT_S)
 from .driver import DriverError, get_driver
 from .gate import browser_agent_available
+from services.cli_approval import inbox_closed, poll_client_message
 
 REJECT_NOTE = "REJECTED: the user rejected this browser action. Do not retry it unless they ask."
 TIMEOUT_NOTE = "REJECTED: the user did not answer the approval request."
@@ -41,7 +42,7 @@ def save_allowed_hosts(user_id: str, hosts: list[str]) -> None:
     set_setting(_hosts_key(user_id), json.dumps(sorted({h.strip().lower() for h in hosts if h and h.strip()})))
 
 
-async def wait_browser_decision(client_inbox, timeout: float = APPROVAL_TIMEOUT_S) -> dict:
+async def wait_browser_decision(client_inbox, timeout: float | None = APPROVAL_TIMEOUT_S) -> dict:
     """Own waiter: wait_local_decision only accepts local_cli_response."""
     if client_inbox is None:
         return {"action": "no_inbox", "always": False}
@@ -50,12 +51,11 @@ async def wait_browser_decision(client_inbox, timeout: float = APPROVAL_TIMEOUT_
             client_inbox.get_nowait()                 # drop stale frames, as local_exec does
     except Exception:
         pass
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            msg = await asyncio.wait_for(client_inbox.get(), timeout=min(5.0, max(deadline - time.time(), 0.1)))
-        except asyncio.TimeoutError:
-            continue
+    deadline = None if timeout is None else time.time() + timeout
+    while deadline is None or time.time() < deadline:
+        if inbox_closed(client_inbox):
+            return {"action": "no_inbox", "always": False}
+        msg = await poll_client_message(client_inbox, deadline)
         if not isinstance(msg, dict) or msg.get("type") != RESPONSE_TYPE:
             continue
         action = str(msg.get("action") or "").lower()

@@ -320,7 +320,7 @@ def _rebuild_start_body(state: dict, edited: str) -> str:
 async def _after_decision(
     state: dict,
     client_inbox,
-    timeout: float,
+    timeout: float | None,
     root: str,
     rules: list,
 ) -> dict:
@@ -400,7 +400,7 @@ async def resolve_process_call(
     dlog=None,
     session_id: str = "",
     root: str = "",
-    timeout: float = 180,
+    timeout: float | None = None,
 ) -> AsyncIterator[dict]:
     if not process_agent_tools_enabled():
         yield {

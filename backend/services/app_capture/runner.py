@@ -4,6 +4,7 @@ import time
 
 from .constants import APPROVAL_TIMEOUT_S, MAX_CALLS_PER_TURN, RESPONSE_TYPE
 from .gate import screenshot_app_available
+from services.cli_approval import inbox_closed, poll_client_message
 
 REJECT_NOTE = (
     "REJECTED: the user rejected the SurgicalAI screenshot. "
@@ -20,7 +21,7 @@ NO_IMAGE_NOTE = (
 )
 
 
-async def wait_app_capture_decision(client_inbox, timeout: float = APPROVAL_TIMEOUT_S) -> dict:
+async def wait_app_capture_decision(client_inbox, timeout: float | None = APPROVAL_TIMEOUT_S) -> dict:
     """Wait for app_capture_cli_response. Image travels on the approve frame."""
     if client_inbox is None:
         return {"action": "no_inbox", "image_jpeg_b64": ""}
@@ -29,15 +30,11 @@ async def wait_app_capture_decision(client_inbox, timeout: float = APPROVAL_TIME
             client_inbox.get_nowait()
     except Exception:
         pass
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            msg = await asyncio.wait_for(
-                client_inbox.get(),
-                timeout=min(5.0, max(deadline - time.time(), 0.1)),
-            )
-        except asyncio.TimeoutError:
-            continue
+    deadline = None if timeout is None else time.time() + timeout
+    while deadline is None or time.time() < deadline:
+        if inbox_closed(client_inbox):
+            return {"action": "no_inbox", "image_jpeg_b64": ""}
+        msg = await poll_client_message(client_inbox, deadline)
         if not isinstance(msg, dict) or msg.get("type") != RESPONSE_TYPE:
             continue
         action = str(msg.get("action") or "").lower()
