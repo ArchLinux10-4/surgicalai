@@ -61,6 +61,51 @@ def _openai_qa_json(client, system: str, user: str, session_id: str = "") -> str
     raise last_err
 
 
+def qa_needs_heal(review) -> bool:
+    """Whether a QA review should send the change back to the builder.
+
+    blocked, or a score of 6 or lower: yes.
+    A score of exactly 7: only when the reviewer names a logic or type error.
+    The reviewer's scale calls 7 "safe" (prompts.QA_SYSTEM). Its notes at 7 are
+    caveats such as "cannot see the import, a companion edit probably adds it",
+    which a second edit round cannot resolve. Those stay on the card as a
+    warning instead.
+    """
+    if not isinstance(review, dict):
+        return False
+    if review.get("verdict") == "blocked":
+        return True
+    score = review.get("qa_score")
+    if score is None:
+        score = review.get("score")
+    score = 10 if score is None else score
+    if score <= 6:
+        return True
+    if score <= 7:
+        return bool(review.get("logic_errors") or review.get("type_errors"))
+    return False
+
+
+def companion_may_elevate(review, tries=None) -> bool:
+    """Whether a same-file companion that passed may lift this review to 8.
+
+    Elevation exists for cross-dependency notes (an import or a caller the
+    reviewer could not see because a companion edit supplies it). It must not
+    hide a defect. A review that names a logic error, a type error or a plan
+    deviation is a defect, and so is a change whose heal round ended without an
+    accepted fix. Real session 73d118c3: a truncated function scored 5, its
+    heal re-review said 2 ("same defect"), and elevation still shipped it as 8.
+    """
+    if not isinstance(review, dict):
+        return False
+    if review.get("logic_errors") or review.get("type_errors") or review.get("plan_deviation"):
+        return False
+    attempts = list(tries or [])
+    if attempts and attempts[-1].get("accepted") is False:
+        return False
+    return True
+
+
 def _coerce_score(v):
     try:
         n = int(v)

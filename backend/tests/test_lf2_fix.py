@@ -40,8 +40,10 @@ _FUNCS_TO_EXTRACT = [
     "_iter_html_jsx_tag_events",
     "_is_type_generic",
     "_bracket_balance_reason",
-    "_tail_missing_from_new",
-    "_new_code_supplies_symbol_return",
+    "_outside_old_code",
+    "_re_emitted_share",
+    "_ends_like_symbol",
+    "_new_code_is_whole_symbol",
 ]
 
 

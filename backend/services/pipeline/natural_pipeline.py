@@ -129,6 +129,8 @@ from .prompts import (
 from .qa import (
     MAX_QA_RETRIES,
     _log_qa_result,
+    qa_needs_heal,
+    companion_may_elevate,
     _run_qa_for_new_file,
     _verify_cannot_anchor_claim,
     attribute_tsc_errors_to_indices,
@@ -144,6 +146,7 @@ from .snippet_apply import (
     _apply_snippet_to_symbol,
     _augment_windows_with_qa_refs,
     _bracket_balance_reason,
+    _brace_delta_reason,
     _splice_balance_regression_reason,
     _build_cross_edit_context,
     _compute_target_element,
@@ -8680,6 +8683,7 @@ async def run_natural_pipeline_stream(
                                         "filename": filename,
                                         "symbol": symbol_name,
                                         "new_code": new_code,
+                                        "old_code": old_code or "",
                                         "description": description,
                                         "_raw": edit_raw,
                                         "_snippet_reason": snip_reason,
@@ -8712,11 +8716,9 @@ async def run_natural_pipeline_stream(
                                 "promoted_full_symbol")
                             _ob_delta = old_code.count("{") - old_code.count("}")
                             _nb_delta = new_code.count("{") - new_code.count("}")
-                            if (not _promoted_full
-                                    and abs(_ob_delta - _nb_delta) >= 1):
-                                _snip_bal_reason = (
-                                    ("brace_imbalance: your old_code had net " + str(_ob_delta) + " braces " + "but new_code has net " + str(_nb_delta) + " braces " + " \u2014 you likely dropped a closing } or {. " + "Copy your old_code closing lines verbatim into new_code.")
-                                )
+                            _snip_bal_reason = _brace_delta_reason(
+                                old_code, new_code, snip_reason)
+                            if _snip_bal_reason:
                                 _dlog("snippet_structural_imbalance",
                                       session_id=session_id,
                                       filename=filename,
@@ -8919,6 +8921,7 @@ async def run_natural_pipeline_stream(
                                         "filename": filename,
                                         "symbol": symbol_name,
                                         "new_code": new_code,
+                                        "old_code": old_code or "",
                                         "description": description,
                                         "_raw": edit_raw,
                                         "_snippet_reason": snip_reason,
@@ -10514,6 +10517,7 @@ async def run_natural_pipeline_stream(
             _i: {
                 "verdict": _q.get("verdict"),
                 "score": _q.get("qa_score"),
+                "needs_heal": qa_needs_heal(_q),
                 "summary": str(_q.get("summary") or "")[:400],
                 "findings": [
                     str(_f)[:400]
@@ -10645,16 +10649,7 @@ async def run_natural_pipeline_stream(
             #   - score <= 5 with specific hard issues (missing imports, type errors)
             blocked_indices = []
             for _bi, _bqd in enumerate(qa_results):
-                _bv = _bqd.get("verdict", "safe")
-                _bs = _bqd.get("qa_score") or 10
-                _b_hard = bool(
-                    _bqd.get("import_issues")
-                    or _bqd.get("type_errors")
-                    or _bqd.get("logic_errors")
-                )
-                if _bv == "blocked":
-                    blocked_indices.append(_bi)
-                elif _bs <= 7:
+                if qa_needs_heal(_bqd):
                     blocked_indices.append(_bi)
             for _bi in blocked_indices:
                 yield sse({"type": "qa_progress",
@@ -13970,7 +13965,10 @@ async def run_natural_pipeline_stream(
                 _gscore = _gqa.get("qa_score")
                 _gverdict = _gqa.get("verdict", "skipped")
                 # Elevate warning (5-7) to safe — companion already passed
-                if _gscore is not None and 5 <= _gscore <= 7 and _gverdict == "warning":
+                if (
+                    _gscore is not None and 5 <= _gscore <= 7 and _gverdict == "warning"
+                    and companion_may_elevate(_gqa, _correction_history.get(_gi))
+                ):
                     _old_score = _gscore
                     _gqa["qa_score"] = 8
                     _gqa["verdict"] = "safe"
@@ -13995,10 +13993,7 @@ async def run_natural_pipeline_stream(
         for _ho_i, _ho_first in _qa_first_review.items():
             if _ho_i >= len(change_shells) or _ho_i >= len(qa_results):
                 continue
-            _ho_flagged = (
-                _ho_first.get("verdict") == "blocked"
-                or (isinstance(_ho_first.get("score"), (int, float)) and _ho_first["score"] <= 7)
-            )
+            _ho_flagged = bool(_ho_first.get("needs_heal"))
             _ho_tries = _correction_history.get(_ho_i, [])
             if not _ho_flagged and not _ho_tries:
                 continue
@@ -14008,8 +14003,10 @@ async def run_natural_pipeline_stream(
                 _ho_final.get("verdict") in ("safe", "warning")
                 and isinstance(_ho_score, (int, float)) and _ho_score >= 8
             )
+            _ho_elevated = str(_ho_final.get("summary") or "").startswith("[companion-elevated")
             _ho_state = (
-                "healed" if (_ho_tries and _ho_ok)
+                "elevated" if (_ho_tries and _ho_ok and _ho_elevated)
+                else "healed" if (_ho_tries and _ho_ok)
                 else "unhealed" if _ho_tries
                 else "not_attempted" if _ho_flagged
                 else "ok"
@@ -14464,6 +14461,18 @@ async def run_natural_pipeline_stream(
         }
         if not _qa_enabled and not _plan_build:
             result["qa_status"] = "off"
+        if not _plan_build and _still:
+            # The agent wrote its closing message before resolution ran, so it
+            # can describe an edit that was dropped. Say so on the card.
+            from services.plan_artifact import plain_skip_reason as _plain_skip_partial
+            result["failed_steps"] = [
+                {
+                    "filename": s.get("filename") or "",
+                    "symbol": s.get("symbol") or "",
+                    "reason": _plain_skip_partial(s),
+                }
+                for s in _still[:12]
+            ]
         if _plan_build:
             from services.plan_artifact import plain_skip_reason as _plain_skip
             result["plan_review"] = True

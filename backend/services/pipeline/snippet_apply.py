@@ -1889,31 +1889,87 @@ def _apply_line_targeted_fixes(
     return result_code, applied_count, skipped_count, details
 
 
-def _new_code_supplies_symbol_return(symbol_code: str, new_code: str) -> bool:
-    """True when the symbol ends in a return and new_code has one of its own.
+def _outside_old_code(symbol_code: str, old_code: str):
+    """The symbol text that is NOT old_code (before it, after it), or None.
 
-    That is a full-function rewrite: promoting to new_code drops the old tail
-    on purpose. A prefix edit that does not contain a return only replaces
-    old_code, and the splice must keep the tail.
+    None means there is nothing to protect: old_code is not one unambiguous region, or it covers
+    the whole symbol.
     """
-    last = ""
-    for ln in (symbol_code or "").splitlines():
-        if ln.strip():
-            last = ln.strip()
-    if not last.startswith("return"):
-        return False
-    return any(ln.strip().startswith("return") for ln in (new_code or "").splitlines())
-
-
-def _tail_missing_from_new(symbol_code: str, old_code: str, new_code: str) -> bool:
-    """True when old_code is a unique region of the symbol, something follows it,
-    and the symbol's last statement is not in new_code. Then new_code only
-    replaces old_code; it is not a full re-emit of the symbol."""
     if not symbol_code or not old_code or symbol_code.count(old_code) != 1:
+        return None
+    idx = symbol_code.find(old_code)
+    outside = symbol_code[:idx] + "\n" + symbol_code[idx + len(old_code):]
+    return outside if outside.strip() else None
+
+
+def _re_emitted_share(outside: str, old_code: str, new_code: str) -> float:
+    """Share of the symbol's unchanged lines that new_code writes out again, as whole lines.
+
+    A real whole-symbol rewrite repeats the rest of the symbol; a replacement for old_code does
+    not. Two kinds of line say nothing and are left out: lines of one or two characters (``}``,
+    ``)``) match almost any code, and lines that old_code already contains are in any new_code
+    that keeps old_code's lines (a function whose branches all end in ``return warnings``).
+    """
+    in_old = {ln.strip() for ln in (old_code or "").splitlines()}
+    wanted = [ln.strip() for ln in outside.splitlines() if ln.strip()]
+    distinct = [ln for ln in wanted if len(ln) > 2 and ln not in in_old]
+    wanted = distinct or [ln for ln in wanted if len(ln) > 2] or wanted
+    if not wanted:
+        return 1.0
+    have = {ln.strip() for ln in (new_code or "").splitlines()}
+    return sum(1 for ln in wanted if ln in have) / len(wanted)
+
+
+def _ends_like_symbol(symbol_code: str, new_code: str) -> bool:
+    """True when new_code closes the way the symbol does, at the same depth.
+
+    "The way the symbol does" is the same last line (``}``, ``</head>``), or a final ``return`` in
+    both (a rewrite may return something else). Depth is measured from each text's own first line,
+    so an early ``return`` inside an ``if``, deeper than the function's final ``return``, does not
+    look like the end of the function.
+    """
+    def _last_and_depth(code: str):
+        lines = [ln for ln in (code or "").splitlines() if ln.strip()]
+        if not lines:
+            return None
+        indent = lambda ln: len(ln) - len(ln.lstrip())
+        return lines[-1].strip(), indent(lines[-1]) - indent(lines[0])
+
+    sym, mine = _last_and_depth(symbol_code), _last_and_depth(new_code)
+    if sym is None or mine is None or sym[1] != mine[1]:
         return False
-    after = symbol_code[symbol_code.find(old_code) + len(old_code):]
-    tail = [ln.strip() for ln in after.splitlines() if ln.strip()]
-    return bool(tail) and tail[-1] not in new_code
+    return sym[0] == mine[0] or (
+        sym[0].startswith("return") and mine[0].startswith("return")
+    )
+
+
+def _new_code_is_whole_symbol(symbol_code: str, old_code: str, new_code: str, filename: str = "") -> bool:
+    """True when new_code re-emits the whole symbol; False when it replaces only old_code.
+
+    Promoting a replacement to "the new symbol" deletes everything after it. Session 73d118c3:
+    old_code was the first 271 characters of a 3,280 character function, new_code was those lines
+    changed, and the symbol was cut to 457 characters. The old test was a substring check
+    (``tail[-1] in new_code``), and a symbol that ends in ``}`` always passed it because a template
+    literal in new_code held a ``}``. Two things have to hold for a rewrite:
+
+    * it is self-contained. A whole symbol is balanced. If the symbol is, and new_code is exactly
+      as unbalanced as the old_code it replaces, new_code is a fragment.
+    * it either closes the way the symbol does (same last line, same depth) or writes the rest of
+      the symbol out again. A rewrite may change the tail, but it still ends the function.
+    """
+    outside = _outside_old_code(symbol_code, old_code)
+    if outside is None:
+        return True
+    sym_net = _bracket_balance_reason(symbol_code, filename, net_only=True)
+    if not any(sym_net.values()):
+        old_net = _bracket_balance_reason(old_code, filename, net_only=True)
+        new_net = _bracket_balance_reason(new_code, filename, net_only=True)
+        if any(old_net.values()) and new_net == old_net:
+            return False
+    return (
+        _ends_like_symbol(symbol_code, new_code)
+        or _re_emitted_share(outside, old_code, new_code) >= 0.5
+    )
 
 
 _NON_MARKUP_EXT = (".py", ".go", ".rs", ".java", ".rb", ".c", ".cc", ".cpp", ".h",
@@ -2352,6 +2408,7 @@ def _superseded_tail_reason(symbol_code: str, old_code: str, new_code: str):
         return None
 
     old_nets = _html_jsx_tag_nets(old_code)
+    new_nets = _html_jsx_tag_nets(new_code)
     closers = [
         m.group(1).lower()
         for m in re.finditer(r"</([A-Za-z][\w.-]*)\s*>", new_code)
@@ -2361,7 +2418,9 @@ def _superseded_tail_reason(symbol_code: str, old_code: str, new_code: str):
         if c in seen:
             continue
         seen.add(c)
-        if old_nets.get(c, 0) > 0 and re.search(
+        # Only when new_code closes MORE of this tag than it opens. A balanced element of its own
+        # (a new <div>..</div> inside an open <div>) leaves the old closer where it belongs.
+        if old_nets.get(c, 0) > 0 and new_nets.get(c, 0) < old_nets.get(c, 0) and re.search(
             rf"</{re.escape(c)}\s*>", after, flags=re.IGNORECASE
         ):
             return (
@@ -2370,8 +2429,12 @@ def _superseded_tail_reason(symbol_code: str, old_code: str, new_code: str):
             )
 
     old_brace_net = old_code.count("{") - old_code.count("}")
+    new_brace_net = new_code.count("{") - new_code.count("}")
     if (
         old_brace_net > 0
+        # new_code must close a brace old_code left open. One that ends in its own balanced
+        # ``{...}`` (an object literal, a template ``${x}``) has not closed the function.
+        and new_brace_net < old_brace_net
         and new_code.rstrip().endswith("}")
         and "}" in after
     ):
@@ -2429,19 +2492,18 @@ def _finalize_snippet_apply(
             failures.append(reason)
     if not failures:
         return result, True, match_reason
-    tail_lost = _tail_missing_from_new(symbol_code, old_code, new_code)
+    whole = _new_code_is_whole_symbol(symbol_code, old_code, new_code, lang_hint)
     only_prefix = (
         len(failures) == 1
         and failures[0].startswith("superseded_tail: prefix old_code")
     )
-    supplies_return = _new_code_supplies_symbol_return(symbol_code, new_code)
-    if only_prefix and tail_lost and not supplies_return:
+    if only_prefix and not whole:
         # new_code replaces only old_code; the splice already keeps the tail.
         return result, True, "prefix_splice_kept_tail"
-    if tail_lost and not supplies_return:
+    if not whole:
         return None, False, (
             f"{failures[0]} - promotion refused: new_code does not contain the "
-            f"symbol's last statement, so it is not a full replacement"
+            f"rest of the symbol, so it is not a full replacement"
         )
     frag = _fragment_reason(symbol_code, new_code)
     if frag is None:
@@ -2453,6 +2515,48 @@ def _finalize_snippet_apply(
     return None, False, (
         f"{failures[0]} — new_code failed full-symbol promotion ({frag})"
     )
+
+
+def _brace_delta_reason(old_code: str, new_code: str, snip_reason: str = "") -> Optional[str]:
+    """Reason text when new_code changes the brace net relative to old_code.
+
+    The resolver applies this after a splice succeeds. It is a plain function so
+    the preflight gate can ask the same question before the loop ends.
+    """
+    if str(snip_reason or "").startswith("promoted_full_symbol"):
+        return None
+    old_net = (old_code or "").count("{") - (old_code or "").count("}")
+    new_net = (new_code or "").count("{") - (new_code or "").count("}")
+    if abs(old_net - new_net) < 1:
+        return None
+    return (
+        "brace_imbalance: your old_code had net " + str(old_net) + " braces "
+        + "but new_code has net " + str(new_net) + " braces "
+        + " \u2014 you likely dropped a closing } or {. "
+        + "Copy your old_code closing lines verbatim into new_code."
+    )
+
+
+def _is_structural_refusal(reason: str) -> bool:
+    """True for a refusal made by a structure guard, not by a failed match."""
+    text = str(reason or "")
+    return "promotion refused" in text or "failed full-symbol promotion" in text
+
+
+def snippet_edit_refusal(symbol_code: str, old_code: str, new_code: str, lang_hint: str = ""):
+    """Return (updated, refusal) for one old_code edit against one symbol.
+
+    ``refusal`` is set only when a structure guard rejects an edit whose
+    old_code did match. A plain "old_code not found" returns (None, None):
+    callers keep their own fallbacks for that case.
+    """
+    updated, ok, reason = _apply_snippet_to_symbol(symbol_code, old_code, new_code, lang_hint)
+    if ok:
+        why = _brace_delta_reason(old_code, new_code, reason)
+        return (None, why) if why else (updated, None)
+    if _is_structural_refusal(reason):
+        return None, reason
+    return None, None
 
 
 def compose_symbol_edits(orig_full: str, edits: list, apply_fn):

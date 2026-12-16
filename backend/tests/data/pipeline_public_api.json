@@ -362,6 +362,10 @@
   "type": "function",
   "signature": "(model: str, desired_text_tokens: int, thinking_budget: int | None = None) -> dict"
  },
+ "_brace_delta_reason": {
+  "type": "function",
+  "signature": "(old_code: str, new_code: str, snip_reason: str = '') -> Optional[str]"
+ },
  "_bracket_balance_reason": {
   "type": "function",
   "signature": "(code: str, filename: str = '', net_only: bool = False) -> Optional[str]"
@@ -733,6 +737,10 @@
   "type": "function",
   "signature": "(response) -> bool"
  },
+ "_is_structural_refusal": {
+  "type": "function",
+  "signature": "(reason: str) -> bool"
+ },
  "_iter_html_jsx_tag_events": {
   "type": "function",
   "signature": "(code: str)"
@@ -1050,6 +1058,10 @@
  "common": {
   "type": "module"
  },
+ "companion_may_elevate": {
+  "type": "function",
+  "signature": "(review, tries=None) -> bool"
+ },
  "compose_symbol_edits": {
   "type": "function",
   "signature": "(orig_full: str, edits: list, apply_fn)"
@@ -1165,6 +1177,10 @@
  "qa": {
   "type": "module"
  },
+ "qa_needs_heal": {
+  "type": "function",
+  "signature": "(review) -> bool"
+ },
  "re": {
   "type": "module"
  },
@@ -1233,6 +1249,10 @@
  },
  "snippet_apply": {
   "type": "module"
+ },
+ "snippet_edit_refusal": {
+  "type": "function",
+  "signature": "(symbol_code: str, old_code: str, new_code: str, lang_hint: str = '')"
  },
  "strip_unsupported_params": {
   "type": "function",

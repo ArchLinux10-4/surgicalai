@@ -635,6 +635,15 @@ def _fuzzy_find_symbol(smap, symbol_name: str):
     return None, None
 
 
+_REJECTED_EDIT_CLIP = 24000
+
+
+def _clip_rejected(text: str) -> str:
+    """Indent and bound a rejected edit so one huge block cannot flood the prompt."""
+    body = text if len(text) <= _REJECTED_EDIT_CLIP else text[:_REJECTED_EDIT_CLIP] + "\n... [clipped]"
+    return "\n".join("   | " + line for line in body.splitlines())
+
+
 def _build_symbol_correction(
     unresolved: list,
     symbol_maps_by_name: dict,
@@ -646,10 +655,21 @@ def _build_symbol_correction(
     unresolved: list of dicts with keys: filename, symbol, new_code, description
     """
     from services.agent_tool_spec import new_symbol_rule as _new_symbol_rule
-    parts = [
-        "Some of the symbols you referenced don't exist in the files. "
-        "Here are the ACTUAL symbols available — please revise your edits to use these exact names:\n"
-    ]
+    # When every item failed on a guard (the symbol exists, the edit was refused)
+    # the "symbols don't exist" header is wrong and sends the model hunting for
+    # names. Real session 73d118c3: `draw` existed, the edit was refused on brace
+    # parity, and the retry model answered that it could not find the code.
+    _all_refusals = bool(unresolved) and all(i.get("_snippet_reason") for i in unresolved)
+    if _all_refusals:
+        parts = [
+            "These edits could not be applied. The symbols exist. Each edit is shown "
+            "below exactly as you sent it, with the reason it was refused:\n"
+        ]
+    else:
+        parts = [
+            "Some of the symbols you referenced don't exist in the files. "
+            "Here are the ACTUAL symbols available — please revise your edits to use these exact names:\n"
+        ]
 
     for item in unresolved:
         filename = item.get("filename", "")
@@ -687,6 +707,20 @@ def _build_symbol_correction(
                 f"from the symbol below, that matches exactly one location, with its \"new_code\" replacement; OR\n"
                 f"   • emitting the COMPLETE symbol in \"new_code\" with no \"old_code\"."
             )
+            # The retry runs in a fresh call that did not see the agent's tool
+            # turns. Without the rejected edit it has to rebuild the code from
+            # nothing, and it gives up. Show the edit so it can be resent.
+            _rej_new = (item.get("new_code") or "").strip("\n")
+            if _rej_new:
+                _rej_old = (item.get("old_code") or "").strip("\n")
+                if _rej_old:
+                    parts.append(
+                        f"\n   YOUR REJECTED old_code:\n{_clip_rejected(_rej_old)}"
+                    )
+                parts.append(
+                    f"\n   YOUR REJECTED new_code (resend this with the fix — do not rewrite it "
+                    f"from scratch):\n{_clip_rejected(_rej_new)}"
+                )
             # Show the ACTUAL current symbol so the model anchors to ground truth
             # instead of re-guessing lines it never saw (the large-file drop bug).
             _sym_code = item.get("_symbol_code") or ""
@@ -769,10 +803,18 @@ def _build_symbol_correction(
                 f"(L{cand.start_line}–{cand.end_line}):\n{numbered}{suffix}"
             )
 
-    parts.append(
-        "\n\nPlease rewrite your <surgical_edit> blocks using the EXACT symbol names shown above. "
-        "Make sure new_code is the complete replacement for the symbol you choose."
-    )
+    if _all_refusals:
+        parts.append(
+            "\n\nReply now with the corrected <surgical_edit> block(s). Everything you need "
+            "is above. Do not ask the user to confirm and do not request tools: send the edit. "
+            "If the region you are replacing is bigger than the lines your old_code covered, "
+            "use edit_start_line and edit_end_line from the listing above and leave old_code out."
+        )
+    else:
+        parts.append(
+            "\n\nPlease rewrite your <surgical_edit> blocks using the EXACT symbol names shown above. "
+            "Make sure new_code is the complete replacement for the symbol you choose."
+        )
     return "\n".join(parts)
 
 

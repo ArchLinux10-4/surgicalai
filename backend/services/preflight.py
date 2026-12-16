@@ -297,17 +297,26 @@ def _span_text(text: str, start: int, end: int) -> str:
     return "\n".join(lines[int(start) - 1:int(end)])
 
 
-def _apply_old_code(text: str, old_code: str, new_code: str, symbol) -> Optional[str]:
-    """Splice old_code using the pipeline helper when the symbol span is intact."""
-    from services.pipeline import _apply_snippet_to_symbol
+def _apply_old_code(text: str, old_code: str, new_code: str, symbol, filename: str = ""):
+    """Splice old_code with the resolver's own helper. Returns (text, refusal).
+
+    ``refusal`` is the resolver's reason when a structure guard rejects an
+    edit whose old_code matched. The resolver will reject that edit after the
+    loop ends, so the gate reports it now, while the agent still has the
+    context to fix it. A plain failed match returns (None, None) and keeps the
+    raw-replace fallback below.
+    """
+    from services.pipeline import snippet_edit_refusal
 
     if symbol is not None and symbol.code and _span_text(text, symbol.start_line, symbol.end_line).strip() == (symbol.code or "").strip():
-        updated, ok, _reason = _apply_snippet_to_symbol(symbol.code, old_code, new_code or "")
-        if ok and updated is not None:
-            return _splice_lines(text, symbol.start_line, symbol.end_line, updated)
+        updated, refusal = snippet_edit_refusal(symbol.code, old_code, new_code or "", filename)
+        if refusal:
+            return None, refusal
+        if updated is not None:
+            return _splice_lines(text, symbol.start_line, symbol.end_line, updated), None
     if old_code and text.count(old_code) == 1:
-        return text.replace(old_code, new_code or "", 1)
-    return None
+        return text.replace(old_code, new_code or "", 1), None
+    return None, None
 
 
 def apply_edits_to_text(original: str, edits: List[dict], symbol_maps, filename: str):
@@ -341,7 +350,10 @@ def apply_edits_to_text(original: str, edits: List[dict], symbol_maps, filename:
             nxt = _splice_lines(text, start, end, new_code)
         elif method == "old_code_fallback" and edit.get("old_code"):
             symbol = _lookup_symbol(symbol_maps, filename, str(edit.get("symbol") or ""))
-            nxt = _apply_old_code(text, edit.get("old_code") or "", new_code, symbol)
+            nxt, refusal = _apply_old_code(text, edit.get("old_code") or "", new_code, symbol, filename)
+            if refusal:
+                skipped.append({"key": block_key(edit), "reason": "line splice did not apply", "refusal": refusal})
+                continue
         if nxt is None or nxt == text:
             skipped.append({"key": block_key(edit), "reason": "line splice did not apply"})
             continue
@@ -354,7 +366,10 @@ def apply_edits_to_text(original: str, edits: List[dict], symbol_maps, filename:
         old_code = edit.get("old_code")
         nxt = None
         if old_code and new_code is not None:
-            nxt = _apply_old_code(text, old_code, new_code, symbol)
+            nxt, refusal = _apply_old_code(text, old_code, new_code, symbol, filename)
+            if refusal:
+                skipped.append({"key": block_key(edit), "reason": "edit did not apply", "refusal": refusal})
+                continue
         elif new_code is not None and symbol is not None:
             current = _span_text(text, symbol.start_line, symbol.end_line).strip()
             if current == (symbol.code or "").strip():
@@ -405,6 +420,29 @@ def compose_pending_files(edit_raws, new_file_raws, symbol_maps, file_contents) 
 
 
 # ── Checks ───────────────────────────────────────────────────────────────────
+
+def _old_code_lines(original: str, old_code: str):
+    """Absolute 1-based (first, last) lines of old_code in the file, or None."""
+    if not old_code or (original or "").count(old_code) != 1:
+        return None
+    first = original.index(old_code)
+    start = original.count("\n", 0, first) + 1
+    return start, start + old_code.rstrip("\n").count("\n")
+
+
+def refusal_message(refusal: str, span=None) -> str:
+    """What the agent is told when the resolver would refuse an edit that matched."""
+    where = f" Your old_code is at lines {span[0]}-{span[1]} of the file." if span else ""
+    return (
+        f"This edit would be refused when it is applied: {refusal}. "
+        "Nothing was changed. Do not send the same old_code/new_code again."
+        f"{where} "
+        "Resend it as a line-range edit: set edit_start_line and edit_end_line "
+        "to the absolute file lines you are replacing, put the full replacement "
+        "for exactly those lines in new_code, and leave old_code out. "
+        "Or omit old_code and send the complete symbol in new_code."
+    )
+
 
 def _issue(check: str, message: str, line: int = 0, filename: str = "") -> dict:
     return {
@@ -571,6 +609,22 @@ def run_preflight(
         composed, applied, file_skipped = apply_edits_to_text(
             original, edits, symbol_maps, filename)
         skipped.extend({"filename": filename, "key": item["key"], "reason": item["reason"]} for item in file_skipped)
+        for item in file_skipped:
+            if not item.get("refusal"):
+                continue
+            refused = next((e for e in edits if block_key(e) == item["key"]), edits[0])
+            failing_keys.append(item["key"])
+            span = _old_code_lines(original, refused.get("old_code") or "")
+            problems.append({
+                "filename": filename,
+                "symbol": refused.get("symbol") or "",
+                "line": span[0] if span else 0,
+                "check": "edit_refused",
+                "message": refusal_message(item["refusal"], span),
+                "block_key": item["key"],
+                "proposed": "",
+                "original": _original_snippet(original, refused, symbol_maps, filename),
+            })
         if not applied:
             continue
         session_map[filename] = composed

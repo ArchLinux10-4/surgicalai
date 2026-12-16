@@ -434,7 +434,11 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
                 Recovered after interruption — apply or re-send
               </div>
             )}
-            {result.plan_review || (result.failed_steps && result.failed_steps.length > 0) ? (
+            {result.plan_review || (
+              result.failed_steps && result.failed_steps.length > 0
+              && Object.keys(result.changes_by_file || {}).length === 0
+              && (result.new_files || []).length === 0
+            ) ? (
               <InlineDiffCard result={result} sessionId={sessionId} />
             ) : (
               <MobileDiffCard
