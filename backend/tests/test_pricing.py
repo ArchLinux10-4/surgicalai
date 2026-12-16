@@ -125,6 +125,7 @@ REAL = {
     "claude-sonnet-5-5": ("2", "10", "0.10"),
     "claude-sonnet-5": ("2", "10", "0.20"),
     "claude-haiku-4-5": ("1", "5", "0.10"),
+    "gpt-6.3-astra": ("8", "40", "0.40"),
     "gpt-6.2-astra": ("8", "40", "0.40"),
     "gpt-6.1-terra": ("1", "5", "0.05"),
     "gpt-5.6-sol": ("5", "30", "0.50"),
@@ -153,6 +154,12 @@ def test_real_table_long_context_tiers():
     # OpenAI long context is > 272K
     assert compute_cost("gpt-6.2-sol", UsageTokens(input_tokens=272_000)).rates["output"] == "10"
     assert compute_cost("gpt-6.2-sol", UsageTokens(input_tokens=272_001)).rates["output"] == "15"
+    # GPT-6.3 Astra (developers.openai.com/api/docs/pricing, Standard): short $8/$40/$0.40,
+    # above 272K input the whole request is $16/$60/$0.80.
+    short = compute_cost("gpt-6.3-astra", UsageTokens(input_tokens=272_000)).rates
+    long_ = compute_cost("gpt-6.3-astra", UsageTokens(input_tokens=272_001)).rates
+    assert (short["input"], short["output"], short["cache_read"]) == ("8", "40", "0.40")
+    assert (long_["input"], long_["output"], long_["cache_read"]) == ("16", "60", "0.80")
 
 
 def test_every_priced_entry_cites_a_source_and_date():

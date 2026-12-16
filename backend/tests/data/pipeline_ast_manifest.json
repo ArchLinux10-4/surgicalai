@@ -541,7 +541,7 @@
    "names": [
     "NO_TEMPERATURE_MODELS"
    ],
-   "hash": "6f9194f515d1f8e32a2176af1cadeed52397328a943b93c186af067d875afa08",
+   "hash": "76679075d2a1cdfb14756f425b7911a6ca53f3ba3a58a9bb2b890dfdd971cc40",
    "lineno": 2474
   },
   {
@@ -549,7 +549,7 @@
    "names": [
     "REASONING_EFFORT_MODELS"
    ],
-   "hash": "1a1f6171ad286dcab4fa3cb04a5aff04386e6f6c1508ba60054ebfdef99d27b5",
+   "hash": "85adf04491ec967733467c0fce1220d7a390cad2571133596fc865eb93993824",
    "lineno": 2490
   },
   {

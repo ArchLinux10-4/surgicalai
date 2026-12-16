@@ -100,7 +100,7 @@ def test_settings_lists_newest_claude_and_gpt6():
     for mid in (
         "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5",
         "claude-haiku-5-5",
-        "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra",
+        "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra",
         "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
     ):
         assert mid in by_id, f"missing {mid}"
@@ -108,6 +108,8 @@ def test_settings_lists_newest_claude_and_gpt6():
     assert by_id["claude-haiku-5-5"]["cost"] == 1
     assert "$8/$40" in src
     assert "Haiku 5.5" in src
+    assert by_id["gpt-6.3-astra"]["cost"] == 4
+    assert by_id["gpt-6.3-astra"]["provider"] == "openai"
     assert by_id["gpt-6.2-astra"]["cost"] == 4
     assert by_id["gpt-6.2-sol"]["cost"] == 2
     assert by_id["gpt-6.1-terra"]["cost"] == 2
@@ -124,6 +126,7 @@ def test_settings_lists_newest_claude_and_gpt6():
                     "claude-opus-4-5", "claude-haiku-4-5"):
         assert retired not in by_id
     # Newest GPT-6.x before older GPT-6 and GPT-5.x.
+    assert src.index('"gpt-6.3-astra"') < src.index('"gpt-6.2-astra"')
     assert src.index('"gpt-6.2-astra"') < src.index('"gpt-6.2-sol"')
     assert src.index('"gpt-6.2-sol"') < src.index('"gpt-6.1-terra"')
     assert src.index('"gpt-6.1-terra"') < src.index('"gpt-6-astra"')
@@ -159,6 +162,7 @@ def test_pipeline_gpt6_in_reasoning_sets_and_sol_luna_tools_gate():
         m = re.search(rf"{block_name}\s*=\s*\{{([^}}]+)\}}", src, flags=re.DOTALL)
         assert m, f"{block_name} not found"
         body = m.group(1)
+        assert "gpt-6.3-astra" in body
         assert "gpt-6.2-astra" in body
         assert "gpt-6.2-sol" in body
         assert "gpt-6.1-terra" in body

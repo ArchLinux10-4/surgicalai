@@ -135,12 +135,12 @@ def test_haiku_55_adaptive_not_forced_tools():
 def test_gpt6_in_reasoning_allowlists():
     h = _load_helpers()
     for mid in (
-        "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra",
+        "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra",
         "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
     ):
         assert mid in h["no_temp"]
         assert mid in h["effort"]
-    for mid in ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra"):
+    for mid in ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra"):
         assert mid not in h["sol_luna"]
     assert "gpt-6-sol" in h["sol_luna"]
     assert "gpt-6-luna" in h["sol_luna"]

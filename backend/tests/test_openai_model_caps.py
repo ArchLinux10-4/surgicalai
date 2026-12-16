@@ -18,9 +18,11 @@ from services import openai_model_caps as caps
 
 TO_XHIGH = ("none", "low", "medium", "high", "xhigh")
 NO_NONE = ("low", "medium", "high", "xhigh")
+LOW_TO_MAX = ("low", "medium", "high", "xhigh", "max")  # GPT-6.3 Astra: reasoning guide + model page
 
 # model -> (efforts, chat_supported, tools_chat)
 PINNED = {
+    "gpt-6.3-astra": (LOW_TO_MAX, True, "no"),
     "gpt-6.2-astra": (NO_NONE, True, "no"),
     "gpt-6.2-sol": (NO_NONE, True, "no"),
     "gpt-6.1-sol": (NO_NONE, True, "no"),
@@ -67,6 +69,8 @@ def test_normalize_alias_snapshot_and_suffix():
     ("gpt-5.5", "none", "none"),
     ("gpt-6-astra", "none", "low"),         # astra rejects none
     ("gpt-6.2-sol", "none", "low"),
+    ("gpt-6.3-astra", "none", "low"),       # 6.3 Astra efforts are low..max; none is not listed
+    ("gpt-6.3-astra", "max", "max"),        # unlike 6.2, max is documented for 6.3
     ("gpt-6.1-sol", "minimal", "low"),
     ("gpt-5.1", "xhigh", "high"),           # 5.1: none/low/medium/high
     ("gpt-5.1", "max", "high"),
