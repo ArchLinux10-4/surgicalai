@@ -462,7 +462,7 @@ async def _run_qa_for_new_file(file_result: dict, codebase_context: str, user_id
               user_id=user_id)
 
     filename = file_result.get("filename", "new_file")
-    content  = file_result.get("content", "")[:6000]
+    content = file_result.get("content", "")
 
     # Same reason as run_qa_agent: without the user's words the reviewer cannot
     # notice a name, limit or value the build agent wrote differently.
@@ -474,15 +474,32 @@ async def _run_qa_for_new_file(file_result: dict, codebase_context: str, user_id
         f"{_req_text}\n\n"
     ) if _req_text else ""
 
-    user_msg = f"""{_request_block}CODEBASE CONTEXT (imports, types, and API signatures in the project):
+    prefix = f"""{_request_block}CODEBASE CONTEXT (imports, types, and API signatures in the project):
 {codebase_context[:3000]}
 
 NEW FILE: {filename}
-{content}
-
-Run all 5 checks and return the JSON verdict."""
-
+"""
+    coverage = {}
     try:
+        from services.context_guard import limits, saved_context_budget
+        # The same prompt can be retried on a fallback model. Leave space for
+        # the reply, framing and review instructions on both. UTF-8 bytes are
+        # a conservative token bound, not a claim about provider billing.
+        fallback = model_for("qa_refusal_fallback" if _use_claude else "qa_openai_failback")
+        hard = min(limits(m, budget=saved_context_budget(m, user_id)).hard
+                   for m in {_model, fallback} if m)
+        room = min(200_000, hard - len((QA_CREATE_SYSTEM + prefix).encode()) - 512)
+        if room < 256:
+            raise ValueError("No remaining file review budget")
+        raw_file = content.encode()
+        if len(raw_file) > room:
+            head = raw_file[:room // 2].decode(errors="ignore")
+            tail = raw_file[-(room // 2):].decode(errors="ignore")
+            omitted = len(content) - len(head) - len(tail)
+            coverage = {"omitted_chars": omitted}
+            content = (head + f"\n[Partial QA: {omitted} middle characters omitted. "
+                       "Review only the visible excerpts; do not infer defects from the cut.]\n" + tail)
+        user_msg = prefix + content + "\n\nRun all checks and return the JSON verdict."
         if _use_claude:
             _dlog("qa_create_call_config", model=_model,
                   wrapper="safe_claude_call")
@@ -511,7 +528,12 @@ Run all 5 checks and return the JSON verdict."""
                 _openai_qa_json, client, QA_CREATE_SYSTEM, user_msg)
 
         data = json.loads(raw)
+        if coverage:
+            if data.get("verdict") != "blocked":
+                data.update(verdict="warning", qa_score=None)
+            data["summary"] = f"Partial QA: {omitted:,} middle characters not reviewed. " + (data.get("summary") or "")
         return {
+            **coverage,
             "verdict":              data.get("verdict", "warning"),
             "qa_score":             _coerce_score(data.get("qa_score")),
             "summary":              data.get("summary", ""),

@@ -555,6 +555,11 @@ function NewFileMobileCard({ file, sessionId, onAdded }: { file: any; sessionId:
         <span className="text-[11px] font-mono text-ink/80 truncate flex-1">{file.filename}</span>
         <span className={`text-[11px] transition-transform ${expanded ? 'rotate-90' : ''}`}>▶</span>
       </button>
+      {file.qa_result?.omitted_chars || file.qa_result?.verdict === 'skipped' ? (
+        <p role="status" className="px-3 pb-2 text-xs text-amber-600 dark:text-amber-400 break-words">
+          {file.qa_result.verdict === 'skipped' ? 'QA unavailable — this file was not reviewed.' : file.qa_result.summary}
+        </p>
+      ) : null}
       {expanded && (
         <div className="px-3 pb-3 border-t border-border/50">
           {file.summary && <p className="text-[11px] text-muted/70 mt-2 mb-2">{file.summary}</p>}

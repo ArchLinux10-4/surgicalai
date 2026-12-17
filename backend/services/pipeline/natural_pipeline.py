@@ -7816,6 +7816,8 @@ async def run_natural_pipeline_stream(
                                 })
                                 continue
 
+                # Only the resolver may create file-level companion operations.
+                edit_data.pop("_extra_ops", None)
                 filename = edit_data.get("filename", "")
                 symbol_name = edit_data.get("symbol", "")
                 new_code = edit_data.get("new_code", "")
@@ -9984,7 +9986,7 @@ async def run_natural_pipeline_stream(
                     "new_code": new_code,
                     "original_code": symbol.code,
                     "symbol": symbol,
-                    "operations": [{"find": symbol.code, "replace": new_code}],
+                    "operations": [{"find": symbol.code, "replace": new_code}] + _x_ops,
                     "applied": False,
                 })()
                 _intermediate_contents[filename] = _apply_change_fn(
@@ -10016,6 +10018,7 @@ async def run_natural_pipeline_stream(
                 "description":         description,
                 "diff":                diff,
                 "_x_note":             _x_note,
+                "_extra_ops":          _x_ops,
                 "_tgt":                _tgt,
                 "_repl":               _repl,
                 "same_run":            _same_run,
@@ -10079,6 +10082,7 @@ async def run_natural_pipeline_stream(
                     "diff": cs.get("diff") or "",
                     "description": cs.get("description") or "",
                     "confidence": None,
+                    "operations": [{"find": _sym.code, "replace": cs["new_code"]}] + list(cs.get("_extra_ops") or []),
                     "applied": False,
                     "qa_result": None,
                 })
@@ -10383,7 +10387,7 @@ async def run_natural_pipeline_stream(
                     "new_code": cs["new_code"],
                     "original_code": cs["symbol"].code,
                     "symbol": cs["symbol"],
-                    "operations": [{"find": cs["symbol"].code, "replace": cs["new_code"]}],
+                    "operations": [{"find": cs["symbol"].code, "replace": cs["new_code"]}] + list(cs.get("_extra_ops") or []),
                     "applied": False,
                 })()))
             composed, applied_idxs = await asyncio.to_thread(
@@ -14365,14 +14369,14 @@ async def run_natural_pipeline_stream(
                         user_request=user_request,
                     )
                     qa_icon = {"safe": "✅", "warning": "⚠️", "blocked": "🚫"}.get(
-                        qa.get("verdict", "safe"), "✅"
+                        qa.get("verdict", "skipped"), "⚠️"
                     )
                     yield sse({"type": "progress",
                                "content": f"{qa_icon} {filename} — {qa.get('summary', 'ready')}"})
                     file_data["qa_result"] = qa
                 except Exception:
-                    yield sse({"type": "progress", "content": f"✅ {filename} ready"})
-                    file_data["qa_result"] = {"verdict": "safe", "qa_score": 8}
+                    yield sse({"type": "progress", "content": f"⚠️ {filename} — QA unavailable"})
+                    file_data["qa_result"] = {"verdict": "skipped", "qa_score": None, "summary": "QA unavailable"}
 
             _new_row = {
                 "filename": filename,

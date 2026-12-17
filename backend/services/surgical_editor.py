@@ -207,7 +207,8 @@ def apply_change(file_content: str, change) -> str:
     """
     Apply a single SurgicalChange to file_content and return the updated content.
 
-    Apply strategy (in priority order):
+    Multiple operations are staged as a unit; every required anchor must
+    resolve or be verifiably complete. For single edits, in priority order:
 
     1. Symbol-replacement path (PRIMARY — most reliable):
        Used when:
@@ -250,42 +251,33 @@ def apply_change(file_content: str, change) -> str:
     def _op_get(op, key, default=""):
         return op.get(key, default) if isinstance(op, dict) else getattr(op, key, default)
 
-    # ── Companion (file-level) operations — session 0183c92e fix ────────
-    # The pipeline may attach extra find/replace ops AFTER the sentinel
-    # {"find": symbol.code, "replace": new_code} op — e.g. an import-line fix
-    # produced by the QA correction loop that lives OUTSIDE the symbol.
-    # Detect the sentinel-first pattern here so the symbol edit still uses the
-    # reliable line-number path and the companions apply mechanically after it.
-    companion_ops: list = []
-    _sentinel_first = False
-    if new_code and symbol is not None and operations:
-        _sym_code_probe = (getattr(symbol, "code", None) or original_code or "").strip()
-        if (
-            _sym_code_probe
-            and _op_get(operations[0], "find", "").strip() == _sym_code_probe
-            and _op_get(operations[0], "replace", "").strip() == new_code.strip()
-        ):
-            _sentinel_first = True
-            companion_ops = list(operations[1:])
-
-    def _apply_companion_ops(content: str) -> str:
-        for _cop in companion_ops:
-            _f = _op_get(_cop, "find", "")
-            _r = _op_get(_cop, "replace", "")
-            if not _f:
+    # A symbol and its companion operations are ONE approved change. Stage
+    # them locally: no stale anchor may fall through to symbol-only recovery.
+    if len(operations) > 1:
+        change.applied = False
+        staged = file_content
+        for index, op in enumerate(operations, 1):
+            find = _op_get(op, "find")
+            replacement = _op_get(op, "replace")
+            if not find:
+                raise ValueError(f"Operation {index}: empty search anchor")
+            # Resolution sometimes emits an unchanged symbol as a placeholder.
+            if find == replacement:
                 continue
-            if _f in content:
-                content = content.replace(_f, _r, 1)
-            elif _r and _r in content:
-                # Already applied (idempotent re-apply) — skip.
-                continue
+            hits = staged.count(find)
+            if hits == 1:
+                if replacement and find in replacement and replacement in staged:
+                    continue  # insertion already present at the only anchor
+                staged = staged.replace(find, replacement, 1)
+            elif not hits and replacement and file_content.count(replacement) == 1 and staged.count(replacement) == 1:
+                # A short substring elsewhere is not proof of a completed edit.
+                if ("\n" + replacement + "\n") in ("\n" + staged + "\n"):
+                    continue
+                raise ValueError(f"Operation {index}: cannot verify replacement")
             else:
-                import logging as _logging
-                _logging.getLogger("surgical_editor").warning(
-                    "companion op did not match file (find=%r...) — skipped",
-                    _f[:80],
-                )
-        return content
+                raise ValueError(f"Operation {index}: expected one anchor, found {hits}")
+        change.applied = True
+        return staged
 
     # ── Idempotent re-apply detection (session 52802d58 apply-409 fix) ──
     # If this change was ALREADY applied (its new_code is present verbatim in
@@ -314,10 +306,7 @@ def apply_change(file_content: str, change) -> str:
         )
     ):
         change.applied = True
-        # Companion ops (e.g. an import-line fix) must still land even when the
-        # symbol edit itself is already present. _apply_companion_ops is
-        # idempotent, so a full re-apply stays a no-op.
-        return _apply_companion_ops(file_content)
+        return file_content
 
     # ------------------------------------------------------------------
     # Determine whether to use the symbol-replacement (line-number) path
@@ -685,7 +674,8 @@ def apply_changes_to_file(
             # This is a content check, not a guess based on the error string,
             # so it stays correct even if the error text changes later.
             _new_code = getattr(change, "new_code", None) or ""
-            _already_applied = bool(_new_code.strip()) and _new_code in current_content
+            _compound = len(getattr(change, "operations", None) or []) > 1
+            _already_applied = not _compound and bool(_new_code.strip()) and _new_code in current_content
             if _already_applied:
                 _dlog("apply_idempotency_fallback", symbol=_c_sym,
                       change_id=getattr(change, "id", None))
@@ -699,6 +689,7 @@ def apply_changes_to_file(
                 "reason": str(e),
                 "code": "already_applied" if _already_applied else "anchor_not_found",
                 "already_applied": _already_applied,
+                **({"atomic_failure": True} if _compound else {}),
             })
 
     _dlog("apply_all_batch_summary",
@@ -707,6 +698,15 @@ def apply_changes_to_file(
           failed=len(failed_changes),
           failed_symbols=[f["symbol"] for f in failed_changes])
 
+    if not applied_count and any(f.get("atomic_failure") for f in failed_changes):
+        # Keep per-change failures intact. A generic exception would trigger
+        # single-symbol rescue and could discard the companion requirements.
+        return SurgicalApplyResponse(
+            file_path=file_path, new_content=original_content, applied_count=0,
+            backup_path=backup_path, cloud_mode=not on_disk,
+            modified_content=None if on_disk else original_content,
+            failed_count=len(failed_changes), failed_changes=failed_changes,
+        )
     if failed_changes and applied_count == 0:
         # Nothing applied at all — keep the old contract: raise so the
         # caller gets a hard error (surfaced as 409 by the router).
