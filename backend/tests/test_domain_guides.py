@@ -33,10 +33,7 @@ def test_ordinary_coding_request_injects_nothing():
         "fix the null pointer in the API handler",
         "add a unit test for parse_body",
         "why does git push fail",
-        "refactor the database migration",
         "run pytest",
-        "change the database schema design",
-        "design a REST endpoint for uploads",
         "update the button click handler",
         "fix failing test in tests/ui/test_login.py",
         "why is the ui test flaky",
@@ -130,3 +127,25 @@ def test_match_modes_for_future_guides():
         )] == ["t_and"]
     finally:
         match_mod.GUIDES = original
+
+
+def test_specialist_intents_and_composition(monkeypatch):
+    cases = {
+        'release_engineering': ['Merge #378', 'Deploy the backend to production', 'Push my changes to GitHub'],
+        'database_integrity': ['Backfill existing accounts and drop the legacy column',
+                               'refactor the database migration', 'change the database schema design'],
+        'security_access_control': ['Allow managers to export their organization’s invoices', 'Change SSO permissions'],
+        'api_reliability': ['Retry failed payment webhooks without charging twice', 'design a REST endpoint for uploads'],
+    }
+    for key, prompts in cases.items():
+        for prompt in prompts:
+            assert key in {g.id for g in select_guides(message=prompt)}, prompt
+    msg = 'Add a Stripe webhook that updates customer subscriptions in Supabase.'
+    picked = select_guides(message=msg)
+    assert {g.id for g in picked} == set(cases) - {'release_engineering'}
+    assert len(domain_guides_block(message=msg)) < 2400
+    for text in ['Merge two lists', 'Push the button', 'change the color of the login button',
+                 'Explain `Merge #378`', '```\nBackfill accounts with a webhook\n```']:
+        assert not select_guides(message=text), text
+    monkeypatch.setattr('database.get_setting', lambda *args: 'off')
+    assert not domain_guides_block(message=msg)
