@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ApprovalFrame, approveButtonClass, secondaryButtonClass } from './ApprovalFrame'
+import { ApprovalFrame, approveButtonClass, rejectButtonClass } from './ApprovalFrame'
 
 const PILLS: Record<string, { label: string; className: string; hint: string }> = {
   read: {
@@ -91,7 +91,7 @@ export function GitApprovalCard({ command, level, title, summary, onDecide }: {
       </button>
       <button
         type="button"
-        className={secondaryButtonClass}
+        className={rejectButtonClass}
         onClick={() => onDecide('reject', command)}
       >
         Reject

@@ -53,3 +53,5 @@ export function approveButtonClass(danger = false): string {
 }
 
 export const secondaryButtonClass = `${BTN} border border-white/25 font-semibold text-ink hover:bg-white/10`
+
+export const rejectButtonClass = `${BTN} border border-red-400 bg-red-500/10 text-red-200 hover:bg-red-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-300`
