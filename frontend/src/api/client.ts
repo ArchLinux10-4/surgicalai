@@ -483,8 +483,8 @@ export const api = {
   },
   chat: {
     engineerPrompt: async (
-      data: { draft: string; provider: 'anthropic' | 'openai'; session_id: string },
-      signal: AbortSignal,
+      data: { draft: string; provider: 'anthropic' | 'openai'; session_id: string; file_ids?: string[]; pastes?: string[] },
+      signal: AbortSignal, onText?: () => void,
     ) => {
       const res = await fetch(`${BASE}/chat/prompt-engineer`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
@@ -494,7 +494,7 @@ export const api = {
         const err = await res.json().catch(() => ({}))
         throw new ApiError(errorText(err.detail, res.status), res.status)
       }
-      return readRewrite(res.body)
+      return readRewrite(res.body, onText)
     },
     createSession: (data: any) => request<any>('/chat/sessions', { method: 'POST', body: JSON.stringify(data) }),
     getSessions: () => request<any[]>('/chat/sessions'),

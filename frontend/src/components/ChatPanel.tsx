@@ -1473,8 +1473,13 @@ export function ChatPanel() {
     setProgressHistory([])
     progressHistoryRef.current = []
     if (activeSessions) {
+      // A first upload can finish before this initial list returns.
+      const initialFiles = useAppStore.getState().sessionFiles
       api.sessionFiles.list(activeSessions)
-        .then(files => setSessionFiles(files))
+        .then(files => {
+          const state = useAppStore.getState()
+          if (state.activeSessions === activeSessions && state.sessionFiles === initialFiles) setSessionFiles(files)
+        })
         .catch(() => {})
       // Rehydrate any active Anthropic credit-pause for this session.
       api.chat.getCreditPause(activeSessions)
@@ -3773,6 +3778,7 @@ export function ChatPanel() {
                 </button>
               )}
               <PromptEngineer
+                files={sessionFiles} blocks={pastedBlocks} uploading={uploadingFiles}
                 ensureSession={ensureSession} sessionId={activeSessions} settings={settings} disabled={isCompacting}
                 draft={input} setDraft={setInput} textarea={textareaRef}
                 onUsage={() => setCostRefreshKey(k => k + 1)}
