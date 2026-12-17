@@ -6,6 +6,9 @@ from .registry import Guide
 GUIDE = Guide(
     id="release_engineering", title="Release engineering", match="message", path_globs=(),
     message_patterns=tuple(re.compile(p, re.I) for p in (
+        r"\bmerge\s+#\d+\b",
+        r"\b(?:re)?deploy\s+(?:the\s+)?(?:backend|frontend|api|server|service|app|application|worker)\b",
+        r"\bpush\s+(?:(?:my|our|these|the|local)\s+)*(?:changes|commits?|branch|to (?:github|origin|main))\b",
         r"\b(?:create|open|raise|submit|merge|cut|make)\s+(?:(?:a|the|this|my|new|draft)\s+)*(?:pr|pull request|release)\b",
         r"\bmerge\s+(?:(?:it|this|these|that|#\d+)\s+)?(?:in)?to\s+\S+|\bgh pr (?:merge|create)\b",
         r"\b(?:bump|increment|increase)\s+(?:(?:the|app|mac|desktop|package|patch|minor|major)\s+)*version\b|\bversion bump\b",

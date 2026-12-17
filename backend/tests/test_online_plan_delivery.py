@@ -49,14 +49,27 @@ def _capture(monkeypatch, model, supervised=False, reply=None):
     return calls
 
 
-async def _send(sid, run, route):
+async def _send(sid, run, route, message='Explain the flow in this plan.'):
     req = SimpleNamespace(state=SimpleNamespace(user_id='user-a'))
     if route.startswith('button'):
         response = await chat.implement_plan({'session_id': sid, 'run_id': run}, req)
     else:
         response = await chat.smart_stream({'session_id': sid, 'mode': 'ask' if route == 'ask' else 'edit',
-            'message': 'build from plan' if route.startswith('typed') else 'Explain the flow in this plan.'}, req)
+            'message': 'build from plan' if route.startswith('typed') else message}, req)
     return ''.join([str(chunk) async for chunk in response.body_iterator])
+
+
+@pytest.mark.parametrize('model', MODELS)
+def test_edit_guides_at_provider(plan_db, monkeypatch, model):
+    from services.domain_guides import GUIDES
+    calls = _capture(monkeypatch, model, supervised=False)
+    body = asyncio.run(_send(plan_db['sid'], None, 'edit',
+        'Add a Stripe webhook that updates customer subscriptions in Supabase. Merge #378.'))
+    assert calls, body[-650:]
+    assert calls[0]['model'] == model
+    payload = '\n'.join(_texts(calls[0]))
+    for guide in GUIDES:
+        assert payload.count(guide.body.strip()) == int(guide.id != 'frontend_ux'), guide.id
 
 
 def _texts(obj):
