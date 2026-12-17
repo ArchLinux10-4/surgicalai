@@ -1,3 +1,4 @@
+import { saveFolderFiles } from './folderFiles'
 import { useEffect, useState } from 'react'
 import { api } from '../api/client'
 import { openBrowserTo } from '../browser/openBrowser'
@@ -58,20 +59,7 @@ export function confirmInstall(command: string | null | undefined, projectDir: s
 
 export async function savePreviewFiles(sessionId: string, ids: string[]): Promise<string | null> {
   try {
-    let result = await api.sessionFiles.apply(sessionId, ids, false)
-    if (result.conflicts?.length) {
-      const names = result.conflicts.map((item) => item.filename).join(', ')
-      const why = result.conflicts[0].reason === 'missing'
-        ? 'is missing from the folder'
-        : 'changed on disk after this chat loaded it'
-      if (!window.confirm(`${names} ${why}. Save anyway and overwrite it? A backup is kept when backups are on.`)) {
-        return null
-      }
-      result = await api.sessionFiles.apply(sessionId, ids, true)
-    }
-    window.dispatchEvent(new CustomEvent('sai-applied-refresh'))
-    const files = await api.sessionFiles.list(sessionId)
-    useAppStore.getState().setSessionFiles(files)
+    await saveFolderFiles(sessionId, ids)
     return null
   } catch (err: any) {
     return err?.message || 'Save failed'

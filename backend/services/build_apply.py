@@ -10,25 +10,19 @@ from services.surgical_editor import apply_changes_to_file
 
 
 def _find_file_row(session_id: str, filename: str, file_id: str = "") -> dict | None:
+    # A supplied ID is an assertion, not a hint. Never redirect a stale
+    # proposal to another file, even a new row reusing the same pathname.
     with get_db_ctx() as conn:
-        if file_id:
-            row = conn.execute(
-                "SELECT id, filename, content FROM session_files WHERE id = ? AND session_id = ?",
-                (file_id, session_id),
-            ).fetchone()
-            if row:
-                return dict(row) if hasattr(row, "keys") else {
-                    "id": row[0], "filename": row[1], "content": row[2],
-                }
         row = conn.execute(
-            "SELECT id, filename, content FROM session_files WHERE session_id = ? AND filename = ?",
+            "SELECT id, filename, content, repo_path FROM session_files WHERE session_id = ? AND filename = ?",
             (session_id, filename),
         ).fetchone()
-        if row:
-            return dict(row) if hasattr(row, "keys") else {
-                "id": row[0], "filename": row[1], "content": row[2],
-            }
-    return None
+    if not row:
+        return None
+    item = dict(row) if hasattr(row, 'keys') else dict(zip(('id', 'filename', 'content', 'repo_path'), row))
+    if (file_id and item['id'] != file_id) or (item.get('repo_path') and item['repo_path'] != filename):
+        return None
+    return item
 
 
 def _account_result(result, surgical, filename: str) -> tuple[list[str], list[dict]]:
@@ -141,10 +135,13 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
                             })
                     continue
                 try:
-                    _update_session_file_impl(session_id, file_id, modified, label=label)
+                    from services.repo_apply import content_sha
+                    guard = {"expected_sha": content_sha(file_content)} if row.get("repo_path") else {}
+                    _update_session_file_impl(session_id, file_id, modified, label=label, **guard)
                     applied_ids.extend(file_ok)
                 except HTTPException as he:
-                    if he.status_code == 409:
+                    # Do not silently rebase an old proposal onto a reloaded folder file.
+                    if he.status_code == 409 and not row.get("repo_path"):
                         row2 = _find_file_row(session_id, fn, file_id)
                         if row2:
                             try:
@@ -240,7 +237,10 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
             })
             continue
         try:
-            if existing:
+            if existing and existing.get("repo_path"):
+                if existing["content"] != content:
+                    raise HTTPException(status_code=409, detail="Already in folder chat; use an edit, not a create")
+            elif existing:
                 _update_session_file_impl(
                     session_id, existing["id"], content, label="Created by build",
                 )

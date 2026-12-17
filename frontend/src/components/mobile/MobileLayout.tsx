@@ -211,6 +211,7 @@ function MenuDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
 
 // ── Main Layout ───────────────────────────────────────────────────────────────
 export function MobileLayout() {
+  const fileSessionId = useAppStore(s => s.activeSessions)
   const { isAuthenticated, user } = useAuthStore()
   const [activeTab, setActiveTab] = useState<Tab>('chat')
   const [menuOpen, setMenuOpen]   = useState(false)
@@ -279,7 +280,7 @@ export function MobileLayout() {
       <div className="flex-1 min-h-0 overflow-hidden">
         {activeTab === 'chat'     && <MobileChatPanel />}
         {activeTab === 'sessions' && <MobileSessionsPanel onSelectSession={() => setActiveTab('chat')} />}
-        {activeTab === 'files'    && <MobileFilesPanel />}
+        {activeTab === 'files'    && <MobileFilesPanel key={fileSessionId} />}
       </div>
 
       {/* Tab bar */}

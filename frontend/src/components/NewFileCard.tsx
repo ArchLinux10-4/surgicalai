@@ -1,3 +1,4 @@
+import { refreshFiles } from '../lib/folderFiles'
 import React, { useState, useRef, useCallback } from 'react'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { vscDarkPlus, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
@@ -42,27 +43,21 @@ function detectLang(filename: string, lang: string): string {
 interface SingleFileCardProps {
   file: NewFile
   sessionId: string
-  index: number
-  onSaved: (filename: string) => void
 }
 
-function SingleFileCard({ file, sessionId, index, onSaved }: SingleFileCardProps) {
+function SingleFileCard({ file, sessionId }: SingleFileCardProps) {
   const theme = useThemeStore(s => s.theme)
   // Collapsed by default for every file — keeps long files from blowing up scroll height
   const [collapsed, setCollapsed] = useState(true)
   const cardRef = useRef<HTMLDivElement>(null)
   const [saving, setSaving] = useState(false)
-  const savedKey = `sai-added:${sessionId}:${file.filename}`
+  const [saveError, setSaveError] = useState('')
   const sessionFiles = useAppStore(s => s.sessionFiles)
-  // Check both localStorage AND whether the file already exists in session files (reactive)
-  const alreadyInSession = sessionFiles.some(sf => sf.filename === file.filename)
-  const [savedLocally, setSavedLocally] = useState(() => localStorage.getItem(savedKey) === '1')
-  const saved = savedLocally || alreadyInSession
   const [copied, setCopied] = useState(false)
   const [showPreview, setShowPreview] = useState(false)
   const canPreview = isVisualFile(file.filename)
   // Once saved, derive fileId from sessionFiles so LivePreview gets full bundle resolution
-  const sessionFile = sessionFiles.find(sf => sf.filename === file.filename)
+  const sessionFile = sessionFiles.find(sf => sf.session_id === sessionId && sf.filename === file.filename)
   const fileId = sessionFile?.id
 
   const lang = detectLang(file.filename, file.language)
@@ -74,7 +69,8 @@ function SingleFileCard({ file, sessionId, index, onSaved }: SingleFileCardProps
   const displayCode = collapsed ? lines.slice(0, PREVIEW).join('\n') : file.content
 
   const handleSave = async () => {
-    if (saved || saving) return
+    if (sessionFile || saving || useAppStore.getState().activeSessions !== sessionId) return
+    setSaveError('')
     setSaving(true)
     try {
       await api.sessionFiles.upload(sessionId, {
@@ -83,20 +79,14 @@ function SingleFileCard({ file, sessionId, index, onSaved }: SingleFileCardProps
         language: lang,
         origin: 'created',
       })
-      setSavedLocally(true)
-      localStorage.setItem(savedKey, '1')
-      onSaved(file.filename)
-      // Immediately refresh the session file list in the store so the Files tray updates
-      try {
-        const files = await api.sessionFiles.list(sessionId)
-        useAppStore.getState().setSessionFiles(files)
-      } catch (_) {}
+      await refreshFiles(sessionId)
+      if (useAppStore.getState().activeSessions !== sessionId) return
       // Open Files panel so user can see the file immediately
       useAppStore.getState().setSidebarTab('files')
       useAppStore.getState().setSidebarPanelOpen(true)
       toast.success(`${file.filename} added to session`)
     } catch (e: any) {
-      toast.error(`Failed to save: ${e.message}`)
+      setSaveError(e?.message || 'Could not verify this file. Check Files before retrying.')
     } finally {
       setSaving(false)
     }
@@ -128,7 +118,7 @@ function SingleFileCard({ file, sessionId, index, onSaved }: SingleFileCardProps
             <span className="w-3 h-3 rounded-full bg-green-500/60" />
           </div>
           <Description sx={{ fontSize: 13 }} className="text-muted shrink-0" />
-          <span className="text-[12px] font-mono text-ink truncate min-w-0" title={file.filename}>{file.filename}</span>
+          <span className="text-[12px] font-mono text-ink [overflow-wrap:anywhere] min-w-0" title={file.filename}>{file.filename}</span>
           <span className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${colorClass}`}>
             {label}
           </span>
@@ -249,24 +239,25 @@ function SingleFileCard({ file, sessionId, index, onSaved }: SingleFileCardProps
         </button>
       )}
 
+      {saveError && <p role="alert" className="px-4 py-2 text-xs text-danger [overflow-wrap:anywhere]">{saveError}</p>}
       {/* Action bar */}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 bg-surface/60 border-t border-border/60">
         <span className="text-[11px] text-muted min-w-0">
-          {saved ? '✅ Added to session — you can now edit this file' : 'Add to session to edit with AI'}
+          {sessionFile ? 'This path is already in the chat. Check Files for its current version.' : 'Add to session to edit with AI'}
         </span>
         <button
           onClick={handleSave}
-          disabled={saved || saving}
+          disabled={!!sessionFile || saving}
           className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-lg text-[12px] font-semibold transition-all ${
-            saved
-              ? 'bg-success/20 text-success border border-success/40 cursor-default'
+            sessionFile
+              ? 'bg-overlay text-muted border border-border cursor-default'
               : saving
               ? 'bg-accent/20 text-accent border border-accent/40 cursor-wait'
               : 'bg-accent text-base hover:bg-accent/90 active:scale-95'
           }`}
         >
-          {saved ? (
-            <><Check sx={{ fontSize: 13 }} /> Saved</>
+          {sessionFile ? (
+            'In chat'
           ) : saving ? (
             <>Saving...</>
           ) : (
@@ -286,7 +277,6 @@ interface NewFileCardProps {
 }
 
 export function NewFileCard({ result, sessionId }: NewFileCardProps) {
-  const [savedFiles, setSavedFiles] = useState<Set<string>>(new Set())
   const newFiles = result.new_files || []
   const editFiles = result.changes_by_file ? Object.entries(result.changes_by_file) : []
   const hasEdits = editFiles.length > 0
@@ -307,11 +297,6 @@ export function NewFileCard({ result, sessionId }: NewFileCardProps) {
           {((result as any).qa_status === 'unfinished') && (
             <span className="text-[10px] px-2 py-0.5 rounded-full border border-warning/40 text-warning">QA unfinished</span>
           )}
-          {savedFiles.size > 0 && (
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-success/20 text-success border border-success/30 font-medium">
-              {savedFiles.size} saved
-            </span>
-          )}
         </div>
         {result.summary && (
           <span className="text-[12px] text-muted truncate max-w-xs">{result.summary}</span>
@@ -319,15 +304,11 @@ export function NewFileCard({ result, sessionId }: NewFileCardProps) {
       </div>
 
       {/* File cards */}
-      {newFiles.map((file, i) => (
+      {newFiles.map(file => (
         <SingleFileCard
-          key={file.filename}
+          key={`${sessionId}:${file.filename}`}
           file={file}
           sessionId={sessionId}
-          index={i}
-          onSaved={(fname) => {
-        setSavedFiles(prev => new Set([...prev, fname]))
-      }}
         />
       ))}
 

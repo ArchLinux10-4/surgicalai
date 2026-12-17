@@ -1,3 +1,5 @@
+import { FolderFileStatus } from './FolderFileStatus'
+import { refreshFiles as refreshActiveFiles, saveFolderFiles } from '../lib/folderFiles'
 import React, { useEffect, useId, useState, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useAppStore } from '../stores/appStore'
@@ -483,8 +485,8 @@ function SessionList() {
     setActiveSession(id)
     try {
       const msgs = await api.chat.getMessages(id)
-      setMessages(msgs)
-    } catch { setMessages([]) }
+      if (useAppStore.getState().activeSessions === id) setMessages(msgs)
+    } catch { if (useAppStore.getState().activeSessions === id) setMessages([]) }
   }
 
   const deleteSessionById = async (id: string) => {
@@ -910,59 +912,18 @@ function getFileIcon(filename: string) {
   return FILE_TYPE_ICONS[ext] || '📄'
 }
 
-function diskConflictReason(reason: string) {
-  if (reason === 'drift') return 'Changed on disk since this chat loaded it'
-  if (reason === 'missing') return 'Missing from the folder'
-  return 'Saving would overwrite what is in the folder'
-}
-
-function DiskStateBadge({ state }: { state?: string | null }) {
-  if (state === 'pending') {
-    return (
-      <span title="Edited in this chat. Not written to the folder yet." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-accent/10 text-accent shrink-0 whitespace-nowrap">
-        Not saved
-      </span>
-    )
-  }
-  if (state === 'applied') {
-    return (
-      <span title="Matches the folder." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-overlay text-faint shrink-0 whitespace-nowrap">
-        On disk
-      </span>
-    )
-  }
-  if (state === 'conflict') {
-    return (
-      <span title="The folder copy changed after this chat loaded it, so saving would overwrite it." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-danger/10 text-danger shrink-0 whitespace-nowrap">
-        Changed on disk
-      </span>
-    )
-  }
-  if (state === 'missing') {
-    return (
-      <span title="This file is gone from the folder. Saving would recreate it." className="text-[9px] font-medium px-1.5 py-0.5 rounded-md bg-danger/10 text-danger shrink-0 whitespace-nowrap">
-        Missing
-      </span>
-    )
-  }
-  return null
-}
-
 function SessionFilesPanel() {
-  const { sessionFiles, setSessionFiles, removeSessionFile, addSessionFile, fileFilter, activeSessions, settings, sessions, repositories, messages } = useAppStore()
+  const { sessionFiles, removeSessionFile, addSessionFile, fileFilter, activeSessions, settings, sessions, repositories, messages } = useAppStore()
+  const [fileError, setFileError] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
   const [applying, setApplying] = useState(false)
-  const [conflicts, setConflicts] = useState<{ id: string; filename: string; reason: string }[]>([])
   const [datalabFile, setDatalabFile] = useState<SessionFile | null>(null)
   const [showCommitModal, setShowCommitModal] = useState(false)
   const activeRepoId = sessions.find(s => s.id === activeSessions)?.repository_id || ''
   const activeRepo = repositories.find(r => r.id === activeRepoId) || null
   const repoMode = !!settings && !settings.is_hosted && !!activeRepo
   const unsaved = sessionFiles.filter(f => f.disk_state === 'pending')
-  const drifted = sessionFiles.filter(f => f.disk_state === 'conflict')
-  const missingOnDisk = sessionFiles.filter(f => f.disk_state === 'missing')
-  const needsSave = unsaved.length + drifted.length + missingOnDisk.length > 0
   // Import Folder reads from a path on the *server's* disk (see
   // routers/files.py:_get_workspace_root). On a local install the server IS
   // the user's machine, so this is a real "open my project" action. On a
@@ -974,26 +935,17 @@ function SessionFilesPanel() {
 
   const refreshFiles = async () => {
     if (!activeSessions) return
-    const files = await api.sessionFiles.list(activeSessions)
-    setSessionFiles(files)
+    await refreshActiveFiles(activeSessions)
   }
 
-  const applyDisk = async (force: boolean) => {
-    if (!activeSessions) return
+  const applyDisk = async () => {
+    if (!activeSessions || applying || !unsaved.length) return
+    setFileError('')
     setApplying(true)
     try {
-      const result = await api.sessionFiles.apply(activeSessions, undefined, force)
-      if (result.conflicts?.length && !force) {
-        setConflicts(result.conflicts)
-      } else {
-        setConflicts([])
-        const n = result.applied?.length || 0
-        if (n) toast.success(`Saved ${n} file${n === 1 ? '' : 's'} to the folder`)
-        else toast.info('Nothing to apply')
-      }
-      await refreshFiles()
+      await saveFolderFiles(activeSessions, unsaved.map(f => f.id))
     } catch (e: any) {
-      toast.error('Apply failed', e.message)
+      setFileError(e.message || 'Save to folder failed')
     } finally {
       setApplying(false)
     }
@@ -1009,20 +961,22 @@ function SessionFilesPanel() {
 
   const handleRemove = async (file: SessionFile) => {
     if (!activeSessions || file.id.startsWith('staged:')) return
+    setFileError('')
     try {
       await api.sessionFiles.delete(activeSessions, file.id)
-      removeSessionFile(file.id)
+      if (useAppStore.getState().activeSessions === activeSessions) removeSessionFile(file.id)
     } catch (e: any) {
-      toast.error('Remove failed', e?.message)
+      setFileError(e?.message || 'Remove failed')
     }
   }
 
   const handleImportFolder = async () => {
     if (!activeSessions || importing) return
+    setFileError('')
     setImporting(true)
     try {
       const result = await api.sessionFiles.importFolder(activeSessions)
-      await api.sessionFiles.list(activeSessions).then(setSessionFiles)
+      await refreshFiles()
 
       const skippedTotal = result.skipped_edited.length + result.skipped_too_large.length + result.skipped_session_cap.length + result.failed.length
       if (result.imported_count === 0 && skippedTotal === 0) {
@@ -1040,20 +994,21 @@ function SessionFilesPanel() {
         )
       }
     } catch (e: any) {
-      toast.error('Import folder failed', e.message)
+      setFileError(e.message || 'Import folder failed')
     } finally {
       setImporting(false)
     }
   }
 
   const handleDownload = async (file: SessionFile) => {
+    setFileError('')
     try {
       if (file.session_id) {
         await api.sessionFiles.download(file.session_id, file.id, file.filename)
       } else if (file.content != null) {
         saveBlob(new Blob([file.content], { type: 'text/plain' }), file.filename)
       }
-    } catch { /* silent */ }
+    } catch { setFileError('Download failed') }
   }
 
   const handleUpload = (files: FileList | null) => {
@@ -1061,6 +1016,12 @@ function SessionFilesPanel() {
     Array.from(files).forEach(file => {
       const reader = new FileReader()
       reader.onload = (e) => {
+        const current = useAppStore.getState()
+        if (current.activeSessions !== activeSessions) return
+        if (current.sessionFiles.some(f => f.filename === file.name && f.repo_path)) {
+          setFileError('This file already exists in the folder. Review it as an edit instead.')
+          return
+        }
         const content = e.target?.result as string
         const lineCount = content.split('\n').length
         addSessionFile({
@@ -1143,8 +1104,8 @@ function SessionFilesPanel() {
         />
       </div>
       {listedFiles.length > 0 && (
-        <div className="px-3 py-2 border-b border-border/60">
-          <FileFilterTabs counts={counts} size="sm" />
+        <div className="px-3 py-2 border-b border-border/60 overflow-x-auto shrink-0">
+          <FileFilterTabs counts={counts} size="sm" className="max-w-full flex-wrap" />
         </div>
       )}
       <div className="flex-1 overflow-y-auto py-1">
@@ -1204,7 +1165,8 @@ function SessionFilesPanel() {
                           <span className="w-1.5 h-1.5 rounded-full bg-success inline-block" /> Edited
                         </span>
                       )}
-                      <DiskStateBadge state={file.disk_state} />
+                      {file.id.startsWith('staged:') && <span className="text-[10px] text-muted">Proposed</span>}
+                      <FolderFileStatus file={file} compact disabled={applying} />
                       {staged && (staged.added > 0 || staged.removed > 0) ? (
                         <span className="flex items-center gap-1 whitespace-nowrap text-[9px] font-medium px-1.5 py-0.5 bg-overlay text-muted border border-border rounded-md">
                           {staged.added > 0 && <span className="text-success">+{staged.added}</span>}
@@ -1247,42 +1209,16 @@ function SessionFilesPanel() {
           </div>
         )}
       </div>
-      {repoMode && needsSave && (
-        <div className="border-t border-border px-3 py-2 flex items-center gap-2">
-          <div className="flex-1 min-w-0">
-            {unsaved.length > 0 && (
-              <p className="text-[11px] text-muted">{unsaved.length} file{unsaved.length === 1 ? '' : 's'} not saved</p>
-            )}
-            {drifted.length > 0 && (
-              <p className="text-[11px] text-danger">{drifted.length} changed on disk</p>
-            )}
-            {missingOnDisk.length > 0 && (
-              <p className="text-[11px] text-danger">{missingOnDisk.length} missing from the folder</p>
-            )}
+      {fileError && <p role="alert" className="px-3 py-2 text-xs text-danger [overflow-wrap:anywhere]">{fileError}</p>}
+      {repoMode && unsaved.length > 0 && (
+        <div className="border-t border-border px-3 py-2 flex flex-wrap items-center gap-2">
+          <div className="flex-1 min-w-0 text-[11px] text-muted">
+            {unsaved.length} file{unsaved.length === 1 ? '' : 's'} in chat only
+            {!activeRepo?.auto_apply && <p>Auto-apply is off</p>}
           </div>
-          <button type="button" disabled={applying} className="btn-primary px-2 py-1 text-[11px] disabled:opacity-50 shrink-0" onClick={() => applyDisk(false)}>
+          <button type="button" disabled={applying} className="btn-primary px-2 py-1 text-[11px] disabled:opacity-50 shrink-0" onClick={applyDisk}>
             {applying ? 'Saving…' : 'Save to folder'}
           </button>
-        </div>
-      )}
-      {conflicts.length > 0 && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4" onClick={() => setConflicts([])}>
-          <div role="dialog" aria-modal="true" aria-labelledby="disk-drift-title" className="w-full max-w-sm rounded-xl border border-border bg-surface p-4 shadow-modal" onClick={(e) => e.stopPropagation()}>
-            <h2 id="disk-drift-title" className="text-sm font-semibold text-ink">Saving would overwrite the folder</h2>
-            <p className="mt-1 text-[12px] text-muted">These files changed, or disappeared, after this chat loaded them. A backup is kept when backups are on.</p>
-            <ul className="mt-2 max-h-32 overflow-y-auto text-[12px] text-ink space-y-1">
-              {conflicts.map(c => (
-                <li key={c.id} className="truncate">
-                  <span className="font-medium">{c.filename}</span>
-                  <span className="text-muted"> — {diskConflictReason(c.reason)}</span>
-                </li>
-              ))}
-            </ul>
-            <div className="mt-3 flex justify-end gap-2">
-              <button type="button" className="btn-ghost px-3 text-[12px]" onClick={() => setConflicts([])}>Keep folder</button>
-              <button type="button" className="btn-primary px-3 text-[12px]" onClick={() => applyDisk(true)}>Overwrite</button>
-            </div>
-          </div>
         </div>
       )}
       {datalabFile && activeSessions && (
@@ -1387,6 +1323,7 @@ function OfflineModeDisabledPanel({ name }: { name: string }) {
 }
 
 export function Sidebar() {
+  const activeId = useAppStore(s => s.activeSessions)
   const {
     sidebarTab, setSidebarTab, setSettingsOpen, sessionFiles, sidebarPanelOpen, setSidebarPanelOpen,
     imageStudioOpen, setImageStudioOpen, sidebarPinned: pinned, setSidebarPinned: persistPinned,
@@ -1703,7 +1640,7 @@ export function Sidebar() {
         {/* Panel content */}
         <div className="flex-1 overflow-hidden flex flex-col min-h-0">
           {sidebarTab === 'sessions' && <SessionList />}
-          {sidebarTab === 'files'    && <SessionFilesPanel />}
+          {sidebarTab === 'files'    && <SessionFilesPanel key={activeId} />}
           {sidebarTab === 'context'  && <ContextPanel />}
           {sidebarTab === 'github'   && (
             <GitHubPanel onOpenSettings={() => { setSidebarTab('sessions'); setSettingsOpen(true) }} />

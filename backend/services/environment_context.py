@@ -16,7 +16,10 @@ _STATUS_FILE_CAP = 20
 _STATUS_LABELS = (
     ("applied", "Applied to disk (saved, matches the chat)"),
     ("pending", "Staged in the chat, not applied to disk yet"),
-    ("conflict", "Changed on disk since it was staged (Apply will ask the user)"),
+    ("outdated", "Changed on disk since last sync; no unsaved chat edits. Read the folder, not the old chat copy"),
+    ("removed", "Removed from folder; no unsaved chat edits. Do not recreate automatically"),
+    ("unavailable", "Folder state could not be verified"),
+    ("conflict", "Chat and folder both changed; review before overwriting"),
     ("missing", "Applied earlier but now missing from disk"),
 )
 

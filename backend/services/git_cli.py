@@ -1151,7 +1151,7 @@ def unapplied_edits_note(session_id: str, root: str) -> str:
         from services.repo_apply import disk_state_for
     except Exception:
         return ""
-    pending, changed, missing = [], [], []
+    pending, changed, missing, stale, unknown = [], [], [], [], []
     for row in rows:
         rel = row.get("repo_path") or ""
         state = disk_state_for(rel, root, row.get("content") or "", row.get("base_sha") or "")
@@ -1162,7 +1162,16 @@ def unapplied_edits_note(session_id: str, root: str) -> str:
             changed.append(name)
         elif state == "missing":
             missing.append(name)
+        elif state in ("outdated", "removed"):
+            stale.append(name)
+        elif state == "unavailable":
+            unknown.append(name)
     parts = []
+    if stale:
+        parts.append(f"Folder changed or file removed; no unsaved chat edits for: {_disk_name_list(stale)}. "
+                     "Check current folder contents; do not write old chat copies back.")
+    if unknown:
+        parts.append(f"Cannot verify folder state for: {_disk_name_list(unknown)}.")
     if pending:
         parts.append(
             f"{len(pending)} edited file(s) are not saved to the folder yet: {_disk_name_list(pending)}. "

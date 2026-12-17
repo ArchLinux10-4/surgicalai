@@ -1,17 +1,18 @@
+import { assertActiveFile, refreshFiles, saveFolderFiles } from '../lib/folderFiles'
+import { identityError, verifyFileRead } from '../lib/fileIdentity'
+import { FolderFileStatus } from './FolderFileStatus'
 import { useEffect, useMemo, useState } from 'react'
 import { CheckCircle, DoneAll, ExpandMore, FolderOpen } from '@mui/icons-material'
 import { api } from '../api/client'
 import type { SessionFile } from '../types'
 import { buildChangeLedger } from '../lib/changeLedger'
-import { migrateLocalApplied, splitPendingChanges } from '../lib/diffChange'
+import { migrateLocalApplied } from '../lib/diffChange'
 import { acquireApplyLock, releaseApplyLock } from '../lib/fileApplyLock'
-import { applyChanges as runApply, applyFailureCopy, notifyApplied } from '../hooks/useApplyChange'
-import { clientLog } from '../lib/clientLog'
+import { applyChanges as runApply, notifyApplied } from '../hooks/useApplyChange'
 import { ApplyProgressStrip } from './ApplyProgressStrip'
 import type { ApplyProgress } from '../lib/applyProgress'
 import { applyStageLabel } from '../lib/applyProgress'
 import { toast } from '../lib/toast'
-import type { SmartResult } from '../types'
 
 type Props = {
   messages: any[]
@@ -24,24 +25,30 @@ type Props = {
 export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSessionFiles, repoMode }: Props) {
   const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set())
   const [applying, setApplying] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [loaded, setLoaded] = useState(false)
   const [applyProgress, setApplyProgress] = useState<ApplyProgress | null>(null)
   const [applyStartedAt, setApplyStartedAt] = useState(0)
   const [reviewOpen, setReviewOpen] = useState(false)
   const [dismissedKey, setDismissedKey] = useState('')
 
   useEffect(() => {
+    let current = true
     const fetchApplied = () => {
       migrateLocalApplied(sessionId)
         .catch(() => {})
         .finally(() => {
           api.surgical.getApplied(sessionId)
-            .then(({ applied_ids }: { applied_ids: string[] }) => setAppliedIds(new Set(applied_ids)))
-            .catch(() => {})
+            .then(({ applied_ids }: { applied_ids: string[] }) => {
+              if (current) { setAppliedIds(new Set(applied_ids)); setLoaded(true) }
+            })
+            .catch(() => { if (current) setLoaded(false) })
         })
     }
     fetchApplied()
     window.addEventListener('sai-applied-refresh', fetchApplied)
-    return () => window.removeEventListener('sai-applied-refresh', fetchApplied)
+    return () => { current = false; window.removeEventListener('sai-applied-refresh', fetchApplied) }
   }, [sessionId])
 
   const ledger = useMemo(
@@ -51,9 +58,13 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
 
   const latestMsgKey = messages.filter(m => m.surgical_data).slice(-1)[0]?.id || ''
   const showClean = ledger.status === 'clean' && dismissedKey !== latestMsgKey
+  const unmatched = ledger.files.some(f => !f.fileId)
+  useEffect(() => { setReviewOpen(false) }, [ledger.status])
 
-  if (ledger.status === 'none') return null
-  if (ledger.status === 'clean' && !showClean) return null
+  if (!loaded) return null
+  if (ledger.status === 'none' || (ledger.status === 'clean' && !showClean)) {
+    return error ? <p role="alert" className="text-xs text-danger [overflow-wrap:anywhere]">{error}</p> : null
+  }
 
   const focusFile = (fileId: string) => {
     setReviewOpen(false)
@@ -61,25 +72,21 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
   }
 
   const saveToFolder = async () => {
+    if (saving || applying || unmatched) return
+    setSaving(true)
+    setError('')
     try {
-      const result = await api.sessionFiles.apply(sessionId, undefined, false)
-      if (result.conflicts?.length) {
-        if (!window.confirm('Some files changed on disk. Save anyway?')) return
-        await api.sessionFiles.apply(sessionId, undefined, true)
-      }
-      toast.success(`Saved ${result.applied?.length || 0} file(s) to the folder`)
-      const fresh = await api.sessionFiles.list(sessionId)
-      setSessionFiles(fresh)
-      window.dispatchEvent(new CustomEvent('sai-applied-refresh'))
+      await saveFolderFiles(sessionId, ledger.pendingIds)
     } catch (e: any) {
-      toast.error('Save to folder failed', e?.message)
+      setError(e?.message || 'Save to folder failed')
+    } finally {
+      setSaving(false)
     }
   }
 
   const handleApplyAll = async () => {
-    const pendingMessages = messages.filter(
-      (m) => (m.message_type === 'natural_result' || m.message_type === 'surgical_result') && m.surgical_data,
-    )
+    if (applying || saving) return
+    setError('')
     const started = Date.now()
     setApplying(true)
     setApplyStartedAt(started)
@@ -89,7 +96,7 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
       detail: `Preparing ${ledger.cleanChanges} change${ledger.cleanChanges !== 1 ? 's' : ''}…`,
       fraction: 0,
     })
-    let wroteDisk = false
+    let wroteDisk = 0
     let appliedFiles = 0
     let appliedChanges = 0
     let failed = 0
@@ -97,69 +104,47 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
     let skippedLocked = 0
     let firstFailReason = ''
     const markPromises: Promise<any>[] = []
-    const latestByFile = new Map<string, string>()
-    for (const msg of pendingMessages) {
-      try {
-        const parsed: SmartResult = JSON.parse(msg.surgical_data)
-        for (const fname of Object.keys(parsed.changes_by_file || {})) {
-          if (fname) latestByFile.set(fname, msg.id)
-        }
-      } catch {}
-    }
     try {
-      for (const msg of pendingMessages) {
-        let result: SmartResult
-        try { result = JSON.parse(msg.surgical_data) } catch { continue }
-        for (const [, fileData] of Object.entries(result.changes_by_file || {})) {
-          const fd = fileData as any
-          if (!fd?.changes?.length) continue
-          if (fd.filename && latestByFile.get(fd.filename) !== msg.id) continue
-          const fdFileId: string =
-            fd.file_id || sessionFiles.find((f) => f.filename === fd.filename)?.id || ''
-          if (!fdFileId) {
-            failed++
-            if (!firstFailReason) firstFailReason = `${fd.filename || 'file'} is not attached to this session`
-            continue
-          }
-          const { clean, flagged } = splitPendingChanges(fd.changes, appliedIds, sessionId)
-          const applyChanges = [...clean, ...flagged]
+      // Execute exactly the validated ledger, not a second filename lookup.
+      for (const fd of ledger.files) {
+          const fdFileId = fd.fileId
+          const applyChanges = fd.clean
           if (!applyChanges.length) continue
+          assertActiveFile(sessionId, fdFileId, fd.filename)
           if (!acquireApplyLock(fdFileId)) {
             skippedLocked++
             continue
           }
           try {
             const current = await api.sessionFiles.get(sessionId, fdFileId)
+            verifyFileRead(current, sessionId, fdFileId, fd.filename)
             const outcome = await runApply({
               sessionId,
               filename: fd.filename,
               fileId: fdFileId,
               changes: applyChanges,
               fileContent: current.content,
+              expectedSha: current.content_sha,
               mode: 'all',
             })
             const applied = outcome.raw
-            if (applied.modified_content) {
+            if (outcome.changed) {
+              assertActiveFile(sessionId, fdFileId, fd.filename)
               const saved = await api.sessionFiles.update(
                 sessionId,
                 fdFileId,
                 applied.modified_content,
                 `Applied ${applyChanges.length} change${applyChanges.length !== 1 ? 's' : ''}`,
+                current.content_sha,
+                outcome.appliedIds,
               )
-              if (saved?.written_to_disk) wroteDisk = true
+              if (saved?.written_to_disk) wroteDisk++
               appliedFiles++
               appliedChanges += applied.applied_count ?? applyChanges.length
-              const realFailed = (applied.failed_changes || []).filter((f: any) => !f.already_applied)
-              failedChanges += realFailed.length
-              const failedIds = new Set(realFailed.map((f: any) => f.change_id).filter(Boolean))
-              const alreadyAppliedIds = new Set(
-                (applied.failed_changes || []).filter((f: any) => f.already_applied).map((f: any) => f.change_id),
-              )
-              for (const ch of applyChanges) {
-                if (ch?.id && (alreadyAppliedIds.has(ch.id) || !failedIds.has(ch.id))) {
-                  markPromises.push(api.surgical.markApplied(sessionId, ch.id).catch(() => {}))
-                }
-              }
+            }
+            failedChanges += outcome.failed.filter(f => f.code !== 'already_applied').length
+            for (const id of outcome.appliedIds) {
+              markPromises.push(api.surgical.markApplied(sessionId, id).catch(() => {}))
             }
           } catch (e: any) {
             failed++
@@ -167,21 +152,18 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
           } finally {
             releaseApplyLock(fdFileId)
           }
-        }
       }
-      const fresh = await api.sessionFiles.list(sessionId)
-      setSessionFiles(fresh)
       await Promise.all(markPromises)
-      if (failed === 0 && failedChanges === 0 && appliedFiles > 0) {
-        const dest = wroteDisk ? 'Written to disk' : 'Saved to the session copy'
+      await refreshFiles(sessionId)
+      notifyApplied()
+      if (failed === 0 && failedChanges === 0 && !skippedLocked && appliedFiles > 0) {
+        const dest = wroteDisk === appliedFiles ? 'Written to disk' : wroteDisk ? `${wroteDisk} written to disk · check Files for the rest` : 'Saved to the session copy'
         toast.success(`${dest}. Applied ${appliedChanges} change(s) across ${appliedFiles} file(s)`)
-        notifyApplied()
-      } else if (failedChanges > 0 || failed > 0) {
-        toast.error('Some changes could not be applied', firstFailReason?.slice(0, 200))
-        notifyApplied()
+      } else if (failedChanges > 0 || failed > 0 || skippedLocked) {
+        setError(firstFailReason || (skippedLocked ? 'A file is already being updated. Please wait.' : 'Some changes could not be applied.'))
       }
     } catch (e: any) {
-      toast.error(e.message || 'Apply all failed')
+      setError(e.message || 'Apply all failed')
     } finally {
       setApplying(false)
       setApplyProgress(null)
@@ -190,11 +172,14 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
 
   return (
     <div className="relative flex flex-col gap-1.5 min-w-0">
+      {error && <p role="alert" className="text-xs text-danger [overflow-wrap:anywhere]">{error}</p>}
       {applying && applyProgress && (
         <ApplyProgressStrip progress={applyProgress} startedAt={applyStartedAt} className="max-w-[420px]" />
       )}
       <div className="flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-xl border border-border bg-surface/80 text-[12px]">
-        {ledger.status === 'clean' ? (
+        {unmatched ? (
+          <span className="text-warning">{identityError}</span>
+        ) : ledger.status === 'clean' ? (
           <>
             <CheckCircle sx={{ fontSize: 16 }} className="text-success shrink-0" />
             <span className="text-ink">
@@ -208,12 +193,22 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
               Dismiss
             </button>
           </>
+        ) : (ledger.status === 'attention' || ledger.status === 'outdated') && repoMode ? (
+          <>
+            <FolderOpen sx={{ fontSize: 16 }} className="text-muted shrink-0" />
+            <span className="text-ink">{ledger.status === 'outdated'
+              ? 'Folder changed · No chat edits to save for these files'
+              : 'Check file differences before writing to the folder'}</span>
+            <button type="button" className="ml-auto text-accent font-semibold" aria-expanded={reviewOpen} onClick={() => setReviewOpen(v => !v)}>
+              {reviewOpen ? 'Close' : 'Show files'}
+            </button>
+          </>
         ) : ledger.status === 'unsaved' && repoMode ? (
           <>
             <FolderOpen sx={{ fontSize: 16 }} className="text-accent shrink-0" />
-            <span className="text-ink">Applied to chat · {ledger.unsavedFiles} not saved to folder</span>
-            <button type="button" className="btn-primary px-2 py-1 text-[11px] ml-auto" onClick={() => { void saveToFolder() }}>
-              Save to folder
+            <span className="text-ink">{ledger.unsavedFiles} file{ledger.unsavedFiles === 1 ? '' : 's'} in chat only</span>
+            <button type="button" disabled={saving || applying} className="btn-primary px-2 py-1 text-[11px] ml-auto disabled:opacity-50" onClick={() => { void saveToFolder() }}>
+              {saving ? 'Saving…' : 'Save to folder'}
             </button>
           </>
         ) : ledger.status === 'flagged' ? (
@@ -243,9 +238,18 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
           </>
         )}
       </div>
-      {reviewOpen && (
+      {reviewOpen && !unmatched && ledger.status !== 'clean' && (
         <ul className="absolute bottom-full left-0 right-0 mb-1 max-h-48 overflow-y-auto rounded-xl border border-border bg-surface shadow-modal z-30 text-[12px]">
-          {ledger.files.map((f) => (
+          {ledger.files.map((f) => {
+            const row = sessionFiles.find(file => file.id === f.fileId)
+            if (ledger.status === 'attention' || ledger.status === 'outdated') {
+              if (!row?.disk_state || row.disk_state === 'applied') return null
+              return <li key={f.filename} className="flex flex-wrap gap-2 items-center justify-between px-3 py-2">
+                <span className="font-mono [overflow-wrap:anywhere]">{f.filename}</span>
+                <FolderFileStatus file={row} />
+              </li>
+            }
+            return (
             <li key={f.filename}>
               <button
                 type="button"
@@ -262,7 +266,8 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
                 )}
               </button>
             </li>
-          ))}
+            )
+          })}
         </ul>
       )}
     </div>

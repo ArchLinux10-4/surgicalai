@@ -278,7 +278,8 @@ def test_stage_apply_drift_undo_and_auto_apply(env):
     drifted = apply_files(session["id"], "user-a", [file_id], force=False)
     assert drifted["conflicts"][0]["reason"] == "drift"
     assert (folder / "app.py").read_text(encoding="utf-8") == "print('disk')\n"
-    forced = apply_files(session["id"], "user-a", [file_id], force=True)
+    forced = apply_files(session["id"], "user-a", [file_id], force=True,
+                         revision=drifted["conflicts"][0]["revision"])
     assert forced["applied"]
     assert (folder / "app.py").read_text(encoding="utf-8") == "print('four')\n"
 

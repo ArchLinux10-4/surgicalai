@@ -1,3 +1,5 @@
+import { FolderFileStatus } from '../FolderFileStatus'
+import { refreshInBackground, useFolderRefresh } from '../../lib/folderFiles'
 /**
  * MobileFilesPanel — session files with status badges.
  * Shows AI-Edited and GitHub sync status per file.
@@ -44,7 +46,9 @@ function relativeTime(dateStr?: string): string {
 }
 
 export function MobileFilesPanel() {
-  const { sessionFiles, setSessionFiles, activeSessions, fileFilter } = useAppStore()
+  const { sessionFiles, removeSessionFile, activeSessions, fileFilter } = useAppStore()
+  const [fileError, setFileError] = useState('')
+  useFolderRefresh(activeSessions, true)
   const counts = fileCounts(sessionFiles)
   const visibleFiles = sessionFiles.filter(f => matchesFileFilter(f, fileFilter))
   // Track which files have applied changes in DB (for AI-Edited badge accuracy)
@@ -71,19 +75,21 @@ export function MobileFilesPanel() {
 
   const removeFile = async (fileId: string, filename: string) => {
     if (!activeSessions) return
+    setFileError('')
     try {
       await api.sessionFiles.delete(activeSessions, fileId)
-      setSessionFiles(sessionFiles.filter(f => f.id !== fileId))
+      if (useAppStore.getState().activeSessions === activeSessions) removeSessionFile(fileId)
       toast.success(`Removed ${filename}`)
-    } catch { toast.error('Remove failed') }
+    } catch { setFileError('Remove failed') }
   }
 
   const downloadFile = async (file: SessionFile) => {
     if (!activeSessions) return
+    setFileError('')
     try {
       const f = await api.sessionFiles.get(activeSessions, file.id)
       saveBlob(new Blob([f.content], { type: 'text/plain' }), file.filename)
-    } catch { toast.error('Download failed') }
+    } catch { setFileError('Download failed') }
   }
 
   // Counts for header summary
@@ -160,7 +166,7 @@ export function MobileFilesPanel() {
           <div className="py-2">
             {visibleFiles.map(file => {
               const ext       = file.filename.split('.').pop()?.toLowerCase() || ''
-              const isEdited  = !!(file.updated_at && file.updated_at !== file.created_at)
+              const isEdited  = !!file.edited
               const status    = syncStatus(file)
               const hasGH     = !!file.github_meta
 
@@ -173,7 +179,7 @@ export function MobileFilesPanel() {
                     <FileIcon ext={ext} />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <p className="text-sm font-medium text-ink truncate">{file.filename}</p>
+                        <p className="text-sm font-medium text-ink min-w-0 [overflow-wrap:anywhere]">{file.filename}</p>
                         {isCreatedFile(file) && <NewBadge compact />}
                       </div>
                       <p className="text-[11px] text-muted/50 mt-0.5">
@@ -211,8 +217,9 @@ export function MobileFilesPanel() {
                   </div>
 
                   {/* Row 2: status badges — only shown when there's something to show */}
-                  {(isEdited || hasGH) && (
+                  {(isEdited || hasGH || file.disk_state) && (
                     <div className="flex items-center gap-1.5 mt-2 ml-12 flex-wrap">
+                      <FolderFileStatus file={file} />
                       {/* AI-Edited badge */}
                       {isEdited && (
                         <span className="flex items-center gap-1 text-[9px] font-medium px-2 py-0.5
@@ -256,8 +263,9 @@ export function MobileFilesPanel() {
       {/* Footer */}
       <div className="flex-shrink-0 px-4 py-3 border-t border-border/50">
         <p className="text-[10px] text-muted/40 text-center">
-          Files are scoped to the current session · Download to save changes
+          {sessionFiles.some(f => f.disk_state) ? 'Folder status is separate from Git. Download makes a copy.' : 'Files are scoped to the current session · Download to save changes'}
         </p>
+        {fileError && <p role="alert" className="text-xs text-danger">{fileError}</p>}
       </div>
 
       {datalabFile && activeSessions && (
@@ -266,7 +274,7 @@ export function MobileFilesPanel() {
           file={datalabFile}
           onClose={() => setDatalabFile(null)}
           onTransformed={() => {
-            api.sessionFiles.list(activeSessions).then(setSessionFiles).catch(() => {})
+            refreshInBackground(activeSessions)
             setDatalabFile(null)
           }}
         />
@@ -277,7 +285,7 @@ export function MobileFilesPanel() {
           onClose={() => setShowCommitModal(false)}
           onSuccess={() => {
             setShowCommitModal(false)
-            if (activeSessions) api.sessionFiles.list(activeSessions).then(setSessionFiles).catch(() => {})
+            if (activeSessions) refreshInBackground(activeSessions)
           }}
         />
       )}

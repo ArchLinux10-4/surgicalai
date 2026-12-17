@@ -1,3 +1,4 @@
+import { refreshInBackground } from '../../lib/folderFiles'
 /**
  * MobileChatPanel — full-screen chat for mobile.
  * Mirrors ChatPanel.tsx logic exactly — same API calls, same store, same streaming.
@@ -831,13 +832,7 @@ export function MobileChatPanel() {
       creditPausePollRef.current = null
     }
     if (activeSessions) {
-      // A first upload can finish while the initial (empty) list is in flight.
-      // Never replace newer composer state with that earlier snapshot.
-      const initialFiles = useAppStore.getState().sessionFiles
-      api.sessionFiles.list(activeSessions).then(files => {
-        const state = useAppStore.getState()
-        if (state.activeSessions === activeSessions && state.sessionFiles === initialFiles) setSessionFiles(files)
-      }).catch(() => {})
+      refreshInBackground(activeSessions)
       // Rehydrate any active Anthropic credit-pause (same API as desktop).
       api.chat.getCreditPause(activeSessions)
         .then((resp) => {
@@ -1117,7 +1112,7 @@ export function MobileChatPanel() {
         created_at: new Date().toISOString(),
         _tools: taskId ? snapshotTaskTools(sessionId, taskId) : undefined,
       })
-      api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {})
+      refreshInBackground(sessionId)
     }
 
     const handleTaskEvent = (event: any) => {
@@ -1145,7 +1140,7 @@ export function MobileChatPanel() {
       setAgentPhase('complete')
       if (isFirst) autoName()
       else api.chat.getSessions().then(setSessions).catch(() => {})
-      api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {})
+      refreshInBackground(sessionId)
     }
 
     const runTaskQueue = (sid: string, runId: string, tasks: any[]) => {
@@ -1302,7 +1297,7 @@ export function MobileChatPanel() {
         } as any)
         if (isFirst) autoName()
         else api.chat.getSessions().then(setSessions).catch(() => {})
-        api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {})
+        refreshInBackground(sessionId)
       },
       (fullText) => {
         // Planning stream closed — if a task run was planned, execute tasks
@@ -1349,7 +1344,7 @@ export function MobileChatPanel() {
         }
         if (isFirst) autoName()
         else api.chat.getSessions().then(setSessions).catch(() => {})
-        api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {})
+        refreshInBackground(sessionId)
       },
       (err) => {
         // Preserve whatever was streamed before the connection error — same
@@ -1724,7 +1719,7 @@ export function MobileChatPanel() {
     const finish = () => {
       stopStream()
       setAgentPhase('complete')
-      api.sessionFiles.list(sid).then(setSessionFiles).catch(() => {})
+      refreshInBackground(sid)
       api.chat.getSessions().then(setSessions).catch(() => {})
     }
     const runNext = () => {
@@ -1798,7 +1793,7 @@ export function MobileChatPanel() {
             created_at: new Date().toISOString(),
             _tools: snapshotTaskTools(sid, t.id),
           })
-          api.sessionFiles.list(sid).then(setSessionFiles).catch(() => {})
+          refreshInBackground(sid)
         },
         reconcileOnClose,
         (err) => { streamErr = err },
@@ -1904,7 +1899,7 @@ export function MobileChatPanel() {
           created_at: new Date().toISOString(),
           _tools,
         } as any)
-        api.sessionFiles.list(sid).then(setSessionFiles).catch(() => {})
+        refreshInBackground(sid)
         setCreditPause(null)
       },
       () => {

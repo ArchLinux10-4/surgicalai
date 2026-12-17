@@ -495,6 +495,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const entry = activeSessions ? state.streamingSessions[activeSessions] : null
     return {
       activeSessions,
+      ...(activeSessions !== state.activeSessions ? { sessionFiles: [], messages: [] } : {}),
       isStreaming: entry?.isStreaming ?? false,
       streamingMessage: entry?.streamingMessage ?? '',
       streamProgress: entry?.streamProgress ?? '',
@@ -803,8 +804,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   setImpactAnalysis: (impactAnalysis) => set({ impactAnalysis }),
 
   sessionFiles: [],
-  setSessionFiles: (sessionFiles) => set({ sessionFiles }),
-  addSessionFile: (file) => set((state) => ({ sessionFiles: [...state.sessionFiles.filter(f => f.filename !== file.filename), file] })),
+  setSessionFiles: (sessionFiles) => set(state => sessionFiles.some(f => f.session_id && f.session_id !== state.activeSessions) ? state : { sessionFiles }),
+  addSessionFile: (file) => set((state) => file.session_id && file.session_id !== state.activeSessions ? state : ({ sessionFiles: [...state.sessionFiles.filter(f => f.filename !== file.filename), file] })),
   removeSessionFile: (fileId) => set((state) => ({ sessionFiles: state.sessionFiles.filter(f => f.id !== fileId) })),
   fileFilter: 'all',
   setFileFilter: (fileFilter) => set({ fileFilter }),

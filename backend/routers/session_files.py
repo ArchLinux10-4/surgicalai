@@ -402,6 +402,11 @@ def upload_session_file(session_id: str, body: dict, request: Request):
         raise
 
 
+def _has_folder(session_id: str) -> bool:
+    from services.repositories import repository_for_session
+    return repository_for_session(session_id) is not None
+
+
 def _upload_session_file_impl(session_id: str, body: dict):
     filename = body.get("filename", "untitled")
     raw_content = body.get("content", "")
@@ -483,16 +488,22 @@ def _upload_session_file_impl(session_id: str, body: dict):
 
     with get_db_ctx() as conn:
         existing = conn.execute(
-            "SELECT id, updated_at FROM session_files WHERE session_id = ? AND filename = ?",
+            "SELECT id, updated_at, repo_path, content FROM session_files WHERE session_id = ? AND filename = ?",
             (session_id, filename)
         ).fetchone()
         replaced = existing is not None
 
         if existing:
+            if existing["repo_path"] or (origin == "created" and _has_folder(session_id)):
+                if origin == "created" and existing["content"] == content:
+                    return dict(conn.execute("SELECT id, session_id, filename, language, lines, symbol_count, "
+                                             "file_type, origin, updated_at FROM session_files WHERE id = ?",
+                                             (existing["id"],)).fetchone())
+                raise HTTPException(status_code=409, detail="File already exists in this chat. Review it as an edit instead.")
             file_id = existing["id"] if hasattr(existing, "__getitem__") else existing[0]
             row_updated_at = existing["updated_at"] if hasattr(existing, "__getitem__") else existing[1]
             result = conn.execute(
-                "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, file_type = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND updated_at = ?",
+                "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, file_type = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND updated_at = ? AND COALESCE(repo_path, '') = ''",
                 (content, language, lines, symbol_count, file_type, file_id, row_updated_at)
             )
             if result.rowcount == 0:
@@ -509,9 +520,9 @@ def _upload_session_file_impl(session_id: str, body: dict):
     # AI-created file in an Open Folder chat: bind it to the folder so Apply writes it.
     if origin == "created":
         try:
-            from services.repo_apply import bind_created_file, maybe_auto_apply
-            if bind_created_file(session_id, file_id, filename):
-                maybe_auto_apply(session_id, file_id)
+            from services.repo_apply import bind_created_file, maybe_auto_apply, content_sha
+            if not replaced and bind_created_file(session_id, file_id, filename):
+                maybe_auto_apply(session_id, file_id, content_sha(content))
         except Exception as _bind_exc:  # noqa: BLE001
             logger.warning(f"[upload-json] created-file bind skipped: {_bind_exc}")
 
@@ -648,7 +659,7 @@ async def _upload_session_file_multipart_impl(
 
     with get_db_ctx() as conn:
         existing = conn.execute(
-            "SELECT id, updated_at FROM session_files WHERE session_id = ? AND filename = ?",
+            "SELECT id, updated_at, repo_path, content FROM session_files WHERE session_id = ? AND filename = ?",
             (session_id, actual_filename)
         ).fetchone()
         replaced = existing is not None
@@ -657,7 +668,7 @@ async def _upload_session_file_multipart_impl(
             file_id = existing["id"] if hasattr(existing, "__getitem__") else existing[0]
             row_updated_at = existing["updated_at"] if hasattr(existing, "__getitem__") else existing[1]
             result = conn.execute(
-                "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, file_type = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND updated_at = ?",
+                "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, file_type = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND updated_at = ? AND COALESCE(repo_path, '') = ''",
                 (content, language, lines, symbol_count, file_type, file_id, row_updated_at)
             )
             if result.rowcount == 0:
@@ -709,7 +720,7 @@ def list_session_files(session_id: str, request: Request):
     except Exception:
         annotated = rows
         for item in annotated:
-            item["disk_state"] = None
+            item["disk_state"] = "unavailable" if item.get("repo_path") else None
     for item in annotated:
         item.pop("content", None)
     return annotated
@@ -754,16 +765,21 @@ def get_session_file(session_id: str, file_id: str, request: Request):
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="File not found")
-    return dict(row)
+    result = dict(row)
+    if result.get("repo_path"):
+        from services.repo_apply import content_sha
+        result["content_sha"] = content_sha(result["content"])
+    return result
 
 
 def _update_session_file_impl(
-    session_id: str, file_id: str, new_content: str, label: str = "Edit applied",
+    session_id: str, file_id: str, new_content: str, label: str = "Edit applied", *, expected_sha: str | None = None,
+    applied_ids: list[str] | None = None, single_change: dict | None = None,
 ) -> dict:
     """Persist new content with version snapshot and optimistic concurrency."""
     with get_db_ctx() as conn:
         row = conn.execute(
-            "SELECT content, filename, updated_at FROM session_files WHERE id = ? AND session_id = ?",
+            "SELECT content, filename, updated_at, repo_path, base_sha FROM session_files WHERE id = ? AND session_id = ?",
             (file_id, session_id),
         ).fetchone()
         if not row:
@@ -777,6 +793,9 @@ def _update_session_file_impl(
         else:
             prev_content, filename, row_updated_at = row[0], row[1], row[2]
 
+        from services.repo_apply import content_sha
+        if row["repo_path"] and (row['repo_path'] != filename or expected_sha != content_sha(prev_content)):
+            raise HTTPException(status_code=409, detail="Chat file changed or is unverified. Refresh and review before applying.")
         lines = len(new_content.splitlines())
         try:
             smap = parser.parse(new_content, filename)
@@ -788,6 +807,18 @@ def _update_session_file_impl(
         prev_content = _sanitize_for_postgres(prev_content)
 
         prev_lines = len(prev_content.splitlines()) if prev_content else 0
+        # A pull or an external editor can have saved exactly the chat text.
+        # Establish that common base before replacing the chat copy, never on
+        # a metadata GET, and never adopt a different version from disk.
+        if row["repo_path"]:
+            from services.repo_apply import disk_state_for, repository_for_session
+            previous_hash = content_sha(prev_content)
+            if previous_hash != row["base_sha"]:
+                repo = repository_for_session(session_id) or {}
+                if disk_state_for(row["repo_path"], repo.get("root_path"), prev_content, row["base_sha"]) == "applied":
+                    conn.execute("UPDATE session_files SET base_sha = ? WHERE id = ? AND session_id = ? "
+                                 "AND content = ? AND COALESCE(base_sha, '') = ?",
+                                 (previous_hash, file_id, session_id, prev_content, row["base_sha"] or ""))
         try:
             prev_smap = parser.parse(prev_content or "", filename)
             prev_symbol_count = len(prev_smap.symbols)
@@ -801,8 +832,8 @@ def _update_session_file_impl(
         result = conn.execute(
             "UPDATE session_files SET content = ?, previous_content = ?, lines = ?, "
             "symbol_count = ?, edited = 1, updated_at = CURRENT_TIMESTAMP "
-            "WHERE id = ? AND session_id = ? AND updated_at = ?",
-            (new_content, prev_content, lines, symbol_count, file_id, session_id, row_updated_at),
+            "WHERE id = ? AND session_id = ? AND updated_at = ? AND content = ?",
+            (new_content, prev_content, lines, symbol_count, file_id, session_id, row_updated_at, prev_content),
         )
         if result.rowcount == 0:
             _dlog("session_file_update_conflict", session_id=session_id[:8] if session_id else None, file_id=file_id)
@@ -810,11 +841,34 @@ def _update_session_file_impl(
                 status_code=409,
                 detail="File was modified concurrently — please retry with fresh content",
             )
+        if row['repo_path'] and applied_ids:
+            # A successful compute is not a save. Commit acknowledgements
+            # with this exact session revision, never before its guarded PUT.
+            from routers.surgical import _ensure_applied
+            _ensure_applied(conn)
+            conn.executemany(
+                'INSERT OR IGNORE INTO applied_changes (session_id, change_id) VALUES (?, ?)',
+                [(session_id, cid) for cid in applied_ids],
+            )
+            if single_change:
+                from models.schemas import SurgicalChange
+                try:
+                    change = SurgicalChange(**single_change)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail='Invalid edit history') from exc
+                if applied_ids != [change.id]:
+                    raise HTTPException(status_code=400, detail='Edit history does not match the saved change')
+                conn.execute(
+                    'INSERT OR IGNORE INTO change_history '
+                    '(id, session_id, file_path, symbol_path, original_code, new_code, applied) VALUES (?, ?, ?, ?, ?, ?, 1)',
+                    (change.id, session_id, filename, change.symbol.full_path or change.symbol.name or '',
+                     change.original_code, change.new_code),
+                )
         conn.commit()
     written_to_disk = False
     try:
         from services.repo_apply import maybe_auto_apply
-        auto = maybe_auto_apply(session_id, file_id) or {}
+        auto = maybe_auto_apply(session_id, file_id, content_sha(new_content)) or {}
         written_to_disk = bool(auto.get("ran") and auto.get("applied"))
     except Exception:
         written_to_disk = False
@@ -843,7 +897,11 @@ def update_session_file(session_id: str, file_id: str, body: dict, request: Requ
     require_session_access_from_request(session_id, request)
     new_content = body.get("content", "")
     label = body.get("label") or "Edit applied"
-    return _update_session_file_impl(session_id, file_id, new_content, label=label)
+    ids = body.get('applied_ids', [])
+    if not isinstance(ids, list) or not all(isinstance(cid, str) and cid for cid in ids):
+        raise HTTPException(status_code=400, detail='Expected change identifiers')
+    return _update_session_file_impl(session_id, file_id, new_content, label=label, expected_sha=body.get("expected_sha"),
+                                     applied_ids=ids, single_change=body.get('single_change'))
 
 
 def _restore_content(conn, session_id: str, file_id: str, target_content: str,
@@ -873,8 +931,8 @@ def _restore_content(conn, session_id: str, file_id: str, target_content: str,
                        current_symbol_count, label=restore_label)
 
     result = conn.execute(
-        "UPDATE session_files SET content = ?, previous_content = ?, lines = ?, symbol_count = ?, edited = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND session_id = ? AND updated_at = ?",
-        (target_content, current_content, lines, symbol_count, file_id, session_id, row_updated_at)
+        "UPDATE session_files SET content = ?, previous_content = ?, lines = ?, symbol_count = ?, edited = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND session_id = ? AND updated_at = ? AND content = ?",
+        (target_content, current_content, lines, symbol_count, file_id, session_id, row_updated_at, current_content)
     )
     if result.rowcount == 0:
         _dlog("session_file_restore_conflict", session_id=session_id[:8] if session_id else None, file_id=file_id)
@@ -1266,7 +1324,7 @@ def restore_session_file_version(session_id: str, file_id: str, version_id: str,
             current_content, filename, row_updated_at = file_row[0], file_row[1], file_row[2]
 
         version_row = conn.execute(
-            "SELECT content FROM session_file_versions WHERE id = ? AND file_id = ? AND session_id = ?",
+            "SELECT content, label FROM session_file_versions WHERE id = ? AND file_id = ? AND session_id = ?",
             (version_id, file_id, session_id)
         ).fetchone()
         if not version_row:
@@ -1282,8 +1340,10 @@ def restore_session_file_version(session_id: str, file_id: str, version_id: str,
         conn.commit()
     disk = "skipped"
     try:
-        from services.repo_apply import sync_undo_to_disk
-        disk = sync_undo_to_disk(session_id, file_id, current_content)
+        from services.repo_apply import sync_undo_to_disk, content_sha
+        # A reload did not write the folder; reversing it must not either.
+        if version_row["label"] != "Before folder reload":
+            disk = sync_undo_to_disk(session_id, file_id, current_content, content_sha(target_content))
     except Exception:
         disk = "skipped"
     _dlog("session_file_version_restored", session_id=session_id[:8] if session_id else None,
@@ -1316,7 +1376,7 @@ def undo_session_file(session_id: str, file_id: str, request: Request):
             current_content, filename, row_updated_at = file_row[0], file_row[1], file_row[2]
 
         latest_version = conn.execute(
-            "SELECT id, content FROM session_file_versions WHERE file_id = ? AND session_id = ? "
+            "SELECT id, content, label FROM session_file_versions WHERE file_id = ? AND session_id = ? "
             "ORDER BY created_at DESC LIMIT 1",
             (file_id, session_id)
         ).fetchone()
@@ -1336,8 +1396,10 @@ def undo_session_file(session_id: str, file_id: str, request: Request):
         conn.commit()
     disk = "skipped"
     try:
-        from services.repo_apply import sync_undo_to_disk
-        disk = sync_undo_to_disk(session_id, file_id, current_content)
+        from services.repo_apply import sync_undo_to_disk, content_sha
+        # A reload did not write the folder; reversing it must not either.
+        if latest_version["label"] != "Before folder reload":
+            disk = sync_undo_to_disk(session_id, file_id, current_content, content_sha(target_content))
     except Exception:
         disk = "skipped"
     _dlog("session_file_undo_ok", session_id=session_id[:8] if session_id else None, file_id=file_id, lines=lines)
@@ -1357,6 +1419,51 @@ def delete_session_file(session_id: str, file_id: str, request: Request):
     return {"ok": True}
 
 
+@router.post("/{session_id}/files/{file_id}/reload-folder")
+def reload_folder_file(session_id: str, file_id: str, request: Request):
+    """Refresh only an unchanged session snapshot. Never write the folder."""
+    require_session_access_from_request(session_id, request)
+    from services.repositories import repository_for_session
+    from services.repo_apply import STAGE_MAX_BYTES, content_sha, _count_symbols
+    from services.folder_write import folder_path, read_text
+    repo = repository_for_session(session_id)
+    if not repo or repo.get("missing"):
+        raise HTTPException(status_code=404, detail="Folder not available")
+    if repo.get("user_id") and repo["user_id"] != getattr(request.state, "user_id", ""):
+        raise HTTPException(status_code=403, detail="Not your repository")
+    with get_db_ctx() as conn:
+        row = conn.execute("SELECT content, base_sha, repo_path, lines, symbol_count FROM session_files "
+                           "WHERE session_id = ? AND id = ? AND filename = repo_path", (session_id, file_id)).fetchone()
+        if not row or not row["repo_path"]:
+            raise HTTPException(status_code=404, detail="Folder file not found")
+        if content_sha(row["content"]) != row["base_sha"]:
+            raise HTTPException(status_code=409, detail="Chat edits exist. Nothing was reloaded.")
+        path = folder_path(repo["root_path"], row["repo_path"])
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="File not available in this folder")
+        try:
+            if path.stat().st_size > STAGE_MAX_BYTES:
+                raise HTTPException(status_code=413, detail="File is over 1MB")
+            text = read_text(path)
+        except (ValueError, OSError):
+            raise HTTPException(status_code=409, detail="Cannot read this file as text")
+        if text == row["content"]:
+            return {"ok": True}
+        updated = conn.execute(
+            "UPDATE session_files SET content = ?, base_sha = ?, lines = ?, symbol_count = ?, "
+            "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND session_id = ? AND repo_path = ? "
+            "AND base_sha = ? AND content = ?",
+            (text, content_sha(text), len(text.splitlines()), _count_symbols(text, row["repo_path"]),
+             file_id, session_id, row["repo_path"], row["base_sha"], row["content"]),
+        )
+        if not updated.rowcount:
+            raise HTTPException(status_code=409, detail="Chat changed. Nothing was reloaded.")
+        _snapshot_version(conn, session_id, file_id, row["content"], row["lines"], row["symbol_count"],
+                          label="Before folder reload")
+        conn.commit()
+    return {"ok": True}
+
+
 @router.post("/{session_id}/files/apply")
 def apply_repo_files(session_id: str, request: Request, body: dict = None):
     """Write staged session files to the open folder. Drift returns a conflict."""
@@ -1367,7 +1474,16 @@ def apply_repo_files(session_id: str, request: Request, body: dict = None):
         raise HTTPException(status_code=400, detail="file_ids must be a list")
     from services.repo_apply import apply_files
     user_id = getattr(request.state, "user_id", "") or ""
-    return apply_files(session_id, user_id, file_ids, force=bool(body.get("force")))
+    if file_ids is not None and not all(isinstance(fid, str) and fid for fid in file_ids):
+        raise HTTPException(status_code=400, detail="Expected file identifiers")
+    revisions = body.get("revisions")
+    if revisions is not None and not isinstance(revisions, dict):
+        raise HTTPException(status_code=400, detail="Expected per-file revisions")
+    # Never expand an omitted selection to the entire chat. Older clients
+    # without revision tokens can inspect conflicts, but cannot write blind.
+    force = body.get('force') is True
+    return apply_files(session_id, user_id, file_ids or [], force=force,
+                       revision=body.get("revision") or "", revisions=revisions if force else (revisions or {}))
 
 
 @router.post("/{session_id}/files/import-folder")
@@ -1403,8 +1519,10 @@ def import_folder(session_id: str, request: Request, body: dict = None):
     requested_path = (body.get("path") or "").strip()
     session_repo = repository_for_session(session_id)
     repo_root = ""
-    if session_repo and session_repo.get("root_path") and not session_repo.get("missing"):
-        repo_root = os.path.realpath(session_repo["root_path"])
+    if session_repo:
+        repo_root = session_repo.get('root_path') or ''
+        if session_repo.get('missing') or not repo_root or repo_root != os.path.realpath(repo_root):
+            raise HTTPException(status_code=409, detail='Open folder unavailable or redirected; reopen it before importing.')
         workspace = repo_root
         target = resolve_inside(repo_root, requested_path) if requested_path else Path(repo_root)
     else:
@@ -1438,12 +1556,16 @@ def import_folder(session_id: str, request: Request, body: dict = None):
         ).fetchone()[0]
         existing_rows = {}
         for r in conn.execute(
-            "SELECT filename, id, edited FROM session_files WHERE session_id = ?", (session_id,)
+            "SELECT filename, id, edited, repo_path, base_sha, content FROM session_files WHERE session_id = ?", (session_id,)
         ).fetchall():
             fname = r["filename"] if hasattr(r, "__getitem__") else r[0]
             fid = r["id"] if hasattr(r, "__getitem__") else r[1]
             fedited = r["edited"] if hasattr(r, "__getitem__") else r[2]
-            existing_rows[fname] = (fid, fedited)
+            # An import cannot turn an unrelated attachment (including a
+            # spreadsheet draft or GitHub copy) into a local write target.
+            protected = fedited or (r['repo_path'] or '') != (fname if repo_root else '') or (
+                repo_root and content_sha(r['content']) != r['base_sha'])
+            existing_rows[fname] = (fid, protected, r["content"])
 
         for path in candidates:
             try:
@@ -1452,7 +1574,11 @@ def import_folder(session_id: str, request: Request, body: dict = None):
                 rel_name = path.name
 
             try:
-                raw_bytes = path.read_bytes()
+                if repo_root:
+                    from services.folder_write import folder_path, read_text
+                    raw_bytes = read_text(folder_path(repo_root, rel_name)).encode("utf-8")
+                else:
+                    raw_bytes = path.read_bytes()
             except Exception as e:
                 failed.append({"filename": rel_name, "reason": str(e)})
                 continue
@@ -1494,17 +1620,26 @@ def import_folder(session_id: str, request: Request, body: dict = None):
             if rel_name in existing_rows:
                 file_id = existing_rows[rel_name][0]
                 if repo_root:
-                    conn.execute(
+                    changed = conn.execute(
                         "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, "
-                        "file_type = 'code', repo_path = ?, base_sha = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                        (content, language, lines, symbol_count, tracked_path, tracked_sha, file_id)
+                        "file_type = 'code', repo_path = ?, base_sha = ?, updated_at = CURRENT_TIMESTAMP "
+                        "WHERE id = ? AND content = ? AND edited = 0 AND repo_path = ? AND base_sha = ?",
+                        (content, language, lines, symbol_count, tracked_path, tracked_sha, file_id,
+                         existing_rows[rel_name][2], tracked_path, content_sha(existing_rows[rel_name][2]))
                     )
+                    if not changed.rowcount:
+                        skipped_edited.append(rel_name)
+                        continue
                 else:
-                    conn.execute(
+                    changed = conn.execute(
                         "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, "
-                        "file_type = 'code', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                        (content, language, lines, symbol_count, file_id)
+                        "file_type = 'code', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND content = ? "
+                        "AND COALESCE(repo_path, '') = '' AND edited = 0",
+                        (content, language, lines, symbol_count, file_id, existing_rows[rel_name][2])
                     )
+                    if not changed.rowcount:
+                        skipped_edited.append(rel_name)
+                        continue
             else:
                 file_id = str(uuid.uuid4())
                 conn.execute(

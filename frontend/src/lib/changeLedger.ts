@@ -1,4 +1,6 @@
+import type { FolderState } from '../types/index.ts'
 import { splitPendingChanges } from './diffChange.ts'
+import { hasMatchingFolderPath, resolveChangeFile } from './fileIdentity.ts'
 
 export type FileLedger = {
   filename: string
@@ -7,51 +9,46 @@ export type FileLedger = {
   clean: any[]
   flagged: any[]
   appliedCount: number
-  disk: 'pending' | 'applied' | 'conflict' | 'missing' | null
+  disk: FolderState | null
 }
 
-export type LedgerStatus = 'none' | 'review' | 'flagged' | 'unsaved' | 'clean'
+export type LedgerStatus = 'none' | 'review' | 'flagged' | 'unsaved' | 'attention' | 'outdated' | 'clean'
 
 export type Ledger = {
   files: FileLedger[]
   cleanChanges: number
   flaggedChanges: number
   unsavedFiles: number
+  pendingIds: string[]
   status: LedgerStatus
 }
 
-function diskOf(
-  filename: string,
-  fileId: string,
-  sessionFiles: { id: string; filename: string; disk_state?: string | null }[],
-): FileLedger['disk'] {
-  const byId = sessionFiles.find((f) => f.id === fileId)
-  const row = byId || sessionFiles.find((f) => f.filename === filename)
+function diskOf(row?: {disk_state?: string | null}): FileLedger['disk'] {
   if (!row?.disk_state) return null
   const d = row.disk_state
-  if (d === 'pending' || d === 'applied' || d === 'conflict' || d === 'missing') return d
+  if (d === 'pending' || d === 'applied' || d === 'conflict' || d === 'missing' || d === 'outdated' || d === 'removed' || d === 'unavailable') return d
   return null
 }
 
 export function buildChangeLedger(i: {
-  messages: { id: string; message_type?: string; surgical_data?: string }[]
+  messages: { id: string; session_id?: string; message_type?: string; surgical_data?: string }[]
   appliedIds: Set<string>
   sessionId: string
-  sessionFiles: { id: string; filename: string; disk_state?: string | null }[]
+  sessionFiles: { id: string; session_id?: string; filename: string; repo_path?: string | null; disk_state?: string | null }[]
 }): Ledger {
   const pendingMessages = i.messages.filter(
-    (m) => (m.message_type === 'natural_result' || m.message_type === 'surgical_result') && m.surgical_data,
+    (m) => (!m.session_id || m.session_id === i.sessionId) && (m.message_type === 'natural_result' || m.message_type === 'surgical_result') && m.surgical_data,
   )
   if (!pendingMessages.length) {
-    return { files: [], cleanChanges: 0, flaggedChanges: 0, unsavedFiles: 0, status: 'none' }
+    return { files: [], cleanChanges: 0, flaggedChanges: 0, unsavedFiles: 0, pendingIds: [], status: 'none' }
   }
 
   const latestByFile = new Map<string, string>()
   for (const msg of pendingMessages) {
     try {
       const parsed = JSON.parse(msg.surgical_data!)
-      for (const fileData of Object.values(parsed.changes_by_file || {}) as any[]) {
-        const name = fileData?.filename
+      for (const [key, fileData] of Object.entries(parsed.changes_by_file || {}) as [string, any][]) {
+        const name = fileData?.filename || key
         if (name) latestByFile.set(name, msg.id)
       }
     } catch { /* noop */ }
@@ -60,7 +57,6 @@ export function buildChangeLedger(i: {
   const files: FileLedger[] = []
   let cleanChanges = 0
   let flaggedChanges = 0
-  let unsavedFiles = 0
   const seenFiles = new Set<string>()
 
   for (const msg of pendingMessages) {
@@ -75,12 +71,12 @@ export function buildChangeLedger(i: {
       const name = fd?.filename || fname
       if (!name || latestByFile.get(name) !== msg.id || seenFiles.has(name)) continue
       seenFiles.add(name)
-      const fileId =
-        fd.file_id || i.sessionFiles.find((f) => f.filename === name)?.id || ''
+      const row = resolveChangeFile(i.sessionFiles, i.sessionId, fname, fd || {})
+      const fileId = row?.id || ''
       const { clean, flagged } = splitPendingChanges(fd?.changes || [], i.appliedIds, i.sessionId)
       const allChanges = fd?.changes || []
       const appliedCount = allChanges.filter((c: any) => c?.id && i.appliedIds.has(c.id)).length
-      const disk = diskOf(name, fileId, i.sessionFiles)
+      const disk = diskOf(row)
       files.push({
         filename: name,
         fileId,
@@ -92,25 +88,21 @@ export function buildChangeLedger(i: {
       })
       cleanChanges += clean.length
       flaggedChanges += flagged.length
-      if (disk === 'pending' || disk === 'conflict' || disk === 'missing') {
-        if (clean.length === 0 && flagged.length === 0 && appliedCount > 0) unsavedFiles += 1
-        else if (clean.length === 0 && flagged.length === 0) unsavedFiles += 1
-      }
     }
   }
 
-  // unsaved: applied to session but disk not matching
-  unsavedFiles = files.filter((f) => {
-    if (f.clean.length > 0 || f.flagged.length > 0) return false
-    if (f.appliedCount === 0 && f.disk !== 'pending') return false
-    return f.disk === 'pending' || f.disk === 'conflict' || f.disk === 'missing'
-  }).length
-
+  // Never expand a bulk save to other files in the session. The Files panel
+  // owns those; don't show a green all-clear while they still need attention.
+  const pendingIds = files.filter(f => f.disk === 'pending' && f.fileId && !f.clean.length && !f.flagged.length).map(f => f.fileId)
+  const unsavedFiles = pendingIds.length
   let status: LedgerStatus = 'none'
   if (cleanChanges > 0) status = 'review'
   else if (flaggedChanges > 0) status = 'flagged'
+  else if (files.some(f => !f.fileId)) status = 'attention'
   else if (unsavedFiles > 0) status = 'unsaved'
-  else if (files.length > 0) status = 'clean'
+  else if (files.some(f => f.disk === 'conflict' || f.disk === 'missing' || f.disk === 'unavailable')) status = 'attention'
+  else if (files.some(f => f.disk === 'outdated' || f.disk === 'removed')) status = 'outdated'
+  else if (files.length > 0 && !i.sessionFiles.some(f => (!f.session_id || f.session_id === i.sessionId) && (!hasMatchingFolderPath(f) || ((f.repo_path || f.disk_state) && f.disk_state !== 'applied')))) status = 'clean'
 
-  return { files, cleanChanges, flaggedChanges, unsavedFiles, status }
+  return { files, cleanChanges, flaggedChanges, unsavedFiles, pendingIds, status }
 }

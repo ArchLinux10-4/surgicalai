@@ -19,7 +19,7 @@ function file(partial: Partial<SessionFile> & Pick<SessionFile, 'id' | 'filename
   }
 }
 
-test('a file present only in the latest result is edited and not saved', () => {
+test('proposals retain counts without fabricating edits or a disk state', () => {
   const messages = [{
     surgical_data: JSON.stringify({
       changes_by_file: {
@@ -39,13 +39,13 @@ test('a file present only in the latest result is edited and not saved', () => {
   const edited = listed.find(row => row.filename === 'gpt_matching.py')
   const untouched = listed.find(row => row.filename === 'login.html')
   const created = listed.find(row => row.filename === 'test_openai_models.py')
-  assert.equal(edited!.edited, 1)
-  assert.equal(edited!.disk_state, 'pending')
+  assert.equal(edited!.edited, 0)
+  assert.equal(edited!.disk_state, 'applied')
   assert.equal(staged.get('gpt_matching.py')?.added, 1)
   assert.equal(staged.get('gpt_matching.py')?.removed, 1)
   assert.equal(untouched!.disk_state, 'applied')
   assert.equal(untouched!.edited, 0)
-  assert.equal(created!.disk_state, 'pending')
-  assert.equal(created!.edited, 1)
-  assert.equal(listed.filter(row => row.edited).length, 2)
+  assert.equal(created!.disk_state, null)
+  assert.equal(created!.edited, 0)
+  assert.equal(listed.filter(row => row.edited).length, 0)
 })

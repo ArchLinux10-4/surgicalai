@@ -60,6 +60,7 @@ def test_oversize_planned_file_is_reported_not_staged(tmp_path, monkeypatch):
             "INSERT INTO repositories (id, user_id, name, root_path) VALUES (?, ?, ?, ?)",
             ("repo-ov", "user-a", "proj", str(folder)),
         )
+        conn.execute("UPDATE chat_sessions SET repository_id = ? WHERE id = ?", ("repo-ov", sid))
         conn.commit()
     repo = {"id": "repo-ov", "root_path": str(folder), "user_id": "user-a"}
     staged = stage_planned_files(sid, "user-a", repo, ["app.py", "big.py"])
@@ -102,6 +103,7 @@ def test_stage_planned_file_from_the_open_folder(tmp_path, monkeypatch):
             "INSERT INTO repositories (id, user_id, name, root_path) VALUES (?, ?, ?, ?)",
             ("repo-1", "user-a", "proj", str(folder)),
         )
+        conn.execute("UPDATE chat_sessions SET repository_id = ? WHERE id = ?", ("repo-1", sid))
         conn.commit()
     repo = {"id": "repo-1", "root_path": str(folder), "user_id": "user-a"}
     staged = stage_planned_files(sid, "user-a", repo, ["app.py", "missing.py"])
