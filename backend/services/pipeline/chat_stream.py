@@ -998,6 +998,7 @@ async def run_chat_stream(
         "max_rounds": _ASK_PLAN_MAX_ROUNDS,
     }
     _ask_plan_built = build_ask_plan_system_and_messages(
+        mode=mode,
         messages=messages,
         chat_model=chat_model,
         session_files=session_files,

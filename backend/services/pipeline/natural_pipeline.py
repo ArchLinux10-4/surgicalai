@@ -2121,6 +2121,8 @@ async def run_natural_pipeline_stream(
             session_files=session_files,
             file_statuses=_file_statuses,
             for_claude=_natural_use_claude,
+            plan_session_id="" if is_agent_task or _plan_build else session_id,
+            user_id=user_id,
         )
 
         # ── Stream model's response ───────────────────────────────────────
@@ -6687,7 +6689,26 @@ async def run_natural_pipeline_stream(
                     _create_reason = ""
                     _step_stream = None
                     try:
-                        if aclient is None:
+                        if (aclient is None and _plan_build and plan_item.get("action") == "create"
+                                and (_is_grok_model(arch_model) or _is_gpt_model(arch_model))):
+                            # Same providers and opt-outs as the edit-step fallbacks.
+                            if _is_grok_model(arch_model):
+                                from services.grok_correction import retry_truncated_newfile_grok as write_file
+                                worker = arch_model
+                                client = _get_client_for_model(worker, user_id, session_id=session_id)
+                            else:
+                                from services.gpt_correction import retry_truncated_newfile_gpt as write_file
+                                worker = model_for("qa_correction_openai")
+                                client = _get_client(user_id)
+                            remaining = PIPELINE_DEADLINE_S - _pipeline_elapsed()
+                            async with asyncio.timeout(max(5.0, min(_step_cap, remaining))):
+                                _created = await write_file(
+                                    client, worker, p_filename,
+                                    f"{user_request}\n\nCurrent step: {p_description}",
+                                    _chat_create, _dlog, get_setting=get_setting,
+                                    session_id=session_id, user_id=user_id,
+                                )
+                        elif aclient is None:
                             _create_reason = (
                                 f"Could not create {p_filename}. "
                                 "No model was available for a new file."

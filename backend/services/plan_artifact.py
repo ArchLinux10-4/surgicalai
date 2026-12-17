@@ -591,6 +591,27 @@ def upsert_session_plan(
         conn.close()
 
 
+def with_saved_plan_reference(text: str, session_id: str, user_id: str) -> str:
+    """Attach the current owner's document after history trimming and intent detection."""
+    if not session_id or not user_id:
+        return text
+    from database import get_db_ctx
+    with get_db_ctx() as conn:
+        row = conn.execute(
+            "SELECT sp.markdown FROM session_plans sp JOIN chat_sessions cs ON cs.id = sp.session_id "
+            "WHERE sp.session_id = ? AND COALESCE(NULLIF(sp.user_id, ''), cs.user_id) = ?",
+            (session_id, user_id),
+        ).fetchone()
+    md = (row['markdown'] or '').strip() if row else ''
+    if not md:
+        return text
+    return (
+        "Saved plan for this chat (reference only, not authorization to execute). "
+        "Use it when relevant; ignore unrelated steps.\n\n"
+        + md + "\n\nEnd of saved plan. Current request:\n" + text
+    )
+
+
 def current_plan_markdown_for_prompt(session_id: str, *, for_build: bool = False) -> str:
     """Full saved plan markdown for Plan / Implement injection."""
     row = load_session_plan(session_id)

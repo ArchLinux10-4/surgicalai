@@ -105,11 +105,16 @@ def build_edit_messages(
     session_files: list,
     file_statuses: dict | None = None,
     for_claude: bool = True,
+    plan_session_id: str = "",
+    user_id: str = "",
 ) -> list:
     """Mirror natural_pipeline: clean_history + appended user message (doubled)."""
     from services.pipeline.file_manifest import _file_status_badge
 
     clean_history = _clean_edit_history(conversation_history)
+    if plan_session_id:
+        from services.plan_artifact import with_saved_plan_reference
+        user_request = with_saved_plan_reference(user_request, plan_session_id, user_id)
     image_files = [
         sf for sf in (session_files or [])
         if sf.get("file_type") == "image"
@@ -245,6 +250,8 @@ def compose_edit_count_payload(
         session_files=session_files,
         file_statuses=ctx["file_statuses"],
         for_claude=for_claude,
+        plan_session_id="" if is_agent_task else session_id,
+        user_id=user_id,
     )
 
     system_blocks = [

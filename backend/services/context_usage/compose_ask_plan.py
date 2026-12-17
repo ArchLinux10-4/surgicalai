@@ -227,6 +227,7 @@ def build_ask_plan_system_and_messages(
     user_id: str,
     session_id: str | None,
     gates: dict[str, Any] | None = None,
+    mode: str | None = None,
 ) -> dict[str, Any]:
     """Return {system_prompt, all_messages, flags} matching run_chat_stream assembly."""
     from services.pipeline.prompts import CHAT_PERSONA
@@ -391,6 +392,12 @@ def build_ask_plan_system_and_messages(
 
     system_prompt = "\n".join(system_parts)
     all_messages = [{"role": "system", "content": system_prompt}] + list(messages or [])
+    if mode == 'ask' and not gates['ask_plan_is_ollama'] and all_messages[-1].get('role') == 'user':
+        from services.plan_artifact import with_saved_plan_reference
+        last = all_messages[-1]
+        if isinstance(last.get('content'), str):
+            all_messages[-1] = {**last, 'content': with_saved_plan_reference(
+                last['content'], session_id, user_id)}
 
     return {
         "system_prompt": system_prompt,
@@ -441,6 +448,7 @@ def compose_ask_plan_count_payload(
         messages[-1] = {**last, "content": f"{directive}\n\n{content}"}
 
     built = build_ask_plan_system_and_messages(
+        mode=mode,
         messages=messages,
         chat_model=chat_model,
         session_files=session_files,
