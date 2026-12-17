@@ -485,6 +485,71 @@ class _Run:
         self.conclusion = conclusion
 
 
+@pytest.mark.parametrize('command', [
+    'git publish --branch surgicalai/release --message "release" --title "release"',
+    'git commit -m "release"', 'git push origin feature', 'gh pr merge 7 --merge',
+    'gh pr create --title "release" --body "details" --base main', 'gh pr ready 7', 'git sync',
+])
+def test_pending_edits_stop_release_before_approval(tmp_path, monkeypatch, command):
+    src, _ = _pair(tmp_path)
+    _git(src, 'switch', '-c', 'feature')
+    monkeypatch.setattr('services.repo_tools.session_repo', lambda sid: _repo(src))
+    monkeypatch.setattr(git_cli, 'run_git_cli', lambda *a, **k: pytest.fail('unexpected execution'))
+    events = asyncio.run(_drain(git_cli.resolve_git_call(command, 'edit', 0, None,
+        session_id='s1', user_id='user-a', pending_edits=True)))
+    assert len(events) == 1 and not events[0]['run'] and 'unapplied edits' in events[0]['note']
+
+
+def test_pending_read_and_clean_dirty_unknown(tmp_path, monkeypatch):
+    src, _ = _pair(tmp_path)
+    monkeypatch.setattr('services.repo_tools.session_repo', lambda sid: _repo(src))
+    assert 'tree clean' in git_cli._release_status(str(src))
+    (src / 'package.json').write_text('{}')
+    assert 'changes remain' in git_cli._release_status(str(src))
+    events = asyncio.run(_drain(git_cli.resolve_git_call('git status --short', 'edit', 0, None,
+        session_id='s1', user_id='user-a', pending_edits=True)))
+    assert events[-1]['run'] and 'package.json' in events[-1]['note']
+    assert 'unknown' in git_cli._release_status(str(tmp_path))
+
+
+@pytest.mark.parametrize('tip,verified', [('deadbeef', True), ('advanced', False), (None, False)])
+def test_target_verification_does_not_retry_merge(monkeypatch, tip, verified):
+    pr = _FakePR()
+    gh = _FakeGitHub(pr)
+    monkeypatch.setattr(git_cli, '_check_line', lambda *a: 'Checks passing')
+    if tip:
+        gh.get_branch = lambda name: SimpleNamespace(commit=SimpleNamespace(sha=tip))
+    text = git_cli._gh_merge(gh, 7, {}, (7, 'abc', 'main'))
+    assert 'Merged pull request' in text
+    assert ('Verified target main' in text) == verified
+    assert ('not independently verified' in text) != verified
+
+
+def test_release_review_snapshot(monkeypatch):
+    pr = _FakePR()
+    pr.get_files = lambda: [SimpleNamespace(filename=f'file{i}') for i in range(32)]
+    gh = _FakeGitHub(pr)
+    monkeypatch.setattr(git_cli, '_github_coords', lambda *a: ('acme', 'app'))
+    monkeypatch.setattr(git_cli, 'open_github_repo', lambda *a: (gh, {}, '', ''))
+    monkeypatch.setattr(git_cli, '_check_line', lambda *a: 'Checks passing')
+    state = git_cli._apply_merge_preview({'action':'pr_merge','target':'7'}, 'u', {}, '.')
+    assert 'file0' in state['summary'] and 'partial list' in state['summary']
+    assert state['reviewed_pr'] == (7, 'abc', 'main')
+    pr.head.sha = 'def'
+    assert 'changed since approval' in git_cli._apply_merge_preview(state, 'u', {}, '.')['note']
+    with pytest.raises(RuntimeError, match='changed'):
+        git_cli._gh_merge(gh, 7, {}, state['reviewed_pr'])
+    pr.head.sha = 'abc'
+    pr.base.ref = 'other'
+    with pytest.raises(RuntimeError, match='changed'):
+        git_cli._gh_merge(gh, 7, {}, state['reviewed_pr'])
+    assert pr.merged_with is None
+    pr.base.ref = 'main'
+    pr.merge = lambda **kw: SimpleNamespace(merged=False, sha=None)
+    with pytest.raises(RuntimeError, match='did not confirm'):
+        git_cli._gh_merge(gh, 7, {}, state['reviewed_pr'])
+
+
 class _FakePR:
     def __init__(self, **kwargs):
         self.number = kwargs.get("number", 7)
@@ -500,9 +565,11 @@ class _FakePR:
         self._requester = SimpleNamespace(requestJsonAndCheck=lambda *a, **k: None)
         self.merged_with = None
 
-    def merge(self, merge_method="merge"):
+    def merge(self, merge_method="merge", sha=None):
+        assert sha == self.head.sha
         self.merged_with = merge_method
-        return SimpleNamespace(sha="deadbeef")
+        self.merged = True
+        return SimpleNamespace(sha="deadbeef", merged=True)
 
 
 class _FakeGitHub:

@@ -1,3 +1,4 @@
+import { promptForUpdate } from './updatePrompt.mjs'
 import { dialog, shell, app, BrowserWindow } from 'electron'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -63,20 +64,9 @@ export async function checkForUpdates({
     return
   }
   if (!manual && shouldDefer?.(hit.version)) return
-  let detail = `${hit.notes || 'See the release notes on GitHub.'}\n\nSurgicalAI will install it into Applications and reopen. Your chats, settings, and saved keys are kept.`
-  if (manual && skipped.includes(hit.version)) {
-    detail = `This version was skipped earlier after a failed update.\n\n${detail}`
-  }
-  const { response } = await dialog.showMessageBox({
-    type: 'info',
-    title: 'Update available',
-    message: `SurgicalAI ${hit.version} is available.`,
-    detail,
-    buttons: ['Install and restart', 'Later'],
-    defaultId: 0,
-    cancelId: 1,
-  })
-  if (response !== 0) {
+  const install = await promptForUpdate(BrowserWindow, dialog, hit, manual && skipped.includes(hit.version))
+  if (install === null) return // Another check already has a prompt open.
+  if (!install) {
     onLater?.(hit.version)
     return
   }

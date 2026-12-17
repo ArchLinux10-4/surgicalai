@@ -29,8 +29,8 @@ class Guide:
 def _load_guides() -> tuple[Guide, ...]:
     # Import leaf modules here so they can ``from .registry import Guide``
     # without a cycle. Append new areas in this tuple only.
-    from . import frontend_ux
-    return (frontend_ux.GUIDE,)
+    from . import frontend_ux, release_engineering
+    return (frontend_ux.GUIDE, release_engineering.GUIDE)
 
 
 GUIDES: tuple[Guide, ...] = _load_guides()

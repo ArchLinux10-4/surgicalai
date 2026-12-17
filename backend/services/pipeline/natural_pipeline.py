@@ -4739,6 +4739,7 @@ async def run_natural_pipeline_stream(
                     _git_done = {"note": "", "run": False}
                     async for _git_ev in _resolve_git(
                         _git_body, _git_mode, 0, client_inbox,
+                        pending_edits=bool(edit_blocks_raw or new_file_blocks_raw or _preflight_stash),
                         user_id=user_id, dlog=_dlog, session_id=session_id or "",
                     ):
                         if _git_ev.get("type") == "git_done":

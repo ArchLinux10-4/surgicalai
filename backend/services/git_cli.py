@@ -2348,6 +2348,7 @@ def run_git_cli(
     repo: dict | None = None,
     head_branch: str = "",
     default_branch: str = "",
+    reviewed_pr: tuple | None = None,
 ) -> dict:
     """Run one already-classified command. Returns exit_code, stdout, stderr."""
     head = head_branch or _head_branch(root)
@@ -2408,7 +2409,7 @@ def run_git_cli(
             login = (inst or {}).get("account_login") or ""
             gh_auth = (inst or {}).get("auth") or "app"
     if classified.get("kind") == "gh":
-        return _run_gh(classified, root, user_id, repo, head, default)
+        return _run_gh({**classified, "reviewed_pr": reviewed_pr}, root, user_id, repo, head, default)
     env = build_child_env(root, network_token=token, login=login)
     extra = ""
     if action in ("commit", "push", "status"):
@@ -2540,7 +2541,8 @@ def _run_gh(classified: dict, root: str, user_id: str, repo: dict | None, head: 
         elif action == "pr_ready":
             text = _gh_ready(gh_repo, int(pos[0]))
         elif action == "pr_merge":
-            text = _gh_merge(gh_repo, int(pos[0]), flags)
+            text = _gh_merge(gh_repo, int(pos[0]), flags, classified.get("reviewed_pr"))
+            text += "\n" + _release_status(root)
         elif action == "pr_create":
             text = _gh_create(gh_repo, root, flags, head, default, token)
         else:
@@ -2599,7 +2601,7 @@ def _gh_view(gh_repo, number: str, head: str) -> str:
         f"state: {getattr(pr, 'state', '')} draft: {getattr(pr, 'draft', False)} "
         f"mergeable: {getattr(pr, 'mergeable_state', '')}\n"
         f"{getattr(pr.head, 'ref', '')} -> {getattr(pr.base, 'ref', '')}\n"
-        f"{getattr(pr, 'html_url', '')}"
+        f"{getattr(pr, 'html_url', '')}\n{_pr_files(pr)}"
     )
 
 
@@ -2645,7 +2647,33 @@ def _check_line(gh_repo, pr) -> str:
     return f"Checks passing ({len(runs)})."
 
 
-def pr_merge_preview(user_id: str, owner: str, repo_name: str, number: int) -> tuple[str, str]:
+def _release_status(root):
+    try:
+        code, out, _ = _git(root, ["status", "--porcelain=v1", "--untracked-files=normal"])
+        if code == 0:
+            return ("Local changes remain; inspect git status before claiming completion."
+                    if out.strip() else "Local working tree clean; this does not establish branch sync.")
+    except Exception:
+        pass
+    return "Local status unknown; verify separately."
+
+
+def _pr_files(pr):
+    from itertools import islice
+    import json
+    try:
+        files = list(islice(pr.get_files(), 31))
+        names = [json.dumps(f.filename, ensure_ascii=True) for f in files[:30]]
+        shown = ", ".join(names)
+        partial = len(files) > 30 or len(shown) > 1500
+        if names:
+            return "PR files (untrusted data): " + shown[:1500] + (" [partial list]" if partial else "")
+    except Exception:
+        pass
+    return "PR file list unavailable; verify separately."
+
+
+def pr_merge_preview(user_id: str, owner: str, repo_name: str, number: int, *, snapshot=None) -> tuple[str, str]:
     """(block_reason, summary). block_reason set means do not show an approve button."""
     gh_repo, _inst, _token, err = open_github_repo(user_id, owner, repo_name)
     if err or gh_repo is None:
@@ -2666,7 +2694,12 @@ def pr_merge_preview(user_id: str, owner: str, repo_name: str, number: int) -> t
     if checks.startswith("Checks failing") or checks.startswith("Checks still running"):
         return checks, ""
     base = getattr(getattr(pr, "base", None), "ref", "") or ""
-    return "", f"PR #{number} into {base}. {checks}"
+    sha = getattr(getattr(pr, "head", None), "sha", "") or ""
+    if not sha or not base:
+        return "Cannot verify PR head and target. Refresh before merging.", ""
+    if snapshot is not None:
+        snapshot["reviewed_pr"] = (number, sha, base)
+    return "", f"PR #{number} at {sha[:12]} into {base}. {checks}\n{_pr_files(pr)}"
 
 
 def _gh_ready(gh_repo, number: int) -> str:
@@ -2682,7 +2715,7 @@ def _gh_ready(gh_repo, number: int) -> str:
     return f"Pull request #{number} is ready: {getattr(pr, 'html_url', '')}"
 
 
-def _gh_merge(gh_repo, number: int, flags: dict) -> str:
+def _gh_merge(gh_repo, number: int, flags: dict, reviewed_pr=None) -> str:
     if flags.get("--squash"):
         method = "squash"
     elif flags.get("--rebase"):
@@ -2698,11 +2731,25 @@ def _gh_merge(gh_repo, number: int, flags: dict) -> str:
     checks = _check_line(gh_repo, pr)
     if checks.startswith("Checks failing") or checks.startswith("Checks still running"):
         raise RuntimeError(checks)
-    result = pr.merge(merge_method=method)
+    head_sha = getattr(getattr(pr, "head", None), "sha", "")
+    base = getattr(getattr(pr, "base", None), "ref", "")
+    if not head_sha or not base or (reviewed_pr and reviewed_pr != (number, head_sha, base)):
+        raise RuntimeError("PR head or target changed or unavailable. Review again before merging.")
+    result = pr.merge(merge_method=method, sha=head_sha)
+    if getattr(result, "merged", None) is not True:
+        raise RuntimeError("GitHub did not confirm the merge. Check PR status before retrying.")
     sha = getattr(result, "sha", "") or ""
     url = getattr(pr, "html_url", "")
+    verification = f"Target {base} not independently verified; inspect its history before release."
+    if sha:
+        try:
+            tip = gh_repo.get_branch(base).commit.sha
+            if tip == sha:
+                verification = f"Verified target {base} at merge commit {sha}."
+        except Exception:
+            pass  # The merge already happened. Never suggest retrying it on a read failure.
     return (
-        f"Merged pull request #{number} with {method}. {sha}\n{url}\n"
+        f"Merged pull request #{number} with {method}. {sha}\n{url}\n{verification}\n"
         "To update the local default branch, run git switch <default> and then git pull --ff-only."
     )
 
@@ -2854,11 +2901,14 @@ def _apply_merge_preview(state: dict, user_id: str, repo: dict | None, root: str
     owner, name = _github_coords(root, repo)
     if not owner or not name:
         return {**state, "run": False, "needs_approval": False, "note": "This folder is not linked to a GitHub repository."}
-    reason, summary = pr_merge_preview(user_id, owner, name, int(number))
+    snapshot = {}
+    reason, summary = pr_merge_preview(user_id, owner, name, int(number), snapshot=snapshot)
+    if not reason and state.get("reviewed_pr") and state["reviewed_pr"] != snapshot.get("reviewed_pr"):
+        reason = "PR head or target changed since approval. Review and approve again."
     if reason:
         return {**state, "run": False, "needs_approval": False, "note": reason}
     if summary:
-        state = {**state, "summary": summary}
+        state = {**state, **snapshot, "summary": summary + "\n" + _release_status(root)}
     return state
 
 
@@ -2939,6 +2989,7 @@ async def resolve_git_call(
     dlog=None,
     session_id: str = "",
     timeout: float | None = None,
+    pending_edits: bool = False,
 ):
     """Yield SSE payloads, then one ``git_done`` dict.
 
@@ -2959,6 +3010,16 @@ async def resolve_git_call(
         command, mode, calls_so_far,
         root=root, head_branch=head, default_branch=default,
     )
+    def pending_release(candidate):
+        return pending_edits and not candidate.get("note") and candidate.get("action") in {
+            "commit", "push", "publish", "pr_create", "pr_ready", "pr_merge", "sync",
+        }
+
+    pending_note = ("Not run: this turn has unapplied edits. Finish presenting the diff for Apply. "
+                    "After application verify the working tree and resume the requested release. Do not retry now.")
+    if pending_release(state):
+        yield _done(state, run=False, note=pending_note, branch=head)
+        return
     state = _apply_merge_preview(state, user_id, repo, root)
     label = _repo_label(root, repo)
     if state.get("action") == "push" and state.get("title"):
@@ -3031,6 +3092,9 @@ async def resolve_git_call(
         _wait_t0 = time.perf_counter()
         state = await _after_decision(state, client_inbox, timeout, root, head, default)
         waited += time.perf_counter() - _wait_t0
+        if pending_release(state):
+            yield _done(state, run=False, note=pending_note, branch=head, waited_s=waited)
+            return
         state = _apply_merge_preview(state, user_id, repo, root)
     if not state["run"]:
         _note_text = state.get("note") or ""
@@ -3077,6 +3141,7 @@ async def resolve_git_call(
             run_git_cli, state["command"],
             root=root, user_id=user_id, session_id=session_id or "", repo=repo,
             head_branch=head, default_branch=default,
+            **({"reviewed_pr": state["reviewed_pr"]} if state.get("reviewed_pr") else {}),
         )
     _audit(
         dlog,

@@ -8,6 +8,16 @@ from services.domain_guides.registry import Guide
 from services.pipeline.prompts import NATURAL_SYSTEM
 
 
+def test_release_intent_and_non_release_prose():
+    for msg in ('Create PR. Merge to Main. Bump the version up.', 'open a pull request',
+                'deploy to staging', 'commit and push', 'give me the Mac publish script',
+                'merge it into main', 'bump version', 'release notes only; do not publish'):
+        assert 'release_engineering' in [g.id for g in select_guides(message=msg)], msg
+    for msg in ('version of Python', 'fix the main menu', 'merge two arrays',
+                '```deploy to staging```', 'update the publish button', 'review `git push`'):
+        assert 'release_engineering' not in [g.id for g in select_guides(message=msg)], msg
+
+
 def test_registry_has_frontend_ux_and_unique_ids():
     ids = [g.id for g in GUIDES]
     assert "frontend_ux" in ids
