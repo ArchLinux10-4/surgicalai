@@ -1,4 +1,5 @@
 import { FolderFileStatus } from '../FolderFileStatus'
+import { FileList, FilePath } from '../FileList'
 import { refreshInBackground, useFolderRefresh } from '../../lib/folderFiles'
 /**
  * MobileFilesPanel — session files with status badges.
@@ -11,7 +12,7 @@ import { api } from '../../api/client'
 import { toast } from '../../lib/toast'
 import { saveBlob } from '../../lib/saveBlob'
 import type { SessionFile } from '../../types'
-import { FileFilterTabs, NewBadge, matchesFileFilter, fileCounts, isCreatedFile, isSpreadsheetFile } from '../../lib/fileClassify'
+import { NewBadge, isEditedFile, isCreatedFile, isSpreadsheetFile } from '../../lib/fileClassify'
 import { DataLabModal } from '../DataLabModal'
 import { GitHubCommitModal } from '../GitHubCommitModal'
 import { relativeTimeFromServer } from '../../lib/relativeTime'
@@ -19,7 +20,7 @@ import { migrateLocalApplied } from '../../lib/diffChange'
 
 const EXT_COLORS: Record<string, string> = {
   ts: '#3178c6', tsx: '#3178c6', js: '#f7df1e', jsx: '#61dafb',
-  py: '#3572a5', html: '#e34c26', css: '#563d7c', json: '#292929',
+  py: '#3572a5', html: '#e34c26', css: '#563d7c', json: '#38a695',
   md: '#083fa1',
 }
 
@@ -27,8 +28,8 @@ function FileIcon({ ext }: { ext: string }) {
   const color = EXT_COLORS[ext] || '#94a3b8'
   return (
     <div className="w-9 h-9 rounded-lg flex items-center justify-center text-[9px] font-bold font-mono flex-shrink-0"
-      style={{ background: `${color}20`, border: `1px solid ${color}40`, color }}>
-      {ext.toUpperCase().slice(0, 3)}
+      style={{ background: `${color}20`, border: `1px solid ${color}40`, color: `color-mix(in srgb, ${color} 45%, var(--text, currentColor))` }}>
+      {ext.toUpperCase().slice(0, 4)}
     </div>
   )
 }
@@ -46,32 +47,19 @@ function relativeTime(dateStr?: string): string {
 }
 
 export function MobileFilesPanel() {
-  const { sessionFiles, removeSessionFile, activeSessions, fileFilter } = useAppStore()
+  const sessionFiles = useAppStore(s => s.sessionFiles)
+  const removeSessionFile = useAppStore(s => s.removeSessionFile)
+  const activeSessions = useAppStore(s => s.activeSessions)
   const [fileError, setFileError] = useState('')
   useFolderRefresh(activeSessions, true)
-  const counts = fileCounts(sessionFiles)
-  const visibleFiles = sessionFiles.filter(f => matchesFileFilter(f, fileFilter))
-  // Track which files have applied changes in DB (for AI-Edited badge accuracy)
-  const [appliedFileIds, setAppliedFileIds] = useState<Set<string>>(new Set())
   const [datalabFile, setDatalabFile] = useState<SessionFile | null>(null)
   const [showCommitModal, setShowCommitModal] = useState(false)
 
-
-  // Load applied change state from backend on mount / session change
+  // Migrate once per session, not on every folder status refresh. Applied
+  // change IDs aren't file IDs; the file's edited flag drives badges.
   useEffect(() => {
-    if (!activeSessions) return
-    let cancelled = false
-    migrateLocalApplied(activeSessions)
-      .catch(() => {})
-      .finally(() => {
-        api.surgical.getApplied(activeSessions)
-          .then(({ applied_ids }) => {
-            if (!cancelled) setAppliedFileIds(new Set(applied_ids || []))
-          })
-          .catch(() => {})
-      })
-    return () => { cancelled = true }
-  }, [activeSessions, sessionFiles])
+    if (activeSessions) void migrateLocalApplied(activeSessions).catch(() => {})
+  }, [activeSessions])
 
   const removeFile = async (fileId: string, filename: string) => {
     if (!activeSessions) return
@@ -93,7 +81,7 @@ export function MobileFilesPanel() {
   }
 
   // Counts for header summary
-  const aiEditedCount  = sessionFiles.filter(f => f.updated_at && f.updated_at !== f.created_at).length
+  const aiEditedCount  = sessionFiles.filter(isEditedFile).length
   const hasGithub      = sessionFiles.some(f => f.github_meta)
   const syncedCount    = sessionFiles.filter(f => syncStatus(f) === 'synced').length
   const modifiedCount  = sessionFiles.filter(f => syncStatus(f) === 'modified').length
@@ -104,7 +92,7 @@ export function MobileFilesPanel() {
       {/* Summary header strip */}
       {sessionFiles.length > 0 && (
         <div className="flex-shrink-0 flex items-center gap-2 px-4 py-2.5 border-b border-border/50 flex-wrap">
-          <span className="text-[11px] text-muted/60 font-medium">{sessionFiles.length} file{sessionFiles.length !== 1 ? 's' : ''}</span>
+          <span className="text-[11px] text-muted font-medium">{sessionFiles.length.toLocaleString()} file{sessionFiles.length !== 1 ? 's' : ''}</span>
           {aiEditedCount > 0 && (
             <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">
               {aiEditedCount} AI-Edited
@@ -137,16 +125,8 @@ export function MobileFilesPanel() {
         </div>
       )}
 
-      {/* Current / New / All segmented filter — synced with desktop */}
-      {sessionFiles.length > 0 && (
-        <div className="flex-shrink-0 px-4 py-2 border-b border-border/50">
-          <FileFilterTabs counts={counts} size="sm" />
-        </div>
-      )}
-
-      {/* List */}
-      <div className="flex-1 overflow-y-auto">
-        {sessionFiles.length === 0 ? (
+      {sessionFiles.length === 0 ? (
+        <div className="flex-1 overflow-y-auto">
           <div className="flex flex-col items-center justify-center h-full gap-3 px-6 text-center">
             <svg width="40" height="40" viewBox="0 0 24 24" fill="none"
               stroke="rgba(148,163,184,0.3)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -158,15 +138,12 @@ export function MobileFilesPanel() {
               <p className="text-xs text-muted/40">Upload files from the Chat tab to get started</p>
             </div>
           </div>
-        ) : visibleFiles.length === 0 ? (
-          <div className="px-6 py-8 text-center text-[12px] text-muted/50">
-            No {fileFilter === 'new' ? 'new' : 'current'} files
-          </div>
-        ) : (
-          <div className="py-2">
-            {visibleFiles.map(file => {
+        </div>
+      ) : (
+        <FileList files={sessionFiles} sessionId={activeSessions} mobile>
+            {file => {
               const ext       = file.filename.split('.').pop()?.toLowerCase() || ''
-              const isEdited  = !!file.edited
+              const isEdited  = isEditedFile(file)
               const status    = syncStatus(file)
               const hasGH     = !!file.github_meta
 
@@ -179,13 +156,13 @@ export function MobileFilesPanel() {
                     <FileIcon ext={ext} />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <p className="text-sm font-medium text-ink min-w-0 [overflow-wrap:anywhere]">{file.filename}</p>
+                        <p className="text-sm min-w-0"><FilePath name={file.filename} /></p>
                         {isCreatedFile(file) && <NewBadge compact />}
                       </div>
-                      <p className="text-[11px] text-muted/50 mt-0.5">
-                        {(file.lines || 0).toLocaleString()}L
+                      <p className="text-[11px] text-muted mt-0.5">
+                        {(file.lines || 0).toLocaleString()} {file.lines === 1 ? 'line' : 'lines'}
                         {file.symbol_count > 0 && ` · ${file.symbol_count} sym`}
-                        {isEdited && ` · edited ${relativeTime(file.updated_at)}`}
+                        {isEdited && !file.repo_path && ` · edited ${relativeTime(file.updated_at)}`}
                       </p>
                     </div>
                     <div className="flex items-center gap-1 flex-shrink-0">
@@ -195,19 +172,20 @@ export function MobileFilesPanel() {
                           onClick={() => setDatalabFile(file)}
                           className="h-8 px-2 flex items-center rounded-lg text-[10px] font-medium text-accent border border-accent/25 hover:bg-accent/10 transition-colors"
                           title="Edit with DataLab"
+                          aria-label={`Edit ${file.filename} with DataLab`}
                         >
                           DataLab
                         </button>
                       )}
-                      <button onClick={() => downloadFile(file)}
-                        className="w-8 h-8 flex items-center justify-center rounded-lg text-muted/50 hover:text-blue-400 hover:bg-blue-400/10 transition-colors">
+                      <button onClick={() => downloadFile(file)} aria-label={`Download ${file.filename}`}
+                        className="w-9 h-10 flex items-center justify-center rounded-lg text-muted hover:text-blue-400 hover:bg-blue-400/10 transition-colors">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                           <polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
                         </svg>
                       </button>
-                      <button onClick={() => removeFile(file.id, file.filename)}
-                        className="w-8 h-8 flex items-center justify-center rounded-lg text-muted/40 hover:text-red-400 hover:bg-red-400/10 transition-colors">
+                      <button onClick={() => removeFile(file.id, file.filename)} aria-label={`Remove ${file.filename} from chat`}
+                        className="w-9 h-10 flex items-center justify-center rounded-lg text-muted hover:text-red-400 hover:bg-red-400/10 transition-colors">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                           <polyline points="3 6 5 6 21 6"/>
                           <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
@@ -217,7 +195,7 @@ export function MobileFilesPanel() {
                   </div>
 
                   {/* Row 2: status badges — only shown when there's something to show */}
-                  {(isEdited || hasGH || file.disk_state) && (
+                  {(isEdited || hasGH || file.disk_state || file.repo_path) && (
                     <div className="flex items-center gap-1.5 mt-2 ml-12 flex-wrap">
                       <FolderFileStatus file={file} />
                       {/* AI-Edited badge */}
@@ -255,14 +233,13 @@ export function MobileFilesPanel() {
                   )}
                 </div>
               )
-            })}
-          </div>
-        )}
-      </div>
+            }}
+        </FileList>
+      )}
 
       {/* Footer */}
       <div className="flex-shrink-0 px-4 py-3 border-t border-border/50">
-        <p className="text-[10px] text-muted/40 text-center">
+        <p className="text-[11px] text-muted text-center">
           {sessionFiles.some(f => f.disk_state) ? 'Folder status is separate from Git. Download makes a copy.' : 'Files are scoped to the current session · Download to save changes'}
         </p>
         {fileError && <p role="alert" className="text-xs text-danger">{fileError}</p>}

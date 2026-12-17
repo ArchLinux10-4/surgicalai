@@ -2,7 +2,7 @@ name: Open Folder on Apple Silicon
 on:
   workflow_dispatch:
   push:
-    branches: ['fix/open-folder-reconciliation']
+    branches: ['fix/open-folder-reconciliation', 'fix/automatic-folder-refresh']
 permissions:
   contents: read
 jobs:

@@ -1372,6 +1372,10 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(path ? { path } : {}),
       }),
+    reconcileFolder: (sessionId: string, revisions: Record<string, string>, skipped: string[]) =>
+      request<{ updated: string[]; held: string[]; busy: boolean }>(`/chat/${sessionId}/files/reconcile-folder`, {
+        method: 'POST', body: JSON.stringify({ revisions, skipped }),
+      }),
     reloadFolder: (sessionId: string, fileId: string) =>
       request<{ok: boolean}>(`/chat/${sessionId}/files/${requireFileId(fileId, 'reload this file')}/reload-folder`, { method: 'POST' }),
     apply: (sessionId: string, fileIds?: string[], force = false, revision?: string, revisions?: Record<string, string>) =>

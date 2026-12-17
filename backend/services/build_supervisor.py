@@ -119,6 +119,10 @@ def _prune_finished():
         _runs.pop(rid, None)
 
 
+def session_build_active(session_id: str) -> bool:
+    return any(run.session_id == session_id and not run.done for run in _runs.copy().values())
+
+
 def is_active(run_id: str) -> bool:
     run = _runs.get(run_id)
     return bool(run and not run.done)
