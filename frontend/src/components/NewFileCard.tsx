@@ -188,6 +188,12 @@ function SingleFileCard({ file, sessionId, index, onSaved }: SingleFileCardProps
         </div>
       )}
 
+      {file.qa_result?.omitted_chars || file.qa_result?.verdict === 'skipped' ? (
+        <p role="status" className="px-4 py-2 text-xs text-amber-600 dark:text-amber-400 break-words">
+          {file.qa_result.verdict === 'skipped' ? 'QA unavailable — this file was not reviewed.' : file.qa_result.summary}
+        </p>
+      ) : null}
+
       {/* File summary */}
       {file.summary && (
         <div className="px-4 py-2 bg-surface/40 border-b border-border/40 text-[12px] text-muted">

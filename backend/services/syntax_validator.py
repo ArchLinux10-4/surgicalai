@@ -209,6 +209,14 @@ def _find_error_nodes(node, errors: list, code_bytes: bytes, max_errors: int = 8
     if len(errors) >= max_errors:
         return
 
+    if node.is_missing:
+        # Tree-sitter recovers by inserting a zero-width token, not an ERROR.
+        line, col = node.start_point
+        message = f"Missing {node.type!r}"
+        errors.append({"line": line + 1, "column": col, "text": "",
+                       "message": message, "detail": f"Line {line + 1}, col {col}: {message}"})
+        return
+
     if node.type == 'ERROR':
         error_text_preview = (
             code_bytes[node.start_byte:node.end_byte][:80].decode('utf-8', 'replace')

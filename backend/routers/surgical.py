@@ -111,11 +111,15 @@ def _attempt_rescue(req: SurgicalApplyRequest, request: Request,
     if not result.failed_changes or result.modified_content is None:
         return result
     user_id = getattr(request.state, "user_id", None) or ""
+    held = [f for f in result.failed_changes if f.get("atomic_failure")]
+    eligible = [f for f in result.failed_changes if not f.get("atomic_failure")]
+    if not eligible:
+        return result
     new_content, rescued, still_failed = rescue_failed_changes(
         file_path=req.file_path,
         file_content=result.modified_content,
         all_changes=req.changes,
-        failed_changes=result.failed_changes,
+        failed_changes=eligible,
         user_id=user_id,
         session_id=req.session_id or "",
     )
@@ -133,8 +137,8 @@ def _attempt_rescue(req: SurgicalApplyRequest, request: Request,
                     f.write(new_content)
             except OSError:
                 pass
-    result.failed_changes = still_failed
-    result.failed_count = len(still_failed)
+    result.failed_changes = held + still_failed
+    result.failed_count = len(result.failed_changes)
     return result
 
 
@@ -321,7 +325,9 @@ def apply(req: SurgicalApplyRequest, request: Request):
         # Record in change history
         with get_db_ctx() as conn:
             for change in req.changes:
-                if change.id == req.change_id:
+                if change.id == req.change_id and not any(
+                    f.get("change_id") == change.id for f in result.failed_changes or []
+                ):
                     conn.execute(
                         """INSERT OR REPLACE INTO change_history
                            (id, file_path, symbol_path, original_code, new_code, applied)

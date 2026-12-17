@@ -350,6 +350,7 @@ export interface SessionFile {
 }
 
 export interface NewFile {
+  qa_result?: QAResult & { omitted_chars?: number }
   filename: string
   content: string
   language: string
