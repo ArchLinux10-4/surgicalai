@@ -71,7 +71,7 @@ export function FileList({ files, sessionId, mobile = false, disabled = false, c
         <label className="flex items-center gap-1.5 px-2 rounded-lg border border-border bg-base text-muted focus-within:border-accent">
           <Search aria-hidden sx={{ fontSize: 15 }} />
           <input type="search" aria-label="Search files by name or path" placeholder="Search files by name or path"
-            className="min-w-0 w-full h-8 max-sm:h-10 bg-transparent text-xs max-sm:text-base text-ink placeholder:text-muted outline-none"
+            className="min-w-0 w-full h-8 max-sm:h-10 bg-transparent text-xs max-sm:text-[16px] text-ink placeholder:text-muted outline-none"
             value={query} onChange={e => { setQuery(e.target.value); setPage(0) }}
             onKeyDown={e => {
               if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); setPage(0) }
