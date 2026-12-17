@@ -40,5 +40,5 @@ test "${#py[@]}" -eq 1 && test -x "${py[0]}" || exit 1
 cd backend
 mkdir -p "$scratch/home"
 HOME="$scratch/home" SURGICALAI_STATE_DIR="$scratch/home/state" PYTHONPATH=".:tests:$scratch/tools" \
-  "${py[0]}" -m pytest -q -rs --disable-warnings tests/test_folder_reconciliation.py
+  "${py[0]}" -m pytest -q -rs --disable-warnings tests/test_folder_reconciliation.py tests/test_folder_refresh.py
 echo "PASS: native Open Folder verification $head"

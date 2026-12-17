@@ -13,6 +13,7 @@ from crypto_utils import decrypt_api_key
 from services.pipeline import (
     run_chat, run_chat_stream, _dlog, _clean_history_content, HISTORY_WINDOW,
 )
+from services.folder_refresh import folder_turn
 from services.session_auth import (
     require_session_access_from_request,
     require_credit_pause_access,
@@ -1562,6 +1563,7 @@ def continue_plan_in_new_chat(
 
 
 @router.post("/plans/implement")
+@folder_turn
 async def implement_plan(body: dict, request: Request):
     """Execute a Ready Chat Plan via existing forced_edit_plan. Not Claude-only.
 
@@ -2005,6 +2007,7 @@ async def build_stop(run_id: str, request: Request):
 
 
 @router.post("/smart-stream")
+@folder_turn
 async def smart_stream(req: dict, request: Request):
     """
     v1.3 Smart unified endpoint.
@@ -3536,6 +3539,7 @@ def _run_summary_note(session_id, run_id, status, blocked_title=None, reason="qa
 
 
 @router.post("/execute-task")
+@folder_turn
 async def execute_task(req: dict, request: Request):
     """
     Execute a single planned task in its own short-lived SSE stream.

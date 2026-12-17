@@ -55,6 +55,10 @@ def _inspect_disk(repo_path: str, root: str, content: str, base_sha: str) -> tup
             return ("removed" if staged == base_sha else "missing"), ""
         if not target.is_file():
             return "unavailable", ""
+        # A checkout can replace a small text file with a large artifact.
+        # Never read an unbounded file into the metadata or sync path.
+        if target.stat().st_size > STAGE_MAX_BYTES:
+            return "unavailable", ""
         disk = content_sha(_read_text(target))
     except (HTTPException, OSError, ValueError):
         return "unavailable", ""
@@ -75,7 +79,13 @@ def _revision(session_id: str, file_id: str, rel: str, base: str, text: str, dis
     return content_sha("\0".join((session_id, file_id, rel, base, content_sha(text), disk)))
 
 
-def annotate_disk_state(session_id: str, rows: list) -> list:
+def refresh_revision(repo, session_id, file_id, rel, base, disk):
+    # Distinct from write approvals. Bind both folder identity and observed bytes.
+    return content_sha('\0'.join(('refresh', repo['id'], repo['root_path'], session_id,
+                                  file_id, rel, base, disk)))
+
+
+def annotate_disk_state(session_id: str, rows, *, metadata_only: bool = False) -> list:
     """Add disk_state. Drop file content if the caller only wanted metadata."""
     repo = repository_for_session(session_id)
     root = (repo or {}).get("root_path") or ""
@@ -88,10 +98,14 @@ def annotate_disk_state(session_id: str, rows: list) -> list:
             base = item.get("base_sha") or ""
             state, disk = _inspect_disk(rel, root, content or "", base)
             item["disk_state"] = state
+            if state == 'outdated' and item.get('id'):
+                item['disk_revision'] = refresh_revision(repo, session_id, item['id'], rel, base, disk)
             if state in ("pending", "conflict", "missing") and item.get("id"):
                 item["disk_revision"] = _revision(session_id, item["id"], rel, base, content or "", disk)
         else:
             item["disk_state"] = "unavailable" if rel else None
+        if metadata_only:
+            item.pop('content', None)
         out.append(item)
     return out
 

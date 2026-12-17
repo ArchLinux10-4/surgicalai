@@ -72,13 +72,13 @@ def _emit_upload_rejected(session_id: str, filename: str, status: int,
 
 
 def _snapshot_version(conn, session_id: str, file_id: str, content: str, lines: int,
-                       symbol_count: int, label: str = "Edit") -> None:
+                       symbol_count: int, label: str = "Edit", *, required: bool = False) -> None:
     """Append the given content as a new row in the version history table.
 
     Called with the CONTENT BEING REPLACED (i.e. the state right before an
     edit is written), so the history reads as a list of "what the file used
-    to look like" checkpoints a user can always go back to. Never raises —
-    a history-write failure must not block the primary edit from saving.
+    to look like" checkpoints a user can always go back to. User edits are
+    best effort. An unattended refresh must roll back if history fails.
     """
     try:
         version_id = str(uuid.uuid4())
@@ -97,6 +97,8 @@ def _snapshot_version(conn, session_id: str, file_id: str, content: str, lines: 
     except Exception as e:
         _dlog("session_file_version_snapshot_failed", session_id=session_id[:8] if session_id else None,
               file_id=file_id, error=str(e))
+        if required:
+            raise
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif"}
 PDF_EXTENSIONS = {".pdf"}
@@ -709,21 +711,17 @@ def list_session_files(session_id: str, request: Request):
     """List files attached to a session (metadata only, no content)."""
     require_session_access_from_request(session_id, request)
     with get_db_ctx() as conn:
-        rows = [dict(r) for r in conn.execute(
-            """SELECT id, session_id, filename, language, lines, symbol_count, file_type, origin, github_meta, created_at, updated_at, github_pushed_at, edited, content, repo_path, base_sha
+        cursor = conn.execute(
+            """SELECT id, session_id, filename, language, lines, symbol_count, file_type, origin, github_meta, created_at, updated_at, github_pushed_at, edited,
+                      CASE WHEN repo_path IS NOT NULL THEN content END AS content, repo_path, base_sha
                FROM session_files WHERE session_id = ? ORDER BY created_at ASC""",
             (session_id,)
-        ).fetchall()]
-    try:
+        )
+        # Do not keep every source file (or any unrelated attachment) in a
+        # Python list just to show badges. Hosted cursors only support fetchall.
         from services.repo_apply import annotate_disk_state
-        annotated = annotate_disk_state(session_id, rows)
-    except Exception:
-        annotated = rows
-        for item in annotated:
-            item["disk_state"] = "unavailable" if item.get("repo_path") else None
-    for item in annotated:
-        item.pop("content", None)
-    return annotated
+        rows = cursor if hasattr(cursor, 'fetchmany') else cursor.fetchall()
+        return annotate_disk_state(session_id, rows, metadata_only=True)
 
 
 @router.get("/{session_id}/files/")
@@ -1417,6 +1415,14 @@ def delete_session_file(session_id: str, file_id: str, request: Request):
         )
         conn.commit()
     return {"ok": True}
+
+
+@router.post("/{session_id}/files/reconcile-folder")
+def reconcile_folder(session_id: str, request: Request, body: dict):
+    """Refresh only clean chat snapshots. Metadata GETs remain read-only."""
+    require_session_access_from_request(session_id, request)
+    from services.folder_refresh import reconcile
+    return reconcile(session_id, get_request_user_id(request), body.get('revisions'), body.get('skipped', []))
 
 
 @router.post("/{session_id}/files/{file_id}/reload-folder")

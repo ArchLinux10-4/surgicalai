@@ -1,6 +1,7 @@
 import { FolderFileStatus } from './FolderFileStatus'
+import { FileList, FilePath } from './FileList'
 import { refreshFiles as refreshActiveFiles, saveFolderFiles } from '../lib/folderFiles'
-import React, { useEffect, useId, useState, useRef } from 'react'
+import React, { useEffect, useId, useMemo, useState, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -18,7 +19,7 @@ import { useThemeStore } from '../stores/themeStore'
 import { Add, Chat, CloudOff, Close, Code, CreateNewFolder, DarkMode, Delete, Description, Download, Edit, FileUpload, FolderOpen, GitHub, KeyboardArrowDown, KeyboardArrowLeft, KeyboardArrowRight, LightMode, Logout, MoreHoriz, Palette, Psychology, Public, PushPin, Search, Settings } from '@mui/icons-material';
 import FolderOutlined from '@mui/icons-material/FolderOutlined'
 import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined'
-import { FileFilterTabs, NewBadge, FileKindGlyph, matchesFileFilter, fileCounts, isCreatedFile, isEditedFile, DiffStatsBadge, isSpreadsheetFile } from '../lib/fileClassify'
+import { NewBadge, FileKindGlyph, isCreatedFile, isEditedFile, DiffStatsBadge, isSpreadsheetFile } from '../lib/fileClassify'
 import { fileMetaLabel } from '../lib/fileMeta'
 import { applyStagedToFiles, latestStagedEdits, stagedCountsFor } from '../lib/stagedFiles'
 import { DownloadSessionButton } from './DownloadSessionButton'
@@ -913,7 +914,14 @@ function getFileIcon(filename: string) {
 }
 
 function SessionFilesPanel() {
-  const { sessionFiles, removeSessionFile, addSessionFile, fileFilter, activeSessions, settings, sessions, repositories, messages } = useAppStore()
+  const sessionFiles = useAppStore(s => s.sessionFiles)
+  const removeSessionFile = useAppStore(s => s.removeSessionFile)
+  const addSessionFile = useAppStore(s => s.addSessionFile)
+  const activeSessions = useAppStore(s => s.activeSessions)
+  const settings = useAppStore(s => s.settings)
+  const sessions = useAppStore(s => s.sessions)
+  const repositories = useAppStore(s => s.repositories)
+  const messages = useAppStore(s => s.messages)
   const [fileError, setFileError] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
@@ -950,12 +958,11 @@ function SessionFilesPanel() {
       setApplying(false)
     }
   }
-  const stagedEdits = latestStagedEdits(
+  const stagedEdits = useMemo(() => latestStagedEdits(
     activeSessions ? messages.filter(m => m.session_id === activeSessions) : messages,
-  )
-  const listedFiles = applyStagedToFiles(sessionFiles, stagedEdits, activeSessions || '')
-  const counts = fileCounts(listedFiles)
-  const visibleFiles = listedFiles.filter(f => matchesFileFilter(f, fileFilter))
+  ), [messages, activeSessions])
+  const listedFiles = useMemo(() => applyStagedToFiles(sessionFiles, stagedEdits, activeSessions || ''),
+    [sessionFiles, stagedEdits, activeSessions])
   const hasGithubFiles = sessionFiles.some(f => f.github_meta)
   const hasOutOfSync = sessionFiles.some(f => githubFileModifiedSincePush(f))
 
@@ -1044,7 +1051,7 @@ function SessionFilesPanel() {
       <div className="h-10 px-2.5 border-b border-border flex items-center gap-2 shrink-0">
         <span className="text-[11px] text-muted tabular-nums truncate">
           {listedFiles.length > 0
-            ? `${listedFiles.length} file${listedFiles.length > 1 ? 's' : ''}`
+            ? `${listedFiles.length.toLocaleString()} file${listedFiles.length > 1 ? 's' : ''}`
             : 'No files yet'}
         </span>
         <div className="ml-auto flex items-center gap-0.5 shrink-0">
@@ -1103,13 +1110,8 @@ function SessionFilesPanel() {
           onChange={(e) => handleUpload(e.target.files)}
         />
       </div>
-      {listedFiles.length > 0 && (
-        <div className="px-3 py-2 border-b border-border/60 overflow-x-auto shrink-0">
-          <FileFilterTabs counts={counts} size="sm" className="max-w-full flex-wrap" />
-        </div>
-      )}
-      <div className="flex-1 overflow-y-auto py-1">
-        {listedFiles.length === 0 ? (
+      {listedFiles.length === 0 ? (
+        <div className="flex-1 overflow-y-auto py-1">
           <div className="flex flex-col items-center justify-center h-full gap-3 px-4 text-center pb-8">
             <div className="w-12 h-12 rounded-2xl bg-surface flex items-center justify-center">
               <Description sx={{ fontSize: 22 }} className="text-muted/70" />
@@ -1141,13 +1143,10 @@ function SessionFilesPanel() {
               </button>
             </div>
           </div>
-        ) : visibleFiles.length === 0 ? (
-          <div className="px-4 py-6 text-center text-[12px] text-muted/60">
-            No {fileFilter === 'new' ? 'new' : fileFilter === 'edited' ? 'AI-edited' : 'current'} files in this chat
-          </div>
-        ) : (
-          <div className="px-2 py-1 space-y-0.5">
-            {visibleFiles.map(file => {
+        </div>
+      ) : (
+        <FileList files={listedFiles} sessionId={activeSessions} disabled={applying}>
+            {file => {
               const staged = stagedCountsFor(file.filename, stagedEdits)
               return (
               <div
@@ -1156,7 +1155,7 @@ function SessionFilesPanel() {
               >
                 <span className="mt-0.5"><FileKindGlyph file={file} size={16} /></span>
                 <div className="flex-1 min-w-0">
-                  <p className="text-[12px] font-medium text-ink [overflow-wrap:anywhere]" title={file.repo_path || file.filename}>{file.filename}</p>
+                  <p className="text-[12px] leading-5"><FilePath name={file.filename} /></p>
                   {(file.lines > 0 || isCreatedFile(file) || isEditedFile(file) || !!file.disk_state || (staged && (staged.added > 0 || staged.removed > 0)) || !file.id.startsWith('staged:')) && (
                     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-0.5">
                       {isCreatedFile(file) && <NewBadge compact />}
@@ -1176,7 +1175,7 @@ function SessionFilesPanel() {
                         <DiffStatsBadge fileId={file.id} />
                       )}
                       {fileMetaLabel(file.lines, file.symbol_count) && (
-                        <span className="text-[10px] text-faint whitespace-nowrap">{fileMetaLabel(file.lines, file.symbol_count)}</span>
+                        <span className="text-[10px] text-muted whitespace-nowrap">{fileMetaLabel(file.lines, file.symbol_count)}</span>
                       )}
                       {!file.id.startsWith('staged:') && (
                         <span className="ml-auto flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
@@ -1186,17 +1185,20 @@ function SessionFilesPanel() {
                               onClick={() => setDatalabFile(file)}
                               className="text-[10px] font-medium px-1.5 py-0.5 rounded-md text-accent border border-accent/25 hover:bg-accent/10 transition-all flex-shrink-0"
                               title="Edit with DataLab"
+                              aria-label={`Edit ${file.filename} with DataLab`}
                             >DataLab</button>
                           )}
                           <button
                             onClick={() => handleDownload(file)}
                             className="text-faint hover:text-accent transition-all flex-shrink-0"
                             title="Download file"
+                            aria-label={`Download ${file.filename}`}
                           ><Download sx={{ fontSize: 14 }} /></button>
                           <button
                             onClick={() => { void handleRemove(file) }}
                             className="text-faint hover:text-red-400 transition-all flex-shrink-0"
                             title="Remove from chat"
+                            aria-label={`Remove ${file.filename} from chat`}
                           ><Close sx={{ fontSize: 13 }} /></button>
                         </span>
                       )}
@@ -1205,10 +1207,9 @@ function SessionFilesPanel() {
                 </div>
               </div>
               )
-            })}
-          </div>
-        )}
-      </div>
+            }}
+        </FileList>
+      )}
       {fileError && <p role="alert" className="px-3 py-2 text-xs text-danger [overflow-wrap:anywhere]">{fileError}</p>}
       {repoMode && unsaved.length > 0 && (
         <div className="border-t border-border px-3 py-2 flex flex-wrap items-center gap-2">

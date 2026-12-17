@@ -1265,6 +1265,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
 
   const skipAll = () => {
     for (const c of pendingChanges) saveSkipped(sessionId, c.id)
+    notifyApplied() // Re-evaluate pending review and deferred folder refreshes.
     setSkipped(p => ({
       ...p,
       ...Object.fromEntries(pendingChanges.map((c: any) => [c.id, true]))
