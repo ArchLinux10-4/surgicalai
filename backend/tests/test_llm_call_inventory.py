@@ -136,6 +136,7 @@ SDK_CALL_SITES: dict[str, str] = {
     "services/anthropic_billing.py": "ctx",  # usage_probe
     "routers/settings.py": "ctx",  # usage_probe on the key check; models.list() is free
     "routers/chat.py": "ctx",
+    "routers/prompt_engineer.py": "ctx",
     "services/gpt_correction.py": (
         "inherits: called from the pipeline (asyncio.to_thread copies the context)"
     ),

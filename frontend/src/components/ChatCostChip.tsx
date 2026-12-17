@@ -62,7 +62,10 @@ export function ChatCostChip({ sessionId, refreshKey, pollWhileActive }: Props) 
       {open && cost && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-full mt-1 z-50 w-[320px] max-h-[360px] overflow-y-auto rounded-lg border border-border bg-base shadow-lg p-3 text-xs">
+          <div className={`absolute right-0 top-full mt-1 z-50 w-[320px] max-h-[360px] overflow-y-auto rounded-lg border border-border bg-base shadow-lg p-3 text-xs ${
+            cost.by_purpose.some(p => p.purpose === 'prompt_engineer')
+              ? 'max-[769px]:fixed max-[769px]:inset-x-3 max-[769px]:top-auto max-[769px]:bottom-16 max-[769px]:mx-auto max-[769px]:w-auto max-[769px]:max-w-[320px] max-[769px]:max-h-[70dvh]' : ''
+          }`}>
             <p className="font-medium text-fg mb-2">Chat cost (estimate)</p>
             {cost.tracking_started_at ? (
               <p className="text-muted text-[10px] mb-2">Tracked since {cost.tracking_started_at.slice(0, 10)}</p>
@@ -88,13 +91,17 @@ export function ChatCostChip({ sessionId, refreshKey, pollWhileActive }: Props) 
             <ul className="space-y-0.5 mb-2">
               {cost.by_purpose.map(p => (
                 <li key={p.purpose} className="flex justify-between text-[10px]">
-                  <span>{p.purpose}</span>
-                  <span className="font-mono">{formatUsd(p.cost_usd, false)}</span>
+                  <span>{p.purpose === 'prompt_engineer' ? 'Prompt Engineer' : p.purpose}
+                    {p.purpose === 'prompt_engineer' && p.input_tokens != null && p.output_tokens != null && (
+                      <span className="block text-muted">{p.estimated ? 'Estimated ' : ''}tokens: {p.input_tokens.toLocaleString()} in · {p.output_tokens.toLocaleString()} out</span>
+                    )}
+                  </span>
+                  <span className="font-mono">{formatUsd(p.cost_usd, p.purpose === 'prompt_engineer' && !!p.estimated)}</span>
                 </li>
               ))}
             </ul>
             <p className="text-[10px] text-muted leading-snug">
-              List-price estimate, not an invoice. Stopped OpenAI/Grok calls may be marked ~ (lower bound).
+              List-price estimate, not an invoice. ~ means usage is estimated; interrupted calls may be incomplete.
               {cost.unpriced_calls > 0 ? ` ${unpricedLabel(cost.unpriced_calls)}.` : ''}
             </p>
           </div>

@@ -846,7 +846,9 @@ def get_session_cost(session_id: str, request: Request):
         ).fetchall()
         by_purpose = conn.execute(
             """
-            SELECT purpose, SUM(COALESCE(cost_nano_usd, 0)) AS cost_nano
+            SELECT purpose, SUM(COALESCE(cost_nano_usd, 0)) AS cost_nano,
+                   SUM(input_tokens + cache_read_tokens + cache_write_tokens) AS input_tokens,
+                   SUM(output_tokens) AS output_tokens, MAX(estimated) AS any_estimated
             FROM llm_usage_events WHERE session_id = ?
             GROUP BY purpose ORDER BY cost_nano DESC
             """,
@@ -896,6 +898,11 @@ def get_session_cost(session_id: str, request: Request):
         "by_purpose": [
             {
                 "purpose": r["purpose"],
+                **({
+                    "input_tokens": int(r["input_tokens"] or 0),
+                    "output_tokens": int(r["output_tokens"] or 0),
+                    "estimated": bool(r["any_estimated"]),
+                } if r["purpose"] == "prompt_engineer" else {}),
                 "cost_usd": nano_to_usd_str(int(r["cost_nano"] or 0)),
             }
             for r in by_purpose

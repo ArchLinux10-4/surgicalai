@@ -60,6 +60,7 @@ import { ChatEmptyState } from './ChatEmptyState'
 import { isLocalInstall, openFolderChat } from '../lib/openFolder'
 import { missingModelNote } from '../lib/modelAvailability'
 import { VoiceButton } from './VoiceButton'
+import { PromptEngineer } from './PromptEngineer'
 import { validateFileSize } from '../utils/fileValidation'
 import { acquireApplyLock, releaseApplyLock } from '../lib/fileApplyLock'
 import { runWithConcurrency, retryRateLimited, UPLOAD_CONCURRENCY } from '../lib/uploadQueue'
@@ -2638,11 +2639,13 @@ export function ChatPanel() {
     }
   }
 
-  const ensureSession = async () => {
+  const ensureSession = async (beforeActivate?: (id: string) => boolean) => {
     if (activeSessions) return activeSessions
     const inherited = sessions.find(s => s.id === activeSessions)?.repository_id
-    const s = await api.chat.createSession({ title: input.slice(0, 40) || 'New Chat', repository_id: inherited || undefined })
+    const title = beforeActivate ? 'New Chat' : input.slice(0, 40) || 'New Chat'
+    const s = await api.chat.createSession({ title, repository_id: inherited || undefined })
     const updated = await api.chat.getSessions()
+    if (beforeActivate && !beforeActivate(s.id)) return ''
     setSessions(updated)
     setActiveSession(s.id)
     return s.id
@@ -3769,6 +3772,11 @@ export function ChatPanel() {
                   Web
                 </button>
               )}
+              <PromptEngineer
+                ensureSession={ensureSession} sessionId={activeSessions} settings={settings} disabled={isCompacting}
+                draft={input} setDraft={setInput} textarea={textareaRef}
+                onUsage={() => setCostRefreshKey(k => k + 1)}
+              />
               {modeMenuOpen && (
                   <>
                     <div aria-hidden="true" className="fixed inset-0 z-40" onClick={() => setModeMenuOpen(false)} />
