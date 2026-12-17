@@ -831,7 +831,13 @@ export function MobileChatPanel() {
       creditPausePollRef.current = null
     }
     if (activeSessions) {
-      api.sessionFiles.list(activeSessions).then(setSessionFiles).catch(() => {})
+      // A first upload can finish while the initial (empty) list is in flight.
+      // Never replace newer composer state with that earlier snapshot.
+      const initialFiles = useAppStore.getState().sessionFiles
+      api.sessionFiles.list(activeSessions).then(files => {
+        const state = useAppStore.getState()
+        if (state.activeSessions === activeSessions && state.sessionFiles === initialFiles) setSessionFiles(files)
+      }).catch(() => {})
       // Rehydrate any active Anthropic credit-pause (same API as desktop).
       api.chat.getCreditPause(activeSessions)
         .then((resp) => {
@@ -1965,24 +1971,33 @@ export function MobileChatPanel() {
       setError('Connection to the agent was lost — please resend your message.')
     }
   }
+  const [uploadingFiles, setUploadingFiles] = useState(false)
   // File upload
   const handleFileUpload = async (files: FileList | null) => {
-    if (!files?.length) return
-    const sessionId = await ensureSession()
-    for (const file of Array.from(files)) {
-      // ── File size validation ─────────────────────────────────────────
-      const sizeErr = validateFileSize(file.name, file.size)
-      if (sizeErr) { toast.error(sizeErr); continue }
-
-      try {
-        const content = await file.text()
-        const body = { filename: file.name, content, file_type: 'code' as const }
-        const uploaded = await api.sessionFiles.upload(sessionId, body)
-        setSessionFiles([...(useAppStore.getState().sessionFiles), uploaded])
-        toast.success(`${file.name} uploaded`)
-      } catch (e: any) {
-        toast.error(`Upload failed: ${file.name}`)
+    if (!files?.length || uploadingFiles) return
+    const selected = Array.from(files)
+    setUploadingFiles(true)
+    try {
+      const sessionId = await ensureSession()
+      for (const file of selected) {
+        const sizeErr = validateFileSize(file.name, file.size)
+        if (sizeErr) { toast.error(sizeErr); continue }
+        try {
+          // Preserve binary bytes; reuse the existing multipart parser for documents and images.
+          const form = new FormData()
+          form.append('file', file)
+          form.append('filename', file.name)
+          const uploaded = /\.(png|jpe?g|webp|gif|bmp|heic|heif|pdf|xlsx?|csv|tsv)$/i.test(file.name)
+            ? await api.sessionFiles.uploadMultipart(sessionId, form)
+            : await api.sessionFiles.upload(sessionId, { filename: file.name, content: await file.text(), file_type: 'code' })
+          if (useAppStore.getState().activeSessions === sessionId) useAppStore.getState().addSessionFile(uploaded)
+          toast.success(`${file.name} uploaded`)
+        } catch {
+          toast.error(`Upload failed: ${file.name}`)
+        }
       }
+    } finally {
+      setUploadingFiles(false)
     }
   }
 
@@ -2258,6 +2273,7 @@ export function MobileChatPanel() {
           {input.trim() && (
             <div className="flex flex-wrap items-center gap-2 px-3 py-1">
               <PromptEngineer
+                files={sessionFiles} blocks={pastedBlocks} uploading={uploadingFiles}
                 ensureSession={ensureSession} sessionId={activeSessions} settings={settings} disabled={isCompacting}
                 draft={input} setDraft={setInput} textarea={textareaRef}
                 onUsage={() => setCostRefreshKey(k => k + 1)}

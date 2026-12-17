@@ -1135,7 +1135,12 @@ def install(targets: dict | None = None) -> None:
                     # on Stop/timeout. Other Responses consumers are unchanged.
                     fallback = None
                     if ctx and ctx.purpose == "prompt_engineer":
-                        hint = f"{kwargs.get('instructions', '')}\n{kwargs.get('input', '')}"
+                        source = kwargs.get('input', '')
+                        if isinstance(source, list):
+                            # Without final usage, estimate text only. Base64 is not billed as text.
+                            source = '\n'.join(part['text'] for msg in source for part in msg['content']
+                                               if part['type'] == 'input_text')
+                        hint = f"{kwargs.get('instructions', '')}\n{source}"
                         fallback = _OpenAIStreamState(ctx, model, "openai", hint)
                     return _ResponsesAsyncStreamProxy(
                         resp, lambda r: _one(r, ctx, model, t0), fallback)

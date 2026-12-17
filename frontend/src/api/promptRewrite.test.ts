@@ -6,6 +6,13 @@ const encode = (event: object) => `data: ${JSON.stringify(event)}\n\n`
 const draft = 'Check café totals.\n検証してください。'
 const prefix = encode({ delta: 'Expert: Data QA\n' }) + encode({ delta: draft })
 
+test('excerpt notice survives interruption and text progress fires exactly once', async () => {
+  let starts = 0
+  const result = await readRewrite(stream(encode({ excerpts: true }) + prefix, true), () => { starts++ })
+  assert.equal(starts, 1)
+  assert.deepEqual(result, { expert: 'Data QA', prompt: draft, excerpts: true, complete: false, reason: 'interrupted' })
+})
+
 function stream(text: string, broken = false) {
   const bytes = new TextEncoder().encode(text)
   let i = 0

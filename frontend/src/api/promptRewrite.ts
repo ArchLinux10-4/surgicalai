@@ -1,9 +1,10 @@
-export type RewriteResult = { prompt: string; expert: string; complete: boolean; reason: string }
+export type RewriteResult = { prompt: string; expert: string; complete: boolean; reason: string; excerpts?: boolean }
 
 // Only the provider's explicit success marker can authorize replacing a draft.
 // An EOF, timeout, or broken frame must still return all preceding text.
-export async function readRewrite(body: ReadableStream<Uint8Array>): Promise<RewriteResult> {
+export async function readRewrite(body: ReadableStream<Uint8Array>, onText?: () => void): Promise<RewriteResult> {
   const reader = body.getReader()
+  let excerpts = false
   const decoder = new TextDecoder()
   let buffer = '', raw = '', reason = 'interrupted'
   try {
@@ -15,7 +16,11 @@ export async function readRewrite(body: ReadableStream<Uint8Array>): Promise<Rew
       for (const line of lines) {
         if (!line.startsWith('data:')) continue
         const event = JSON.parse(line.slice(5))
-        if (typeof event.delta === 'string') raw += event.delta
+        if (event.excerpts === true) excerpts = true
+        if (typeof event.delta === 'string') {
+          if (!raw && event.delta) onText?.()
+          raw += event.delta
+        }
         if (event.end) reason = event.end
       }
       if (done || reason !== 'interrupted') break
@@ -29,5 +34,5 @@ export async function readRewrite(body: ReadableStream<Uint8Array>): Promise<Rew
   const header = raw.match(/^\s*Expert:[ \t]*([^\r\n]{1,40})(?:\r?\n|$)/u)
   const expert = header?.[1].trim() ?? ''
   const prompt = raw.slice(header?.[0].length ?? 0).trim()
-  return { prompt, expert, complete: reason === 'complete' && !!expert && !!prompt, reason }
+  return { prompt, expert, complete: reason === 'complete' && !!expert && !!prompt, reason, ...(excerpts ? { excerpts } : {}) }
 }
