@@ -1372,10 +1372,12 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(path ? { path } : {}),
       }),
-    apply: (sessionId: string, fileIds?: string[], force = false) =>
+    reloadFolder: (sessionId: string, fileId: string) =>
+      request<{ok: boolean}>(`/chat/${sessionId}/files/${requireFileId(fileId, 'reload this file')}/reload-folder`, { method: 'POST' }),
+    apply: (sessionId: string, fileIds?: string[], force = false, revision?: string, revisions?: Record<string, string>) =>
       request<import('../types').RepoApplyResult>(`/chat/${sessionId}/files/apply`, {
         method: 'POST',
-        body: JSON.stringify({ file_ids: fileIds ?? null, force }),
+        body: JSON.stringify({ file_ids: fileIds ?? null, force, revision, revisions }),
       }),
     list: (sessionId: string) =>
       request<any[]>(`/chat/${sessionId}/files`),
@@ -1393,8 +1395,8 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(content != null ? { content } : {}),
       }),
-    update: (sessionId: string, fileId: string, content: string, label?: string) =>
-      request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'save this file')}`, { method: 'PUT', body: JSON.stringify(label ? { content, label } : { content }) }),
+    update: (sessionId: string, fileId: string, content: string, label?: string, expected_sha?: string, applied_ids?: string[], single_change?: unknown) =>
+      request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'save this file')}`, { method: 'PUT', body: JSON.stringify({ content, label, expected_sha, ...(expected_sha ? { applied_ids, single_change } : {}) }) }),
     undo: (sessionId: string, fileId: string) =>
       request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'undo this file')}/undo`, { method: 'POST' }),
     /** Full, browsable edit history for a file — every past saved state, not just the last one. */

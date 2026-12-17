@@ -1,3 +1,4 @@
+import { refreshInBackground, useFolderRefresh } from '../lib/folderFiles'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import { useAppStore } from '../stores/appStore'
@@ -8,6 +9,7 @@ export function refreshRepoBranch(sessionId: string) {
   const state = useAppStore.getState()
   const repoId = state.sessions.find(s => s.id === sessionId)?.repository_id
   if (!repoId) return
+  refreshInBackground(sessionId)
   api.repositories.status(repoId).then((st) => {
     const cur = useAppStore.getState()
     cur.setRepositories(cur.repositories.map(r => (
@@ -18,6 +20,7 @@ export function refreshRepoBranch(sessionId: string) {
 
 export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
   const activeSessions = useAppStore(s => s.activeSessions)
+  useFolderRefresh(activeSessions)
   const lines = useAppStore(s => s.gitTerminalLines)
   const gitSteps = useAppStore(s => s.gitSteps)
   const gitResult = useAppStore(s => s.gitResult)

@@ -1,4 +1,5 @@
 import { api } from '../api/client'
+import { assertActiveFile } from '../lib/folderFiles'
 
 export type ApplyDestination = 'session_copy' | 'disk'
 
@@ -32,11 +33,13 @@ export async function applyChanges(input: {
   mode: 'one' | 'all'
   save?: boolean
   saveLabel?: string
+  expectedSha?: string
 }): Promise<{
   appliedIds: string[]
   failed: ApplyFailure[]
   destination: ApplyDestination
   modifiedContent: string
+  changed: boolean
   raw: any
 }> {
   const body = {
@@ -45,6 +48,8 @@ export async function applyChanges(input: {
     change_id: input.changes[0]?.id,
     changes: input.changes,
     file_content: input.fileContent,
+    // A download never saves. Folder edits acknowledge only in the guarded PUT.
+    preview_only: !input.fileId || !!input.expectedSha,
   }
   const raw = input.mode === 'one'
     ? await api.surgical.apply(body)
@@ -67,15 +72,25 @@ export async function applyChanges(input: {
     .map(change => change?.id)
     .filter((id: string) => id && !blocking.has(id))
   let destination: ApplyDestination = 'session_copy'
-  const modifiedContent = raw?.modified_content || ''
-  if (input.save && input.sessionId && input.fileId && modifiedContent) {
+  const modifiedContent = raw?.modified_content
+  const changed = typeof modifiedContent === 'string' && modifiedContent !== input.fileContent && raw?.applied_count !== 0
+  // An unchanged/invalid result must not trigger an auto-apply of unrelated
+  // chat edits. Only an explicit per-change result can establish a no-op.
+  if (!changed && !input.changes.every(c => c.id && failed.some(item => item.id === c.id))) {
+    throw new Error('No verified change was returned. Review the file before retrying.')
+  }
+  if (input.save && input.sessionId && input.fileId && changed) {
+    assertActiveFile(input.sessionId, input.fileId, input.filename)
     const saved = await api.sessionFiles.update(
       input.sessionId,
       input.fileId,
       modifiedContent,
       input.saveLabel,
+      input.expectedSha,
+      appliedIds,
+      input.mode === 'one' ? input.changes[0] : undefined,
     )
     if (saved?.written_to_disk) destination = 'disk'
   }
-  return { appliedIds, failed, destination, modifiedContent, raw }
+  return { appliedIds, failed, destination, modifiedContent, changed, raw }
 }

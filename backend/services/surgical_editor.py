@@ -5,6 +5,7 @@ Best Practice #3: Always backup before writing.
 """
 import os
 import shutil
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -23,11 +24,20 @@ def _backup_file(file_path: str) -> Optional[str]:
         return None
 
     backup_dir = src.parent / ".surgicalai_backups"
-    backup_dir.mkdir(exist_ok=True)
+    backup_dir.mkdir(mode=0o700, exist_ok=True)
+    if backup_dir.is_symlink():
+        raise OSError('Backup directory is a symbolic link')
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = backup_dir / f"{src.name}.{timestamp}.bak"
-    shutil.copy2(str(src), str(backup_path))
+    backup_path = backup_dir / f"{src.name}.{timestamp}_{uuid.uuid4().hex[:12]}.bak"
+    # A second save within the same second must not overwrite the first
+    # recovery point. Exclusive creation also rejects a pre-existing link.
+    with src.open('rb') as reader, backup_path.open('xb') as writer:
+        os.fchmod(writer.fileno(), 0o600)
+        shutil.copyfileobj(reader, writer)
+        writer.flush()
+        shutil.copystat(src, backup_path, follow_symlinks=False)
+        os.fsync(writer.fileno())
     return str(backup_path)
 
 

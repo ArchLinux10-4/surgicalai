@@ -1,3 +1,4 @@
+import { refreshInBackground } from '../lib/folderFiles'
 import React, { useState, useRef, useEffect, useCallback, useMemo, Component } from 'react'
 import { useAppStore, type BrowserShot, type PickedElementRef, type LiveEditCardState } from '../stores/appStore'
 import { api, type SteerStream } from '../api/client'
@@ -1473,14 +1474,7 @@ export function ChatPanel() {
     setProgressHistory([])
     progressHistoryRef.current = []
     if (activeSessions) {
-      // A first upload can finish before this initial list returns.
-      const initialFiles = useAppStore.getState().sessionFiles
-      api.sessionFiles.list(activeSessions)
-        .then(files => {
-          const state = useAppStore.getState()
-          if (state.activeSessions === activeSessions && state.sessionFiles === initialFiles) setSessionFiles(files)
-        })
-        .catch(() => {})
+      refreshInBackground(activeSessions)
       // Rehydrate any active Anthropic credit-pause for this session.
       api.chat.getCreditPause(activeSessions)
         .then((resp) => {
@@ -1642,7 +1636,7 @@ export function ChatPanel() {
       _model: result._model || 'N/A',
       _tools: taskId ? snapshotTaskTools(sid, taskId) : undefined,
     })
-    api.sessionFiles.list(sid).then(setSessionFiles).catch(() => {})
+    refreshInBackground(sid)
   }
 
   const handleTaskEvent = (event: any) => {
@@ -1684,7 +1678,7 @@ export function ChatPanel() {
     }
     if (onFinish) onFinish()
     else api.chat.getSessions().then(setSessions).catch(() => {})
-    api.sessionFiles.list(sid).then(setSessionFiles).catch(() => {})
+    refreshInBackground(sid)
   }
 
   const runTaskQueue = (sid: string, runId: string, tasks: any[], onFinish?: () => void) => {
@@ -1879,7 +1873,7 @@ export function ChatPanel() {
           _model: result._model || 'N/A',
           _tools,
         } as any)
-        api.sessionFiles.list(sid).then(setSessionFiles).catch(() => {})
+        refreshInBackground(sid)
         setCreditPause(null)
       },
       (_full, _model) => {
@@ -2082,7 +2076,7 @@ export function ChatPanel() {
         }
         if (isFirst) autoRename()
         else api.chat.getSessions().then(setSessions).catch(() => {})
-        api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {})
+        refreshInBackground(sessionId)
       },
       (fullText: string, model?: string) => {
         clearStaleFileRequest(sessionId)
@@ -2144,7 +2138,7 @@ export function ChatPanel() {
         }
         if (isFirst) autoRename()
         else api.chat.getSessions().then(setSessions).catch(() => {})
-        api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {})
+        refreshInBackground(sessionId)
         // The stream ends after QA with no final result frame, and clearing the
         // stream above dropped the live QA notes. Without this the card stays
         // on "Checking…" with Apply disabled until the chat is reloaded. The
@@ -2513,7 +2507,7 @@ export function ChatPanel() {
         if (!id) return
         useAppStore.getState().setQaProgress(sessionId, id, event)
       },
-      () => { api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {}) },
+      () => { refreshInBackground(sessionId) },
     )
     abortMapRef.current.set(sessionId, ctrl)
   }, [sessionFiles, clearStaleFileRequest]) // all setters + clearStaleFileRequest are stable; only sessionFiles can change
@@ -3422,7 +3416,7 @@ export function ChatPanel() {
               }}
               onFilesAdded={() => {
                 if (activeSessions) {
-                  api.sessionFiles.list(activeSessions).then(setSessionFiles).catch(() => {})
+                  refreshInBackground(activeSessions)
                 }
               }}
             />
@@ -3568,6 +3562,7 @@ export function ChatPanel() {
       {activeSessions && !isStreaming && (
         <div className="px-3 pt-2 flex-shrink-0">
           <ChangesStatusBar
+            key={activeSessions}
             messages={messages}
             sessionId={activeSessions}
             sessionFiles={sessionFiles}

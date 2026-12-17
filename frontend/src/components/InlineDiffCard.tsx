@@ -1,3 +1,6 @@
+import { FolderFileStatus } from './FolderFileStatus'
+import { identityError, resolveChangeFile, verifyFileRead } from '../lib/fileIdentity'
+import { assertActiveFile, refreshInBackground } from '../lib/folderFiles'
 import React, { useState, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
@@ -717,19 +720,9 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   // Preview toggle — one per file, not per change (Live Preview renders the whole file)
   const [showFilePreview, setShowFilePreview] = useState(false)
 
-  const { setSessionFiles } = useAppStore()
-  // ── file_id recovery net ────────────────────────────────────────────────
-  // Every apply/undo/version call is keyed on this id. If the pipeline emitted
-  // an empty file_id (a producer that never persisted its content to
-  // session_files), recover it by filename from the live session file list.
-  // Without this, the request URL collapses to `/chat/{sid}/files/` and the
-  // apply silently does nothing — proven in session d021ff07, where two
-  // QA-clean edits were lost to `GET /files/ 307` with no PUT ever sent.
   const sessionFilesForId = useAppStore(s => s.sessionFiles)
-  const effectiveFileId: string =
-    fileData.file_id ||
-    sessionFilesForId.find(f => f.filename === (fileData.filename || filename))?.id ||
-    ''
+  const folderFile = resolveChangeFile(sessionFilesForId, sessionId, filename, fileData)
+  const effectiveFileId = folderFile?.id || ''
   useEffect(() => {
     if (!effectiveFileId) return
     const onFocus = (ev: Event) => {
@@ -743,31 +736,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
     return () => window.removeEventListener('sai-focus-file', onFocus)
   }, [effectiveFileId])
   const [applying, setApplying] = useState(false)
-  // "Save to folder": Apply updates the chat copy. In a folder chat the file
-  // only reaches disk when auto-apply is on, so the card offers the write too.
-  const diskState = sessionFilesForId.find(f => f.id === effectiveFileId)?.disk_state ?? null
-  const [savingDisk, setSavingDisk] = useState(false)
-  const saveToFolder = async () => {
-    if (!effectiveFileId || savingDisk) return
-    setSavingDisk(true)
-    try {
-      let result = await api.sessionFiles.apply(sessionId, [effectiveFileId], false)
-      if (result.conflicts?.length) {
-        const why = result.conflicts[0].reason === 'missing'
-          ? 'is missing from the folder'
-          : 'changed on disk after this chat loaded it'
-        if (!window.confirm(`${filename} ${why}. Save anyway and overwrite it? A backup is kept when backups are on.`)) return
-        result = await api.sessionFiles.apply(sessionId, [effectiveFileId], true)
-      }
-      if (result.applied?.length) toast.success(`Saved ${filename} to the folder`)
-      else toast.info('Nothing to save')
-    } catch (e: any) {
-      toast.error('Save to folder failed', e?.message)
-    } finally {
-      setSavingDisk(false)
-      api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {})
-    }
-  }
+  const [fileError, setFileError] = useState('')
   const [applyProgress, setApplyProgress] = useState<ApplyProgress | null>(null)
   const [applyStartedAt, setApplyStartedAt] = useState(0)
   // Cmd+Y ownership: every FileChangeCard used to register a global
@@ -797,7 +766,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
 
   // Pre-fetch original file content so Preview works before Apply
   useEffect(() => {
-    if (!isVisualFile(filename)) return
+    if (!effectiveFileId || !isVisualFile(filename)) return
     api.sessionFiles.get(sessionId, effectiveFileId)
       .then(f => setOriginalCode(f.content))
       .catch(() => {})
@@ -943,7 +912,8 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
 
   // Apply all selected changes in one call
   const handleApplySelected = async () => {
-    if (selectedChanges.length === 0) return
+    if (!effectiveFileId || applying || selectedChanges.length === 0) return
+    setFileError('')
     // Defense in depth — never apply machine hard-stops or unacked LLM blocks
     // even if UI state desyncs.
     for (const ch of selectedChanges) {
@@ -961,16 +931,6 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
         return
       }
     }
-    // Session d021ff07: empty file_id made apply URL collapse and silently fail.
-    if (!effectiveFileId) {
-      clientLog('diff_apply_missing_file_id', {
-        filename,
-        changeCount: selectedChanges.length,
-        fileExpanded,
-      }, sessionId)
-      toast.error('Cannot apply — file id missing. Refresh the session and try again.')
-      return
-    }
     // Mutual exclusion with the global "Apply All" bar (and other diff cards
     // for the same file) — see fileApplyLock.ts for the proven race this
     // closes. When nothing else is applying this file (the normal case),
@@ -982,7 +942,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
         changeCount: selectedChanges.length,
         fileExpanded,
       }, sessionId)
-      toast.error('This file is being applied elsewhere right now — please wait a moment and try again')
+      setFileError('This file is being applied elsewhere right now — please wait a moment and try again')
       return
     }
     const n = selectedChanges.length
@@ -1003,7 +963,9 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
     })
     let destinationNote = 'Saved to the session copy'
     try {
+      assertActiveFile(sessionId, effectiveFileId, filename)
       const fileData2 = await api.sessionFiles.get(sessionId, effectiveFileId)
+      verifyFileRead(fileData2, sessionId, effectiveFileId, filename)
       if (!originalCode) setOriginalCode(fileData2.content)
 
       setApplyProgress({
@@ -1017,12 +979,13 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
         fileId: effectiveFileId,
         changes: selectedChanges,
         fileContent: fileData2.content,
+        expectedSha: fileData2.content_sha,
         mode: selectedChanges.length === 1 ? 'one' : 'all',
       })
       const result = outcome.raw
 
-      const newContent = result.modified_content || ''
-      if (newContent) {
+      const newContent = result.modified_content
+      if (outcome.changed) {
         try {
           setApplyProgress({
             stage: 'saving',
@@ -1032,7 +995,9 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
           const changeLabel = selectedChanges.length === 1
             ? `Applied: ${selectedChanges[0]?.symbol?.full_path || selectedChanges[0]?.symbol?.name || 'change'}`
             : `Applied ${selectedChanges.length} changes`
-          const saved = await api.sessionFiles.update(sessionId, effectiveFileId, newContent, changeLabel)
+          assertActiveFile(sessionId, effectiveFileId, filename)
+          const saved = await api.sessionFiles.update(sessionId, effectiveFileId, newContent, changeLabel,
+            fileData2.content_sha, outcome.appliedIds, selectedChanges.length === 1 ? selectedChanges[0] : undefined)
           destinationNote = saved?.written_to_disk ? 'Written to disk' : 'Saved to the session copy'
           console.debug('[InlineDiffCard] DB updated OK, re-syncing originalCode from DB')
           // Re-fetch originalCode from DB — replicates what page refresh does on mount.
@@ -1054,10 +1019,11 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
             console.warn('[InlineDiffCard] originalCode re-fetch failed (non-fatal):', refetchErr?.message)
           }
           // Refresh session files list so GitHub sync status reflects new updated_at
-          api.sessionFiles.list(sessionId).then(setSessionFiles).catch(() => {})
+          refreshInBackground(sessionId)
         } catch (err: any) {
           console.error('[InlineDiffCard] sessionFiles.update FAILED:', err?.message || err)
-          toast.error('Changes applied but failed to save to session — try refreshing')
+          refreshInBackground(sessionId)
+          throw new Error(err?.message || 'File not saved. Refresh and review before retrying.')
         }
       }
 
@@ -1076,6 +1042,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
       const okCount = selectedChanges.length - failedChanges.length - alreadyAppliedIds.size
 
       if (failedChanges.length > 0) {
+        setFileError(failedChanges.map((f: any) => applyFailureCopy(f.code)).join(' '))
         console.warn('[InlineDiffCard] apply reported failed changes:', failedChanges)
         clientLog('diff_apply_partial_failures', {
           filename,
@@ -1103,7 +1070,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
       }
       setModifiedCode(undefined)  // clear so LivePreview falls back to originalCode (fresh from DB)
       setPreviewKey(k => k + 1)     // force full remount — replicates page refresh
-      onApplied?.(filename, newContent)
+      if (outcome.changed) onApplied?.(filename, newContent)
       setApplyProgress({
         stage: 'marking',
         label: applyStageLabel('marking'),
@@ -1122,54 +1089,9 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
       notifyApplied()
     } catch (e: any) {
       const errMsg: string = e?.message || 'Apply failed'
-      // If code couldn't be found, it was likely already applied — auto-mark it
-      if (errMsg.includes("Couldn't find the exact code") || errMsg.includes("could not find") || errMsg.includes("exact code")) {
-        const markPromises: Promise<any>[] = []
-        for (const change of selectedChanges) {
-          saveApplied(sessionId, change.id)
-          setApplied(p => ({ ...p, [change.id]: true }))
-          if (change.diff) {
-            const { added, removed } = diffLineCounts(change.diff)
-            recordDiffStats(effectiveFileId, added, removed)
-          }
-          // Persist to backend DB too — without this, ApplyAllButton (which
-          // reads applied state ONLY from the DB via api.surgical.getApplied)
-          // never learns this change is done, even though this card now
-          // correctly shows "All applied". That left the sticky "Apply All"
-          // bar visible forever for changes that hit this fallback path.
-          if (sessionId) markPromises.push(api.surgical.markApplied(sessionId, change.id).catch(() => {}))
-        }
-        await Promise.all(markPromises)
-        // Re-sync originalCode from DB — the file is already modified,
-        // so our in-memory originalCode is stale. Replicate refresh.
-        try {
-          const freshFile = await api.sessionFiles.get(sessionId, effectiveFileId)
-          if (freshFile?.content) {
-            setOriginalCode(freshFile.content)
-            console.debug('[InlineDiffCard] originalCode re-synced after auto-mark, len=', freshFile.content.length)
-          }
-        } catch (refetchErr: any) {
-          console.warn('[InlineDiffCard] originalCode re-fetch failed (non-fatal):', refetchErr?.message)
-        }
-        clientLog('diff_apply_already_applied_fallback', {
-          filename,
-          fileId: effectiveFileId,
-          changeCount: selectedChanges.length,
-          elapsedMs: Date.now() - started,
-        }, sessionId)
-        toast.success('These changes appear to already be applied ✓')
-        notifyApplied()
-      } else {
-        clientLog('diff_apply_failed', {
-          filename,
-          fileId: effectiveFileId,
-          changeCount: selectedChanges.length,
-          error: String(errMsg).slice(0, 240),
-          elapsedMs: Date.now() - started,
-          fileExpanded,
-        }, sessionId)
-        toast.error(errMsg)
-      }
+      setFileError(errMsg)
+      clientLog('diff_apply_failed', { filename, fileId: effectiveFileId, changeCount: selectedChanges.length,
+        error: String(errMsg).slice(0, 240), elapsedMs: Date.now() - started, fileExpanded }, sessionId)
     } finally {
       setApplying(false)
       setApplyProgress(null)
@@ -1184,7 +1106,9 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   const FILE_UNDO_KEY = '__file__'
   const handleFileUndo = async () => {
     setUndoing(p => ({ ...p, [FILE_UNDO_KEY]: true }))
+    setFileError('')
     try {
+      assertActiveFile(sessionId, effectiveFileId, filename)
       const result = await api.sessionFiles.undo(sessionId, effectiveFileId)
       let revertedAdded = 0, revertedRemoved = 0
       for (const c of realChanges) {
@@ -1203,6 +1127,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
       setModifiedCode(undefined)
       // Sync originalCode to reverted content — replicates refresh behavior
       if (result.content) setOriginalCode(result.content)
+      refreshInBackground(sessionId)
       onApplied?.(filename, result.content)
       toast.success(
         result.disk === 'written'
@@ -1211,9 +1136,10 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
             ? `Reverted ${filename} in the chat. The file on disk has other changes, so it was left alone.`
             : `Reverted ${filename} to the previous version`
       )
+      notifyApplied()
       onChangeApplied?.(-1)
     } catch (e: any) {
-      toast.error(e.message || 'Undo failed')
+      setFileError(e.message || 'Undo failed')
     } finally {
       setUndoing(p => ({ ...p, [FILE_UNDO_KEY]: false }))
     }
@@ -1250,11 +1176,13 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   const openHistory = async () => {
     setShowHistory(true)
     setLoadingVersions(true)
+    setFileError('')
     try {
+      assertActiveFile(sessionId, effectiveFileId, filename)
       const v = await api.sessionFiles.listVersions(sessionId, effectiveFileId)
       setVersions(v)
     } catch (e: any) {
-      toast.error(e.message || 'Failed to load history')
+      setFileError(e.message || 'Failed to load history')
       setVersions([])
     } finally {
       setLoadingVersions(false)
@@ -1263,7 +1191,9 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
 
   const handleRestoreVersion = async (versionId: string) => {
     setRestoringId(versionId)
+    setFileError('')
     try {
+      assertActiveFile(sessionId, effectiveFileId, filename)
       const result = await api.sessionFiles.restoreVersion(sessionId, effectiveFileId, versionId)
       // Restoring changes file content out from under the applied/skipped
       // bookkeeping (same reasoning as file-level undo above) — clear it.
@@ -1274,14 +1204,16 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
       setSkipped({})
       setModifiedCode(undefined)
       if (result.content) setOriginalCode(result.content)
+      refreshInBackground(sessionId)
       onApplied?.(filename, result.content)
       toast.success(`Restored ${filename} to selected version`)
+      notifyApplied()
       onChangeApplied?.()
       setShowHistory(false)
       // Refresh the list so the freshly-created "Before restore" checkpoint shows up next time
       setVersions(null)
     } catch (e: any) {
-      toast.error(e.message || 'Restore failed')
+      setFileError(e.message || 'Restore failed')
     } finally {
       setRestoringId(null)
     }
@@ -1298,8 +1230,11 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   }
 
   const handleDownload = async () => {
+    setFileError('')
     try {
+      assertActiveFile(sessionId, effectiveFileId, filename)
       const fileData2 = await api.sessionFiles.get(sessionId, effectiveFileId)
+      verifyFileRead(fileData2, sessionId, effectiveFileId, filename)
       const changesToApply = selectedChanges.length > 0
         ? selectedChanges
         : pendingChanges
@@ -1321,7 +1256,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
       saveBlob(new Blob([content], { type: 'text/plain' }), filename)
       toast.success(`Downloaded ${filename}`)
     } catch (e: any) {
-      toast.error(e.message || 'Download failed')
+      setFileError(e.message || 'Download failed')
     }
   }
 
@@ -1344,7 +1279,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
       allApplied ? 'border-success/30 bg-success/5' : 'border-border'
     }`}>
       {/* ── Collapsed-by-default file row (Cursor-like) ─────────────────── */}
-      <div className={`flex items-center gap-2 px-3 py-2 ${fileExpanded ? 'bg-surface border-b border-border/50' : 'bg-surface/80'}`}>
+      <div className={`flex flex-wrap items-center gap-2 px-3 py-2 ${fileExpanded ? 'bg-surface border-b border-border/50' : 'bg-surface/80'}`}>
         <button
           type="button"
           onClick={() => {
@@ -1357,7 +1292,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
               pendingCount: pendingChanges.length,
             }, sessionId)
           }}
-          className="flex items-center gap-1.5 min-w-0 flex-1 text-left rounded-md -ml-1 pl-1 py-0.5 hover:bg-overlay/40 transition-colors"
+          className="flex items-center gap-1.5 min-w-0 flex-wrap flex-1 basis-56 text-left rounded-md -ml-1 pl-1 py-0.5 hover:bg-overlay/40 transition-colors"
           title={fileExpanded ? 'Collapse file details' : 'Expand to review changes'}
           aria-expanded={fileExpanded}
         >
@@ -1366,7 +1301,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
             className={`text-muted flex-shrink-0 transition-transform ${fileExpanded ? 'rotate-90' : ''}`}
           />
           <Description sx={{ fontSize: 14 }} className="text-accent flex-shrink-0" />
-          <span className="text-[13px] font-semibold text-ink truncate">{filename}</span>
+          <span className="text-[13px] font-semibold text-ink [overflow-wrap:anywhere]">{filename}</span>
           {realChanges.some((change: any) => supersededIds.includes(change.id)) && (
             <span className="text-[10px] font-medium text-warning flex-shrink-0">Superseded by a newer edit</span>
           )}
@@ -1392,13 +1327,13 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
         )}
 
         <div
-          className="flex items-center gap-1.5 flex-shrink-0 relative"
+          className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full relative"
           onClick={e => e.stopPropagation()}
         >
           {Object.values(applied).some(Boolean) && (
             <button
               onClick={handleFileUndo}
-              disabled={undoing[FILE_UNDO_KEY]}
+              disabled={!effectiveFileId || applying || undoing[FILE_UNDO_KEY]}
               className="flex items-center gap-1 px-2 py-1 bg-surface text-muted border border-border rounded-lg text-[11px] font-semibold hover:bg-overlay hover:text-ink transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               title="Revert to the version before the most recent change"
             >
@@ -1408,6 +1343,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
           )}
 
           <button
+            disabled={!effectiveFileId || applying}
             onClick={() => (showHistory ? setShowHistory(false) : openHistory())}
             className="flex items-center gap-1 px-2 py-1 bg-surface text-muted border border-border rounded-lg text-[11px] font-semibold hover:bg-overlay hover:text-ink transition-colors"
             title="Browse and restore any previous version of this file"
@@ -1490,25 +1426,10 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
             </button>
           )}
 
-          {diskState && diskState !== 'applied' && (
-            <button
-              type="button"
-              onClick={saveToFolder}
-              disabled={savingDisk || applying}
-              data-save-folder-btn
-              className="flex items-center gap-1 px-2 py-1 bg-accent/10 text-accent border border-accent/30 rounded-lg text-[11px] font-semibold hover:bg-accent/20 transition-colors disabled:opacity-50"
-              title={diskState === 'pending'
-                ? 'Write this file to your folder. Apply only updated the chat copy.'
-                : 'This file differs from the folder. Save asks before overwriting.'}
-            >
-              <FileDownload sx={{ fontSize: 12 }} />
-              {savingDisk ? 'Saving…' : 'Save to folder'}
-            </button>
+          {folderFile && (folderFile.disk_state !== 'applied' || allApplied) && (
+            <FolderFileStatus file={folderFile} disabled={applying} />
           )}
-          {diskState === 'applied' && allApplied && (
-            <span className="text-[11px] text-muted px-1" title="This file matches the folder">In folder</span>
-          )}
-          {allApplied ? (
+          {allApplied && effectiveFileId ? (
             <span className="flex items-center gap-1.5 text-[12px] text-success font-semibold px-1">
               <CheckCircle sx={{ fontSize: 13 }} /> All applied
             </span>
@@ -1517,7 +1438,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
               ref={applyBtnRef}
               onClick={handleApplySelected}
               data-apply-btn
-              disabled={selectedChanges.length === 0 || applying}
+              disabled={!effectiveFileId || selectedChanges.length === 0 || applying}
               className="flex items-center gap-1 px-2.5 py-1 bg-success/15 text-success border border-success/30 rounded-lg text-[11px] font-semibold hover:bg-success/25 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               title={reviewPending && selectedChanges.length === 0 ? 'Review in progress — you can apply once it finishes' : selectedChanges.length === 0 ? 'No changes selected — expand to review checkboxes' : `Apply ${selectedChanges.length} selected change${selectedChanges.length !== 1 ? 's' : ''}`}
             >
@@ -1532,6 +1453,9 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
         </div>
       </div>
 
+      {(!effectiveFileId || fileError) && (
+        <p role="alert" className="px-3 py-2 text-xs text-danger [overflow-wrap:anywhere]">{!effectiveFileId ? identityError : fileError}</p>
+      )}
       {!fileExpanded && realChanges.length > 1 && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 border-t border-border/40 bg-surface/60">
           {realChanges.map((change: any) => {
@@ -1822,7 +1746,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
 
                 <button
                   onClick={handleApplySelected}
-                  disabled={selectedChanges.length === 0 || applying}
+                  disabled={!effectiveFileId || selectedChanges.length === 0 || applying}
                   className="flex items-center gap-1.5 px-4 py-1.5 bg-success/15 text-success border border-success/30 rounded-lg text-[12px] font-semibold hover:bg-success/25 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   title={reviewPending && selectedChanges.length === 0 ? 'Review in progress — you can apply once it finishes' : selectedChanges.length === 0 ? 'No changes selected — check at least one above' : `Apply ${selectedChanges.length} selected change${selectedChanges.length !== 1 ? 's' : ''}`}
                 >
@@ -1910,7 +1834,7 @@ export function InlineDiffCard({ result, sessionId, onApplied, onRetryWithQA, su
         )}
         {fileEntries.map(([filename, fileData]) => (
           <FileChangeCard
-            key={filename}
+            key={`${sessionId}:${filename}:${fileData.file_id || ""}`}
             filename={filename}
             fileData={fileData}
             sessionId={sessionId}
@@ -1973,7 +1897,7 @@ export function InlineDiffCard({ result, sessionId, onApplied, onRetryWithQA, su
       {/* Per-file cards — each collapsed by default */}
       {fileEntries.map(([filename, fileData]) => (
         <FileChangeCard
-          key={filename}
+          key={`${sessionId}:${filename}:${fileData.file_id || ""}`}
           filename={filename}
           fileData={fileData}
           sessionId={sessionId}

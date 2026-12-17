@@ -1,6 +1,6 @@
 /** Rules for the local project preview. No store or API imports: Node tests load this file. */
 
-export type PreviewDiskState = 'pending' | 'applied' | 'conflict' | 'missing' | '' | null
+export type PreviewDiskState = import('../types/index.ts').FolderState | '' | null
 
 export interface UnsavedPreviewFile {
   id: string
@@ -65,7 +65,10 @@ export function chipPollDelayMs(state: string | null | undefined): number | null
 }
 
 export function diskNotice(diskState: string | null | undefined, previewIsUnsaved: boolean): string | null {
-  if (previewIsUnsaved || diskState === 'pending') {
+  if (diskState === 'outdated') return 'Preview uses the folder version. The chat copy is out of date.'
+  if (diskState === 'removed') return 'This file was removed from the folder. The chat still has a copy.'
+  if (diskState === 'unavailable') return 'Cannot verify the folder version.'
+  if (diskState === 'pending') {
     return 'Project preview shows files saved in your folder. This file has unsaved changes.'
   }
   if (diskState === 'conflict') {
@@ -74,7 +77,7 @@ export function diskNotice(diskState: string | null | undefined, previewIsUnsave
   if (diskState === 'missing') {
     return 'Project preview shows files saved in your folder. This file is missing from the folder.'
   }
-  return null
+  return previewIsUnsaved ? 'Project preview shows files saved in your folder. This file has unsaved changes.' : null
 }
 
 export function buttonLabel(state: string | null | undefined): string {

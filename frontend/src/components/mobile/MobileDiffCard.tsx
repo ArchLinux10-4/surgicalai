@@ -1,3 +1,7 @@
+import { acquireApplyLock, releaseApplyLock } from '../../lib/fileApplyLock'
+import { FolderFileStatus } from '../FolderFileStatus'
+import { identityError, resolveChangeFile, verifyFileRead } from '../../lib/fileIdentity'
+import { assertActiveFile, refreshInBackground, refreshFiles } from '../../lib/folderFiles'
 /**
  * MobileDiffCard — touch-optimised diff viewer for mobile.
  * Simplified vs desktop InlineDiffCard: no line-level checkboxes,
@@ -91,14 +95,9 @@ function FileCard({
   // A change with no result yet while the review runs is NOT applicable: the
   // reviewer has not read it and the builder may still fix it.
   const gateOf = (c: any) => getApplyGate(qaOf(c), { qaPending: qaStatus === 'pending' })
-  // file_id recovery net — see InlineDiffCard for the proven failure this
-  // closes (empty file_id => `/chat/{sid}/files/` => 307 to the list route =>
-  // apply silently does nothing).
-  const sessionFilesForId = useAppStore(st => st.sessionFiles)
-  const effectiveFileId =
-    fileData.file_id ||
-    sessionFilesForId.find((f: any) => f.filename === (fileData.filename || filename))?.id ||
-    ''
+  const sessionFilesForId = useAppStore(s => s.sessionFiles)
+  const folderFile = resolveChangeFile(sessionFilesForId, sessionId, filename, fileData)
+  const effectiveFileId = folderFile?.id || ''
   const changeIds  = changes.map((c: any) => c.id).filter(Boolean)
   const allApplied = changeIds.length > 0 && changeIds.every((id: string) => appliedMap[id])
 
@@ -127,11 +126,12 @@ function FileCard({
   }, [sessionId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleApply = async () => {
-    if (applying || allApplied) return
+    if (!effectiveFileId || applying || allApplied) return
+    setFailedNotes([])
     // Option A: never bulk-apply machine hard-stops; LLM-only only if acked.
     const applyChanges = changes.filter((c: any) => {
       const gate = gateOf(c)
-      if (gate.kind === 'pending') return false
+      if (gate.kind === 'pending' || gate.kind === 'hard_stop' || appliedMap[c.id]) return false
       if (gate.kind === 'ack_required') return Boolean(llmAck[c?.id])
       return true
     })
@@ -151,12 +151,8 @@ function FileCard({
         : 'Acknowledge LLM QA (below) before applying, or review on desktop')
       return
     }
-    if (!effectiveFileId) {
-      clientLog('mobile_diff_apply_missing_file_id', {
-        filename,
-        changeCount: applyChanges.length,
-      }, sessionId)
-      toast.error('Cannot apply — file id missing. Refresh the session and try again.')
+    if (!acquireApplyLock(effectiveFileId)) {
+      setFailedNotes(['This file is already being updated.'])
       return
     }
     const started = Date.now()
@@ -167,13 +163,16 @@ function FileCard({
     }, sessionId)
     setApplying(true)
     try {
+      assertActiveFile(sessionId, effectiveFileId, filename)
       const current = await api.sessionFiles.get(sessionId, effectiveFileId)
+      verifyFileRead(current, sessionId, effectiveFileId, filename)
       const outcome = await runApply({
         sessionId,
         filename,
         fileId: effectiveFileId,
         changes: applyChanges,
         fileContent: current.content,
+        expectedSha: current.content_sha,
         mode: 'all',
         save: true,
         saveLabel: `Applied ${applyChanges.length} change${applyChanges.length !== 1 ? 's' : ''}`,
@@ -207,48 +206,24 @@ function FileCard({
       )
       notifyApplied()
       onApplied()
-      onApplied()
     } catch (e: any) {
       const msg = e?.message || 'Apply failed'
-      // If already applied (code not found), auto-mark as applied
-      if (msg.includes("Couldn't find") || msg.includes("could not find") || msg.includes("exact code")) {
-        const newApplied: Record<string, boolean> = {}
-        for (const ch of changes) {
-          if (ch?.id) {
-            saveApplied(sessionId, ch.id)
-            newApplied[ch.id] = true
-            // Persist to backend DB too — without this, any Apply All bar
-            // reading applied state from api.surgical.getApplied() never
-            // learns this change is done, even though this card now shows
-            // it as applied (same gap as desktop InlineDiffCard).
-            api.surgical.markApplied(sessionId, ch.id).catch(() => {})
-          }
-        }
-        setAppliedMap(prev => ({ ...prev, ...newApplied }))
-        clientLog('mobile_diff_apply_already_applied_fallback', {
-          filename,
-          fileId: effectiveFileId,
-          elapsedMs: Date.now() - started,
-        }, sessionId)
-        toast.success('Changes appear to already be applied ✓')
-      } else {
-        clientLog('mobile_diff_apply_failed', {
-          filename,
-          fileId: effectiveFileId,
-          error: String(msg).slice(0, 240),
-          elapsedMs: Date.now() - started,
-        }, sessionId)
-        toast.error(msg)
-      }
+      setFailedNotes([msg])
+      refreshInBackground(sessionId)
+      clientLog('mobile_diff_apply_failed', { filename, fileId: effectiveFileId,
+        error: String(msg).slice(0, 240), elapsedMs: Date.now() - started }, sessionId)
     } finally {
+      releaseApplyLock(effectiveFileId)
       setApplying(false)
     }
   }
 
   const handleUndo = async () => {
-    if (undoing) return
+    if (!effectiveFileId || undoing) return
+    setFailedNotes([])
     setUndoing(true)
     try {
+      assertActiveFile(sessionId, effectiveFileId, filename)
       const undone = await api.sessionFiles.undo(sessionId, effectiveFileId)
       // Unmark all changes for this file
       for (const ch of changes) {
@@ -266,7 +241,7 @@ function FileCard({
       )
       onApplied()
     } catch (e: any) {
-      toast.error(e?.message || 'Undo failed')
+      setFailedNotes([e?.message || 'Undo failed'])
     } finally {
       setUndoing(false)
     }
@@ -289,7 +264,7 @@ function FileCard({
           }, sessionId)
         }}
       >
-        <span className="text-[11px] font-mono text-ink/80 truncate flex-1">{filename}</span>
+        <span className="text-[11px] font-mono text-ink/80 [overflow-wrap:anywhere] flex-1 min-w-0">{filename}</span>
         <span className="text-[10px] text-muted/60 flex-shrink-0">{changes.length} change{changes.length !== 1 ? 's' : ''}</span>
         {allApplied && <span className="text-emerald-400 text-[10px]">✓</span>}
         <span className={`text-[11px] transition-transform ${expanded ? 'rotate-90' : ''}`}>▶</span>
@@ -408,12 +383,16 @@ function FileCard({
         </div>
       )}
 
+      {!effectiveFileId && <p role="alert" className="px-3 pb-2 text-xs text-danger">{identityError}</p>}
+      {folderFile?.disk_state && (folderFile.disk_state !== 'applied' || allApplied) && (
+        <div className="px-3 pb-2"><FolderFileStatus file={folderFile} disabled={applying || undoing} /></div>
+      )}
       {/* Apply / Undo buttons */}
       <div className="px-3 pb-3 pt-1 flex gap-2">
-        {!allApplied ? (
+        {!allApplied || !effectiveFileId ? (
           <button
             onClick={handleApply}
-            disabled={applying || (() => {
+            disabled={!effectiveFileId || applying || (() => {
               const applyable = changes.filter((c: any) => {
                 const gate = gateOf(c)
                 if (gate.kind === 'pending' || gate.kind === 'hard_stop') return false
@@ -444,7 +423,7 @@ function FileCard({
             </div>
             <button
               onClick={handleUndo}
-              disabled={undoing}
+              disabled={!effectiveFileId || applying || undoing}
               className="px-3 py-2.5 rounded-xl text-[12px] font-medium border border-border text-muted/60 hover:text-ink hover:border-border/80 transition-colors active:scale-95 disabled:opacity-50"
             >
               {undoing ? (
@@ -457,7 +436,7 @@ function FileCard({
         )}
       </div>
       {failedNotes.length > 0 && (
-        <p className="mx-3 mb-2 text-[11px] text-warning">{failedNotes.join(' ')}</p>
+        <p role="alert" className="mx-3 mb-2 text-[11px] text-warning [overflow-wrap:anywhere]">{failedNotes.join(' ')}</p>
       )}
       {qaStatus === 'pending' && changes.some((c: any) => c?.id && !liveNotes[c.id] && !c.qa_result) && (
         <p className="mx-3 mb-2 text-[11px] text-muted">Checking</p>
@@ -511,13 +490,11 @@ function FileCard({
 }
 
 // ── New file card ─────────────────────────────────────────────────────────────
-function NewFileMobileCard({ file, sessionId, onAdded }: { file: any; sessionId: string; onAdded: () => void }) {
+function NewFileMobileCard({ file, sessionId }: { file: any; sessionId: string }) {
   const [expanded, setExpanded] = useState(false)
   const [saving, setSaving] = useState(false)
-  const savedKey = `sai-added:${sessionId}:${file.filename}`
-  const [saved, setSaved] = useState(() => {
-    try { return localStorage.getItem(savedKey) === '1' } catch { return false }
-  })
+  const [saveError, setSaveError] = useState('')
+  const inChat = useAppStore(s => s.sessionFiles.some(f => f.session_id === sessionId && f.filename === file.filename))
 
   const handleDownload = () => {
     const name = (file.filename || 'file').split('/').pop() || 'file'
@@ -525,7 +502,8 @@ function NewFileMobileCard({ file, sessionId, onAdded }: { file: any; sessionId:
   }
 
   const handleAdd = async () => {
-    if (saved || saving) return
+    if (inChat || saving || useAppStore.getState().activeSessions !== sessionId) return
+    setSaveError('')
     setSaving(true)
     try {
       await api.sessionFiles.upload(sessionId, {
@@ -534,12 +512,9 @@ function NewFileMobileCard({ file, sessionId, onAdded }: { file: any; sessionId:
         language: file.language,
         origin: 'created',
       })
-      setSaved(true)
-      try { localStorage.setItem(savedKey, '1') } catch {}
-      onAdded()
-      toast.success(`${file.filename} added to session`)
+      await refreshFiles(sessionId)
     } catch (e: any) {
-      toast.error(`Failed to add: ${e?.message || 'error'}`)
+      setSaveError(e?.message || 'Could not verify this file. Check Files before retrying.')
     } finally {
       setSaving(false)
     }
@@ -552,7 +527,7 @@ function NewFileMobileCard({ file, sessionId, onAdded }: { file: any; sessionId:
         onClick={() => setExpanded(!expanded)}
       >
         <span className="text-purple text-[11px] font-semibold">+ New</span>
-        <span className="text-[11px] font-mono text-ink/80 truncate flex-1">{file.filename}</span>
+        <span className="text-[11px] font-mono text-ink/80 [overflow-wrap:anywhere] flex-1 min-w-0">{file.filename}</span>
         <span className={`text-[11px] transition-transform ${expanded ? 'rotate-90' : ''}`}>▶</span>
       </button>
       {file.qa_result?.omitted_chars || file.qa_result?.verdict === 'skipped' ? (
@@ -569,17 +544,18 @@ function NewFileMobileCard({ file, sessionId, onAdded }: { file: any; sessionId:
               {(file.content || '').length > 2000 && '\n... (truncated — download to see full file)'}
             </pre>
           </div>
+          {saveError && <p role="alert" className="py-2 text-xs text-danger [overflow-wrap:anywhere]">{saveError}</p>}
           <div className="flex items-center gap-2 mt-2.5">
             <button
               onClick={handleAdd}
-              disabled={saving || saved}
+              disabled={saving || inChat}
               className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-[12px] font-semibold transition-colors ${
-                saved
-                  ? 'bg-success/15 text-success border border-success/30'
+                inChat
+                  ? 'bg-overlay text-muted border border-border'
                   : 'bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25 disabled:opacity-60'
               }`}
             >
-              {saved ? '✓ Added to session' : saving ? 'Adding…' : '+ Add to session'}
+              {inChat ? 'Path already in chat' : saving ? 'Adding…' : '+ Add to session'}
             </button>
             <button
               onClick={handleDownload}
@@ -612,11 +588,7 @@ export function MobileDiffCard({ result, sessionId, sessionFiles, setSessionFile
   if (totalFiles === 0) return null
 
   const handleApplied = async () => {
-    // Refresh session files after any apply
-    try {
-      const fresh = await api.sessionFiles.list(sessionId)
-      setSessionFiles(fresh)
-    } catch {}
+    refreshInBackground(sessionId)
   }
 
   return (
@@ -632,7 +604,7 @@ export function MobileDiffCard({ result, sessionId, sessionFiles, setSessionFile
       {/* File cards */}
       {files.map(([filename, fileData]) => (
         <FileCard
-          key={filename}
+          key={`${sessionId}:${filename}:${fileData.file_id || ""}`}
           filename={filename}
           fileData={fileData as any}
           sessionId={sessionId}
@@ -642,8 +614,8 @@ export function MobileDiffCard({ result, sessionId, sessionFiles, setSessionFile
       ))}
 
       {/* New file cards */}
-      {newFiles.map((f: any, i: number) => (
-        <NewFileMobileCard key={i} file={f} sessionId={sessionId} onAdded={handleApplied} />
+      {newFiles.map((f: any) => (
+        <NewFileMobileCard key={`${sessionId}:${f.filename}`} file={f} sessionId={sessionId} />
       ))}
     </div>
   )

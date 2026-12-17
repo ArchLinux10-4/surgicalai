@@ -34,13 +34,13 @@ export function MobileSessionsPanel({ onSelectSession }: Props) {
     setActiveSession(id)
     try {
       const msgs = await api.chat.getMessages(id)
+      if (useAppStore.getState().activeSessions !== id) return
       setMessages(msgs)
-      const files = await api.sessionFiles.list(id)
-      setSessionFiles(files)
     } catch {
+      if (useAppStore.getState().activeSessions !== id) return
       setMessages([])
-      setSessionFiles([])
     }
+    // MobileChatPanel refreshes the active session's files when it mounts.
     onSelectSession()
   }
 

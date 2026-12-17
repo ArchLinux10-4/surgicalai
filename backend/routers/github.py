@@ -295,10 +295,12 @@ def _fetch_and_store_file(r, path: str, body: "LoadFilesRequest", parser, lang_m
 
             if existing:
                 file_id = existing["id"] if hasattr(existing, "__getitem__") else existing[0]
-                conn.execute(
-                    "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, github_meta = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                updated = conn.execute(
+                    "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, github_meta = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND COALESCE(repo_path, '') = ''",
                     (raw, language, line_count, symbol_count, github_meta, file_id)
                 )
+                if not updated.rowcount:
+                    raise ValueError("A local folder file already uses that name; nothing was replaced")
             else:
                 file_id = str(uuid.uuid4())
                 conn.execute(

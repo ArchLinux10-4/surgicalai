@@ -184,13 +184,16 @@ def register_session_file(
             if existing:
                 file_id = (existing["id"] if hasattr(existing, "__getitem__")
                            else existing[0])
-                conn.execute(
+                updated = conn.execute(
                     "UPDATE session_files SET content = ?, language = ?, "
                     "lines = ?, symbol_count = ?, file_type = ?, "
-                    "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND COALESCE(repo_path, '') = ''",
                     (content, language, lines, symbol_count, file_type,
                      file_id),
                 )
+                if not updated.rowcount:
+                    _safe_dlog(dlog, "session_file_register_folder_collision", session_id=session_id, filename=filename)
+                    return None
                 _safe_dlog(dlog, "session_file_register_updated",
                            session_id=session_id, filename=filename,
                            file_id=file_id, bytes=payload_bytes)

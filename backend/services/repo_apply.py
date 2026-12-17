@@ -12,15 +12,12 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from database import get_db_ctx, _dlog
+from services.folder_write import folder_path, read_text as _read_text, write_disk as _write_disk
 from services.repositories import get_owned, repository_for_session, resolve_inside
 
 
 def content_sha(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
-
-
-def _read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8", errors="replace")
 
 
 def _count_symbols(text: str, rel: str) -> int:
@@ -38,30 +35,44 @@ def _count_symbols(text: str, rel: str) -> int:
         return 0
 
 
-def disk_state_for(repo_path: str, root: str, content: str, base_sha: str) -> str:
-    """pending, applied, conflict, or missing."""
+def _inspect_disk(repo_path: str, root: str, content: str, base_sha: str) -> tuple[str, str]:
+    """Compare chat and disk independently with the last common text.
+
+    A checkout/pull may change only the folder. That does not create a chat
+    edit. Conversely a clean Git tree says nothing about an unsaved chat.
+    The second value is the observed disk hash (empty for an absent file).
+    """
     if not repo_path or not root:
-        return ""
+        return "", ""
+    staged = content_sha(content)
     try:
-        target = resolve_inside(root, repo_path)
-    except HTTPException:
-        return "conflict"
-    if not target.exists():
-        if not base_sha:
-            return "pending"
-        return "missing"
-    if not target.is_file():
-        return "conflict"
-    try:
-        disk_sha = content_sha(_read_text(target))
-    except OSError:
-        return "conflict"
-    staged = content_sha(content or "")
-    if (base_sha or "") and disk_sha != base_sha:
-        return "conflict"
-    if staged == disk_sha:
-        return "applied"
-    return "pending"
+        if not os.path.isdir(root):
+            return "unavailable", ""
+        target = folder_path(root, repo_path)
+        if not target.exists():
+            if not base_sha:
+                return "pending", ""
+            return ("removed" if staged == base_sha else "missing"), ""
+        if not target.is_file():
+            return "unavailable", ""
+        disk = content_sha(_read_text(target))
+    except (HTTPException, OSError, ValueError):
+        return "unavailable", ""
+    if disk == staged:
+        return "applied", disk
+    if staged == base_sha:
+        return "outdated", disk
+    if disk == base_sha:
+        return "pending", disk
+    return "conflict", disk
+
+
+def disk_state_for(repo_path: str, root: str, content: str, base_sha: str) -> str:
+    return _inspect_disk(repo_path, root, content, base_sha)[0]
+
+
+def _revision(session_id: str, file_id: str, rel: str, base: str, text: str, disk: str) -> str:
+    return content_sha("\0".join((session_id, file_id, rel, base, content_sha(text), disk)))
 
 
 def annotate_disk_state(session_id: str, rows: list) -> list:
@@ -73,10 +84,14 @@ def annotate_disk_state(session_id: str, rows: list) -> list:
         item = dict(row)
         content = item.get("content")
         rel = item.get("repo_path") or ""
-        if rel and root:
-            item["disk_state"] = disk_state_for(rel, root, content if content is not None else "", item.get("base_sha") or "")
+        if rel and root and rel == item.get('filename'):
+            base = item.get("base_sha") or ""
+            state, disk = _inspect_disk(rel, root, content or "", base)
+            item["disk_state"] = state
+            if state in ("pending", "conflict", "missing") and item.get("id"):
+                item["disk_revision"] = _revision(session_id, item["id"], rel, base, content or "", disk)
         else:
-            item["disk_state"] = None
+            item["disk_state"] = "unavailable" if rel else None
         out.append(item)
     return out
 
@@ -193,47 +208,70 @@ def stage_path(session_id: str, user_id: str, repo_id: str, rel_path: str) -> di
     repo = get_owned(user_id, repo_id)
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
+    if (repository_for_session(session_id) or {}).get("id") != repo_id:
+        raise HTTPException(status_code=409, detail="This chat is not linked to that folder")
     root = repo["root_path"]
-    target = resolve_inside(root, rel_path)
+    target = folder_path(root, rel_path)
     if not target.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     rel = str(target.relative_to(os.path.realpath(root))).replace(os.sep, "/")
     size = target.stat().st_size
     if size > STAGE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File is over 1MB")
-    text = _read_text(target)
+    try:
+        text = _read_text(target)
+    except (OSError, ValueError):
+        raise HTTPException(status_code=409, detail="Cannot safely load this file as UTF-8 text")
     sha = content_sha(text)
     language = _language(rel)
     lines = len(text.splitlines())
     symbol_count = _count_symbols(text, rel)
     with get_db_ctx() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        active = conn.execute('SELECT 1 FROM chat_sessions s JOIN repositories r ON r.id = s.repository_id '
+                              'WHERE s.id = ? AND r.id = ? AND r.root_path = ? AND r.removed_at IS NULL',
+                              (session_id, repo_id, root)).fetchone()
+        try:
+            same = active and folder_path(root, rel) == target and content_sha(_read_text(target)) == sha
+        except (OSError, ValueError):
+            same = False
+        if not same:
+            raise HTTPException(status_code=409, detail="Folder changed while loading; retry")
         existing = conn.execute(
-            "SELECT id, edited FROM session_files WHERE session_id = ? AND filename = ?",
+            "SELECT id, edited, content, repo_path, base_sha, lines, symbol_count "
+            "FROM session_files WHERE session_id = ? AND filename = ?",
             (session_id, rel),
         ).fetchone()
         if existing:
-            file_id = existing["id"] if hasattr(existing, "keys") else existing[0]
-            edited = existing["edited"] if hasattr(existing, "keys") else existing[1]
-            if edited:
-                row = conn.execute(
-                    "SELECT content FROM session_files WHERE id = ?",
-                    (file_id,),
-                ).fetchone()
-                kept = row["content"] if hasattr(row, "keys") else row[0]
+            file_id = existing["id"]
+            kept = existing["content"] or ""
+            base = existing["base_sha"] or ""
+            # The edited flag is historical, not a dirty bit. New files can
+            # have unsaved content with edited=0. Don't replace either side of
+            # a divergence just because an agent read the file again.
+            if existing['repo_path'] != rel:
+                raise HTTPException(status_code=409, detail="A different chat file already uses this path")
+            if (kept != text and content_sha(kept) != base) or (existing['edited'] and kept == text and base == sha):
                 return {
                     "id": file_id,
                     "filename": rel,
                     "kept_edits": True,
                     "content": kept,
-                    "base_sha": sha,
+                    "base_sha": base,
                 }
-            conn.execute(
+            updated = conn.execute(
                 """UPDATE session_files
                    SET content = ?, language = ?, lines = ?, symbol_count = ?,
                        repo_path = ?, base_sha = ?, updated_at = CURRENT_TIMESTAMP
-                   WHERE id = ?""",
-                (text, language, lines, symbol_count, rel, sha, file_id),
+                   WHERE id = ? AND session_id = ? AND content = ? AND COALESCE(base_sha, '') = ?""",
+                (text, language, lines, symbol_count, rel, sha, file_id, session_id, kept, base),
             )
+            if not updated.rowcount:
+                raise HTTPException(status_code=409, detail="Chat changed while reading the file; retry")
+            if kept != text:
+                from routers.session_files import _snapshot_version
+                _snapshot_version(conn, session_id, file_id, kept, existing["lines"], existing["symbol_count"],
+                                  label="Before folder reload")
         else:
             file_id = str(uuid.uuid4())
             conn.execute(
@@ -248,25 +286,44 @@ def stage_path(session_id: str, user_id: str, repo_id: str, rel_path: str) -> di
     return {"id": file_id, "filename": rel, "kept_edits": False, "content": text, "base_sha": sha}
 
 
-def _write_disk(root: str, rel: str, content: str, force: bool, base_sha: str) -> dict:
-    target = resolve_inside(root, rel)
-    if target.exists() and not target.is_file():
-        return {"ok": False, "reason": "conflict"}
-    if target.exists():
-        disk_sha = content_sha(_read_text(target))
-        if base_sha and disk_sha != base_sha and not force:
-            return {"ok": False, "reason": "drift"}
-    elif base_sha and not force:
-        return {"ok": False, "reason": "missing"}
-    from services.surgical_editor import _backup_file
-    if target.exists():
-        _backup_file(str(target))
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content if content is not None else "", encoding="utf-8")
-    return {"ok": True, "sha": content_sha(content or "")}
+def _save_snapshot(session_id: str, repo: dict, item: dict, disk: str, *,
+                   auto: bool = False, already_matches: bool = False) -> dict:
+    """Reserve the exact chat revision before publishing. Folder mode is SQLite-only.
+
+    The conditional UPDATE acquires the writer lock. Do not commit the new
+    baseline until disk publication and readback succeed. Closing the context
+    rolls it back on failure. A crash after publication is safe to reconcile:
+    matching chat and disk content always reads as applied.
+    """
+    text = item["content"] or ""
+    with get_db_ctx() as conn:
+        result = conn.execute(
+            """UPDATE session_files SET base_sha = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND session_id = ? AND repo_path = ? AND content = ?
+               AND COALESCE(base_sha, '') = ? AND EXISTS (
+                   SELECT 1 FROM chat_sessions s JOIN repositories r ON r.id = s.repository_id
+                   WHERE s.id = session_files.session_id AND r.id = ? AND r.root_path = ?
+                   AND r.removed_at IS NULL AND (? = 0 OR r.auto_apply = 1))""",
+            (content_sha(text), item["id"], session_id, item["repo_path"], text,
+             item["base_sha"] or "", repo["id"], repo["root_path"], int(auto)),
+        )
+        if result.rowcount != 1:
+            return {"ok": False, "reason": "retry"}
+        if already_matches:
+            if disk_state_for(item["repo_path"], repo["root_path"], text, item["base_sha"]) != "applied":
+                return {"ok": False, "reason": "retry"}
+        else:
+            written = _write_disk(repo["root_path"], item["repo_path"], text, disk)
+            if not written.get("ok"):
+                return written
+        conn.commit()
+        return {"ok": True}
 
 
-def apply_files(session_id: str, user_id: str, file_ids, force: bool = False) -> dict:
+def apply_files(session_id: str, user_id: str, file_ids, force: bool = False, revision: str = "", *,
+                revisions: dict | None = None, auto_sha: str | None = None) -> dict:
+    if force and (not file_ids or len(file_ids) != 1 or not revision):
+        raise HTTPException(status_code=400, detail="Review one file before replacing it")
     repo = repository_for_session(session_id)
     if not repo or repo.get("missing"):
         raise HTTPException(status_code=404, detail="This chat has no open folder")
@@ -281,19 +338,35 @@ def apply_files(session_id: str, user_id: str, file_ids, force: bool = False) ->
         ).fetchall()
     wanted = set(file_ids or [])
     applied, conflicts, skipped = [], [], []
+    for unknown in wanted - {row["id"] for row in rows}:
+        skipped.append({"id": unknown, "filename": "", "reason": "not_found"})
     for row in rows:
         item = dict(row)
-        if wanted and item["id"] not in wanted:
+        if file_ids is not None and item["id"] not in wanted:
             continue
         rel = item.get("repo_path") or ""
         if not rel:
             skipped.append({"id": item["id"], "filename": item["filename"], "reason": "not_in_repo"})
             continue
-        state = disk_state_for(rel, root, item.get("content") or "", item.get("base_sha") or "")
-        if state == "applied" and not force:
-            skipped.append({"id": item["id"], "filename": item["filename"], "reason": "applied"})
+        if rel != item['filename']:
+            skipped.append({'id': item['id'], 'filename': item['filename'], 'reason': 'unavailable'})
             continue
-        result = _write_disk(root, rel, item.get("content") or "", force, item.get("base_sha") or "")
+        text, base = item.get("content") or "", item.get("base_sha") or ""
+        state, disk = _inspect_disk(rel, root, text, base)
+        if state in ("applied", "outdated", "removed", "unavailable"):
+            skipped.append({"id": item["id"], "filename": item["filename"], "reason": state})
+            continue
+        # Confirmation applies to this exact pair, not to the whole session or
+        # a different file revision that appeared while the dialog was open.
+        observed = _revision(session_id, item["id"], rel, base, text, disk)
+        stale = ((revisions is not None and revisions.get(item["id"]) != observed)
+                 or (auto_sha is not None and auto_sha != content_sha(text)))
+        if stale or (force and revision != observed) or (not force and state != "pending"):
+            conflicts.append({"id": item["id"], "filename": item["filename"], "repo_path": rel,
+                              "reason": "retry" if force or stale else ("missing" if state == "missing" else "drift"),
+                              "revision": observed})
+            continue
+        result = _save_snapshot(session_id, repo, item, disk, auto=auto_sha is not None)
         if not result.get("ok"):
             conflicts.append({
                 "id": item["id"],
@@ -302,12 +375,6 @@ def apply_files(session_id: str, user_id: str, file_ids, force: bool = False) ->
                 "reason": result.get("reason") or "conflict",
             })
             continue
-        with get_db_ctx() as conn:
-            conn.execute(
-                "UPDATE session_files SET base_sha = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (result["sha"], item["id"]),
-            )
-            conn.commit()
         applied.append({"id": item["id"], "filename": item["filename"], "repo_path": rel})
     _dlog("repo_apply", session_id=session_id, applied=len(applied), conflicts=len(conflicts))
     if applied:
@@ -336,40 +403,42 @@ def bind_created_file(session_id: str, file_id: str, filename: str) -> str | Non
     if not rel or rel.startswith("/") or os.path.isabs(rel) or any(part == ".." for part in rel.split("/")):
         return None
     try:
-        target = resolve_inside(root, rel)
+        target = folder_path(root, rel)
     except HTTPException:
         return None
     if target.exists() and not target.is_file():
         return None
     rel = str(target.relative_to(os.path.realpath(root))).replace(os.sep, "/")
-    # base_sha stays empty for a path that does not exist yet (disk_state_for
-    # reports "pending"); an existing file is pinned so Apply still detects drift.
-    base_sha = content_sha(_read_text(target)) if target.exists() else ""
+    # Creation has no common ancestor with an existing file. Never adopt a
+    # colliding file as the baseline for an automatic overwrite.
+    base_sha = ""
     with get_db_ctx() as conn:
-        conn.execute(
+        bound = conn.execute(
             "UPDATE session_files SET repo_path = ?, base_sha = ? "
             "WHERE id = ? AND session_id = ? AND (repo_path IS NULL OR repo_path = '')",
             (rel, base_sha, file_id, session_id),
         )
         conn.commit()
-    _dlog("repo_created_file_bound", session_id=session_id, filename=rel, existed=bool(base_sha))
+        if bound.rowcount != 1:
+            return None
+    _dlog("repo_created_file_bound", session_id=session_id, filename=rel, existed=target.exists())
     return rel
 
 
-def maybe_auto_apply(session_id: str, file_id: str) -> dict:
+def maybe_auto_apply(session_id: str, file_id: str, expected_sha: str | None = None) -> dict:
     """Write one staged file when the repository has auto-apply on. Never raises."""
     try:
         repo = repository_for_session(session_id)
         if not repo or not repo.get("auto_apply") or repo.get("missing"):
             return {"ran": False}
-        result = apply_files(session_id, repo.get("user_id") or "", [file_id], force=False)
+        result = apply_files(session_id, repo.get("user_id") or "", [file_id], force=False, auto_sha=expected_sha)
         return {"ran": True, **result}
     except Exception as exc:
         _dlog("repo_auto_apply_failed", session_id=session_id, error=str(exc)[:200])
         return {"ran": False, "error": str(exc)[:200]}
 
 
-def sync_undo_to_disk(session_id: str, file_id: str, replaced_content: str) -> str:
+def sync_undo_to_disk(session_id: str, file_id: str, replaced_content: str, restored_sha: str | None = None) -> str:
     """Write the restored chat copy to disk only when disk still has the copy we replaced.
 
     A staged edit that was never applied leaves disk on the older text, so
@@ -382,39 +451,29 @@ def sync_undo_to_disk(session_id: str, file_id: str, replaced_content: str) -> s
             return "skipped"
         with get_db_ctx() as conn:
             row = conn.execute(
-                "SELECT content, repo_path FROM session_files WHERE id = ? AND session_id = ?",
+                "SELECT id, filename, content, repo_path, base_sha FROM session_files WHERE id = ? AND session_id = ?",
                 (file_id, session_id),
             ).fetchone()
         if not row:
             return "skipped"
         item = dict(row)
         rel = item.get("repo_path") or ""
-        if not rel:
+        if not rel or rel != item['filename']:
             return "skipped"
-        target = resolve_inside(repo["root_path"], rel)
         restored = item.get("content") or ""
-        if not target.is_file():
-            return "skipped"
-        disk_sha = content_sha(_read_text(target))
-        if disk_sha == content_sha(restored):
-            with get_db_ctx() as conn:
-                conn.execute(
-                    "UPDATE session_files SET base_sha = ? WHERE id = ?",
-                    (disk_sha, file_id),
-                )
-                conn.commit()
-            return "skipped"
-        if disk_sha != content_sha(replaced_content or ""):
+        if restored_sha is not None and content_sha(restored) != restored_sha:
             return "conflict"
-        result = _write_disk(repo["root_path"], rel, restored, True, "")
-        if not result.get("ok"):
+        state, disk_sha = _inspect_disk(rel, repo["root_path"], restored, item["base_sha"])
+        if state == "applied":
+            if disk_sha != item["base_sha"]:
+                _save_snapshot(session_id, repo, item, disk_sha, already_matches=True)
+            return "skipped"
+        if state in ("removed", "missing", "unavailable"):
+            return "skipped"
+        if state != "pending" or disk_sha != content_sha(replaced_content or ""):
             return "conflict"
-        with get_db_ctx() as conn:
-            conn.execute(
-                "UPDATE session_files SET base_sha = ? WHERE id = ?",
-                (result["sha"], file_id),
-            )
-            conn.commit()
+        if not _save_snapshot(session_id, repo, item, disk_sha).get("ok"):
+            return "conflict"
         try:
             from services.semantic_index import notify_repo_files_changed
             notify_repo_files_changed(repo=repo, session_id=session_id,

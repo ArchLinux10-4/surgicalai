@@ -310,6 +310,9 @@ class SurgicalAnalyzeResponse(BaseModel):
 
 class SurgicalApplyRequest(BaseModel):
     file_path: str
+    # Compute only. A download has no save step; folder edits acknowledge
+    # their IDs in the same transaction that stores the reviewed chat copy.
+    preview_only: bool = False
     change_id: Optional[str] = None
     changes: List[SurgicalChange]
     file_content: Optional[str] = None  # Required when file isn't on server disk (uploaded files)

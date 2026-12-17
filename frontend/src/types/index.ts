@@ -328,6 +328,8 @@ export interface StreamChunk {
   metadata?: Record<string, any>
 }
 
+export type FolderState = 'pending' | 'applied' | 'outdated' | 'removed' | 'conflict' | 'missing' | 'unavailable'
+
 export interface SessionFile {
   id: string
   session_id: string
@@ -345,8 +347,9 @@ export interface SessionFile {
   github_pushed_at?: string  // timestamp of last push to GitHub
   repo_path?: string | null
   base_sha?: string | null
-  /** pending = edited in chat, not written to the folder; applied = matches disk; conflict = disk changed since load; missing = file gone */
-  disk_state?: 'pending' | 'applied' | 'conflict' | 'missing' | null
+  /** Folder content comparison, independent of proposal history and Git status. */
+  disk_state?: FolderState | null
+  disk_revision?: string
 }
 
 export interface NewFile {

@@ -388,7 +388,7 @@ def unsaved_files(session_id: str, project_dir, root) -> tuple[list[dict], int]:
     kept: list[dict] = []
     for item in annotated:
         rel = (item.get("repo_path") or "").replace("\\", "/").lstrip("/")
-        if not rel or item.get("disk_state") not in ("pending", "conflict", "missing"):
+        if not rel or item.get("disk_state") != "pending":
             continue
         try:
             target = resolve_inside(root_s, rel)

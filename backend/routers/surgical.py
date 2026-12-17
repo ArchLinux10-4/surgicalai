@@ -282,6 +282,8 @@ async def analyze_stream(req: SurgicalAnalyzeRequest):
 @router.post("/apply", response_model=SurgicalApplyResponse)
 def apply(req: SurgicalApplyRequest, request: Request):
     """Apply approved changes to a file."""
+    if req.preview_only and req.file_content is None:
+        raise HTTPException(status_code=400, detail='Preview requires the source text')
     # The Apply button click was structurally invisible in the debug trace
     # before this _dlog call — see correction-round filter investigation.
     # req.session_id is optional (older frontend builds / callers may omit
@@ -322,6 +324,8 @@ def apply(req: SurgicalApplyRequest, request: Request):
                 req, request, ve,
                 change_ids=[req.change_id] if req.change_id else None)
 
+        if req.preview_only:
+            return _stamp(result)
         # Record in change history
         with get_db_ctx() as conn:
             for change in req.changes:
@@ -365,6 +369,8 @@ def apply(req: SurgicalApplyRequest, request: Request):
 @router.post("/apply-all", response_model=SurgicalApplyResponse)
 def apply_all(req: SurgicalApplyRequest, request: Request):
     """Apply all changes in a batch, with an AI rescue tier for failures."""
+    if req.preview_only and req.file_content is None:
+        raise HTTPException(status_code=400, detail='Preview requires the source text')
     _dlog("change_apply_requested", endpoint="apply-all",
           session_id=req.session_id, file_path=req.file_path,
           change_count=len(req.changes))
@@ -388,7 +394,8 @@ def apply_all(req: SurgicalApplyRequest, request: Request):
               rescued_count=result.rescued_count,
               already_applied_count=sum(
                   1 for f in (result.failed_changes or []) if f.get("already_applied")))
-        _remember_success(req, result)
+        if not req.preview_only:
+            _remember_success(req, result)
         return _stamp(result)
     except HTTPException:
         raise

@@ -908,10 +908,12 @@ def fetch_and_register_github_file(parsed: dict, user_id: str,
             ).fetchone()
             if existing:
                 file_id = existing["id"] if hasattr(existing, "__getitem__") else existing[0]
-                conn.execute(
-                    "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, github_meta = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                updated = conn.execute(
+                    "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, github_meta = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND COALESCE(repo_path, '') = ''",
                     (text, language, line_count, symbol_count, github_meta, file_id)
                 )
+                if not updated.rowcount:
+                    raise ValueError("A local folder file already uses that name; nothing was replaced")
                 _safe_dlog(dlog, "gh_session_register_updated",
                            user_id=user_id, session_id=session_id,
                            file_id=file_id, filename=filename)

@@ -75,40 +75,17 @@ export function latestStagedEdits(messages: { surgical_data?: string; created_at
   return out
 }
 
-function sameFile(a: string, b: string) {
-  if (a === b) return true
-  const base = (name: string) => name.split('/').pop() || name
-  return base(a) === base(b)
-}
-
-/**
- * Session files plus any new file that exists only in the latest result.
- * A staged file counts as edited and Not saved. Files the result did not
- * touch keep their on-disk state.
- */
+/** A proposal cannot change disk state. Use full paths, never basenames or
+ * timestamps: one chat can contain several different package.json files. */
 export function applyStagedToFiles(
   files: SessionFile[],
   staged: Map<string, StagedEdit>,
   sessionId: string,
 ): SessionFile[] {
-  const seen = new Set<string>()
-  const next = files.map(file => {
-    const hit = [...staged.entries()].find(([name]) => sameFile(name, file.filename))
-    if (!hit) return file
-    seen.add(hit[0])
-    const savedAt = Date.parse(file.updated_at || '')
-    if (file.edited && Number.isFinite(savedAt) && hit[1].at > 0 && savedAt > hit[1].at) {
-      return file
-    }
-    return {
-      ...file,
-      edited: 1,
-      disk_state: 'pending' as const,
-      origin: hit[1].created ? 'created' as const : file.origin,
-    }
-  })
+  const seen = new Set(files.map(file => file.filename))
+  const next = [...files]
   for (const [name, edit] of staged) {
-    if ([...seen].some(got => sameFile(got, name))) continue
+    if (seen.has(name)) continue
     next.push({
       id: `staged:${name}`,
       session_id: sessionId,
@@ -117,17 +94,14 @@ export function applyStagedToFiles(
       lines: edit.added,
       symbol_count: 0,
       created_at: '',
-      edited: 1,
+      edited: 0,
       origin: edit.created ? 'created' : 'uploaded',
-      disk_state: 'pending',
+      disk_state: null,
     })
   }
   return next
 }
 
 export function stagedCountsFor(filename: string, staged: Map<string, StagedEdit>) {
-  for (const [name, edit] of staged) {
-    if (sameFile(name, filename)) return edit
-  }
-  return null
+  return staged.get(filename) ?? null
 }
