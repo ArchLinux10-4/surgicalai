@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Run via bash from a checkout. Test only committed code in a disposable clone.
+# Requires an Apple Silicon Mac, Node >=22.12 and the usual Mac build tools.
+set -euo pipefail
+if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
+  echo 'Verification requires a native Apple Silicon Mac.' >&2
+  exit 1
+fi
+root=$(cd -P "$(dirname "$0")/.." && pwd)
+head=$(git -C "$root" rev-parse --verify HEAD)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/sai-verify.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+scratch=$(cd -P "$scratch" && pwd)
+echo "Candidate: $head  tree: $(git -C "$root" rev-parse HEAD^{tree})"
+sw_vers
+device=$(df -P "$scratch" | awk 'NR == 2 {print $1}')
+mount | awk -v device="$device" '$1 == device && /\(apfs[,)]/ { print; matchfs=1 } END { exit !matchfs }' || {
+  echo 'Cannot confirm APFS on the test volume.' >&2; exit 1;
+}
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE DATABASE_URL PYTHONPATH PYTHONHOME
+git clone -q --local --no-hardlinks --no-checkout "$root" "$scratch/source"
+cd "$scratch/source"
+git -c advice.detachedHead=false checkout --detach -q "$head"
+test "$(git rev-parse HEAD)" = "$head"
+test -z "$(git status --porcelain)"
+export TMPDIR="$scratch/tmp/" SURGICALAI_BUILD_CACHE="$scratch/cache"
+export SURGICALAI_SMOKE_OPEN_FOLDER=1 CSC_IDENTITY_AUTO_DISCOVERY=false
+mkdir -p "$TMPDIR"
+# Local-only build. The DMG, smoke profile and clean build cache are disposable.
+bash scripts/build-mac-app.sh | tee "$scratch/build.log"
+grep -Fq 'PASS: macOS ACL and extended attribute after both exchanges' "$scratch/build.log"
+grep -Fq 'Smoke OK: authenticated chat UI stable' "$scratch/build.log"
+# Use the cached copy of the actual pinned ARM runtime and its production deps.
+# Add pytest outside it. No modifications to the app or the developer's Python.
+py=("$SURGICALAI_BUILD_CACHE"/python-env/*/payload/bin/python3)
+test "${#py[@]}" -eq 1 && test -x "${py[0]}" || exit 1
+"${py[0]}" -c 'import sys,platform; assert sys.platform == "darwin" and platform.machine() == "arm64"; print(sys.version)'
+"${py[0]}" -m pip install --disable-pip-version-check --only-binary=:all: --target "$scratch/tools" 'pytest>=8,<10' 'pytest-asyncio>=0.23,<2'
+cd backend
+mkdir -p "$scratch/home"
+HOME="$scratch/home" SURGICALAI_STATE_DIR="$scratch/home/state" PYTHONPATH=".:tests:$scratch/tools" \
+  "${py[0]}" -m pytest -q -rs --disable-warnings tests/test_folder_reconciliation.py
+echo "PASS: native Open Folder verification $head"

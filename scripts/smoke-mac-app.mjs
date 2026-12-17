@@ -248,6 +248,12 @@ async function main() {
 
     if (exceptions.length) throw new Error(`Runtime exception: ${exceptions[0]}`)
 
+    if (process.env.SURGICALAI_SMOKE_OPEN_FOLDER === '1') {
+      if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Native Apple Silicon required')
+      const { smokeOpenFolder } = await import('./smoke-open-folder.mjs')
+      await smokeOpenFolder(base, auth.access_token)
+      if (exceptions.length) throw new Error(`Runtime exception: ${exceptions[0]}`)
+    }
     console.log(`Smoke OK: authenticated chat UI stable (${dmgPath})`)
     console.log(`CDP: ${versionRes.Browser || 'electron'}`)
   } finally {
