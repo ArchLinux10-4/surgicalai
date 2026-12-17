@@ -401,6 +401,7 @@ def current_plan_json_for_prompt(session_id: str) -> str:
             "filename": t.get("filename") or "",
             "symbol": t.get("symbol") or "",
             "description": t.get("detail") or "",
+            **({"action": "create"} if t.get("kind") == "create" else {}),
         })
     if not steps:
         return ""
@@ -590,7 +591,7 @@ def upsert_session_plan(
         conn.close()
 
 
-def current_plan_markdown_for_prompt(session_id: str) -> str:
+def current_plan_markdown_for_prompt(session_id: str, *, for_build: bool = False) -> str:
     """Full saved plan markdown for Plan / Implement injection."""
     row = load_session_plan(session_id)
     if not row:
@@ -600,13 +601,14 @@ def current_plan_markdown_for_prompt(session_id: str) -> str:
         return ""
     ver = row.get("version") or 1
     title = row.get("title") or "Plan"
-    return (
-        f"\n\n## Current session plan (v{ver}: {title})\n"
+    guidance = (
+        "Use this saved plan as reference. Execute only the authoritative checklist below."
+        if for_build else
         "This is the saved Plan document for this session. Revise it in full "
         "when the approach changes; emit a FULL replacement "
-        "```implementation_plan JSON fence at the end.\n\n"
-        f"{md}"
+        "```implementation_plan JSON fence at the end."
     )
+    return f"\n\n## Current session plan (v{ver}: {title})\n{guidance}\n\n{md}"
 
 
 def supersede_plan_run(run_id: str, session_id: str) -> None:
@@ -1102,7 +1104,7 @@ def message_requests_plan_build(text: str) -> bool:
 
 def plan_build_user_request(session_id: str, steps: list[dict]) -> str:
     """Authoritative plan text. Not passed through the 4000-char history trim."""
-    md = current_plan_markdown_for_prompt(session_id)
+    md = current_plan_markdown_for_prompt(session_id, for_build=True)
     checklist = json.dumps({"steps": steps}, indent=2)
     return (
         (md + "\n\n" if md else "")

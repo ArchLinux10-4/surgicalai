@@ -28,6 +28,18 @@ def test_plan_directive_includes_shared_block_once():
     assert len(PLAN_BEST_PRACTICES) < PLAN_CAP
 
 
+def test_plan_preserves_requirements_and_checks_failure_and_handoff():
+    plan = _mode_directive("plan")
+    for clause in (
+        "Keep unaffected requirements", "require confirmation before editing",
+        "same check failing before and passing after", "realistic failure or boundary case",
+        "match each active requirement", "Reconcile the prose and JSON checklist",
+    ):
+        assert clause in plan
+    for prompt in (_PLAN_JSON_TRAILER, _PLAN_FENCE_RETRY, build_grok_ask_plan_reinforcement("plan")):
+        assert '"action":"create"' in prompt
+
+
 def test_ask_directive_unchanged():
     ask = _mode_directive("ask")
     assert PLAN_BEST_PRACTICES not in ask
