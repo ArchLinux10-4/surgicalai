@@ -4,6 +4,7 @@ import { dispatchStreamChunk, type StreamHandlers } from './streamDispatch'
 import type { StreamEvent } from './streamEvents'
 import { tapStreamStart } from '../buildux/streamTap.ts'
 import { saveBlob } from '../lib/saveBlob'
+import { readRewrite } from './promptRewrite'
 
 const BASE = (import.meta.env.VITE_API_URL ?? '') + '/api'
 
@@ -481,6 +482,20 @@ export const api = {
     },
   },
   chat: {
+    engineerPrompt: async (
+      data: { draft: string; provider: 'anthropic' | 'openai'; session_id: string },
+      signal: AbortSignal,
+    ) => {
+      const res = await fetch(`${BASE}/chat/prompt-engineer`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify(data), signal,
+      })
+      if (!res.ok || !res.body) {
+        const err = await res.json().catch(() => ({}))
+        throw new ApiError(errorText(err.detail, res.status), res.status)
+      }
+      return readRewrite(res.body)
+    },
     createSession: (data: any) => request<any>('/chat/sessions', { method: 'POST', body: JSON.stringify(data) }),
     getSessions: () => request<any[]>('/chat/sessions'),
     getCost: (sessionId: string) => request<import('../lib/chatCost').SessionCost>(`/chat/sessions/${sessionId}/cost`),

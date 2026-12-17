@@ -820,15 +820,23 @@ class _ResponsesStreamProxy:
 
 
 class _ResponsesAsyncStreamProxy:
-    def __init__(self, stream, record_fn):
+    def __init__(self, stream, record_fn, fallback: _OpenAIStreamState | None = None):
         self._stream = stream
         self._record_fn = record_fn
         self._done = False
+        self._fallback = fallback
 
     def _observe(self, event) -> None:
         if self._done:
             return
         resp = _responses_terminal_response(event)
+        if self._fallback is not None:
+            if getattr(event, "type", "") == "response.output_text.delta":
+                self._fallback.partial.append(getattr(event, "delta", "") or "")
+            if getattr(event, "type", "") == "response.failed":
+                resp = getattr(event, "response", None)
+            if getattr(resp, "usage", None) is None:
+                return  # No final counts. Estimate once on context exit instead.
         if resp is not None:
             self._done = True
             try:
@@ -855,6 +863,9 @@ class _ResponsesAsyncStreamProxy:
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
+        if self._fallback is not None and not self._done:
+            self._done = True
+            self._fallback.emit("aborted", estimated=True)
         return await self._stream.__aexit__(exc_type, exc, tb)
 
 
@@ -1079,11 +1090,18 @@ def install(targets: dict | None = None) -> None:
                 for item in getattr(resp, "output", None) or []:
                     if getattr(item, "type", "") == "web_search_call":
                         web += 1
+                extra = {}
+                if ctx and ctx.purpose == "prompt_engineer":
+                    details = getattr(usage_obj, "output_tokens_details", None)
+                    # Reasoning is a subset of billed output, never add it twice.
+                    extra["reasoning_tokens"] = int(getattr(details, "reasoning_tokens", 0) or 0)
+                    extra["provider_request_id"] = getattr(resp, "id", "") or ""
                 record({
                     "provider": "openai",
                     "model": getattr(resp, "model", None) or model,
                     "requested_model": model,
-                    "status": "ok",
+                    "status": "error" if extra and getattr(resp, "status", None) == "failed" else "ok",
+                    **extra,
                     "input_tokens": max(0, inp - cached),
                     "cache_read_tokens": cached,
                     "output_tokens": out,
@@ -1113,8 +1131,14 @@ def install(targets: dict | None = None) -> None:
                 t0 = time.monotonic()
                 resp = await orig(self, **kwargs)
                 if kwargs.get("stream") and not _is_finished(resp):
+                    # Only the one-turn draft editor opts into estimated spend
+                    # on Stop/timeout. Other Responses consumers are unchanged.
+                    fallback = None
+                    if ctx and ctx.purpose == "prompt_engineer":
+                        hint = f"{kwargs.get('instructions', '')}\n{kwargs.get('input', '')}"
+                        fallback = _OpenAIStreamState(ctx, model, "openai", hint)
                     return _ResponsesAsyncStreamProxy(
-                        resp, lambda r: _one(r, ctx, model, t0))
+                        resp, lambda r: _one(r, ctx, model, t0), fallback)
                 _one(resp, ctx, model, t0)
                 return resp
 

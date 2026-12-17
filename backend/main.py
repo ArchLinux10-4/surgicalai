@@ -153,6 +153,8 @@ app.include_router(settings.router, prefix="/api/settings", tags=["settings"])
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
 from routers import context_usage as context_usage_router
 app.include_router(context_usage_router.router, prefix="/api/chat", tags=["context-usage"])
+from routers import prompt_engineer
+app.include_router(prompt_engineer.router, prefix="/api/chat", tags=["prompt-engineer"])
 app.include_router(files.router, prefix="/api/files", tags=["files"])
 app.include_router(surgical.router, prefix="/api/surgical", tags=["surgical"])
 app.include_router(git.router, prefix="/api/git", tags=["git"])

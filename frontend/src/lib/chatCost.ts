@@ -19,7 +19,7 @@ export interface SessionCost {
   only_free: boolean
   tracking_started_at: string
   by_model: SessionCostModelRow[]
-  by_purpose: { purpose: string; cost_usd: string }[]
+  by_purpose: { purpose: string; cost_usd: string; input_tokens?: number; output_tokens?: number; estimated?: boolean }[]
 }
 
 export function formatUsd(amount: string, estimated: boolean): string {

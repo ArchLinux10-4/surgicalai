@@ -58,6 +58,7 @@ import { PlanQuestionsCard } from '../PlanQuestionsCard'
 import { normalizeQuestions, stripPlanQuestionsFence } from '../../lib/planQuestions'
 import { useTaskPolling } from '../../hooks/useTaskPolling'
 import { VoiceButton } from '../VoiceButton'
+import { PromptEngineer } from '../PromptEngineer'
 import { useCodeRain } from '../../hooks/useCodeRain'
 import { useThemeStore } from '../../stores/themeStore'
 import type { SessionFile, SmartResult } from '../../types'
@@ -968,10 +969,11 @@ export function MobileChatPanel() {
     stopStream()
   }, [addMessage, stopStream, activeSessions])
 
-  const ensureSession = useCallback(async (): Promise<string> => {
+  const ensureSession = useCallback(async (beforeActivate?: (id: string) => boolean): Promise<string> => {
     if (activeSessions) return activeSessions
     const s = await api.chat.createSession({ title: 'New Chat' })
     const updated = await api.chat.getSessions()
+    if (beforeActivate && !beforeActivate(s.id)) return ''
     setSessions(updated)
     setActiveSession(s.id)
     return s.id
@@ -2253,6 +2255,15 @@ export function MobileChatPanel() {
             style={{ minHeight: 44, maxHeight: 160 }}
           />
 
+          {input.trim() && (
+            <div className="flex flex-wrap items-center gap-2 px-3 py-1">
+              <PromptEngineer
+                ensureSession={ensureSession} sessionId={activeSessions} settings={settings} disabled={isCompacting}
+                draft={input} setDraft={setInput} textarea={textareaRef}
+                onUsage={() => setCostRefreshKey(k => k + 1)}
+              />
+            </div>
+          )}
           {/* Bottom toolbar — left icons | right send */}
           <div className="flex items-center justify-between px-2 pb-2 pt-1">
 

@@ -11,7 +11,8 @@ will enforce its own independent limit, so a user's effective rate limit
 becomes (per-instance limit × instance count). Fine for one instance;
 revisit with a shared store (e.g. Redis) before scaling out.
 
-Two tiers:
+Three tiers:
+  • rewrite   — premium draft rewrites, independent of normal chat sends
   • pipeline  — endpoints that call Claude API (expensive)
   • general   — everything else (cheap DB/proxy calls)
 """
@@ -99,7 +100,11 @@ class _RateLimiter:
         Returns the tier/cap/window that were actually applied so a rejection
         log line is real data, not a re-guess of which tier fired.
         """
-        if path in _PIPELINE_PATHS:
+        if path == "/api/chat/prompt-engineer":
+            # A burst of four, then one credit every 15s. Never consume a Send.
+            cap, window = 4, 60
+            tier = "rewrite"
+        elif path in _PIPELINE_PATHS:
             cap, window = _PIPELINE_LIMIT
             tier = "pipeline"
         else:
