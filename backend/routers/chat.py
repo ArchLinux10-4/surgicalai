@@ -2069,7 +2069,8 @@ async def smart_stream(req: dict, request: Request):
     # Per-user keys only — no global/shared keys
     has_openai = bool(_resolve_chat_key(current_user_id, "openai"))
     has_anthropic = bool(_resolve_chat_key(current_user_id, "anthropic"))
-    if not has_openai and not has_anthropic and get_setting("ollama_enabled") != "true":
+    if (not has_openai and not has_anthropic and get_setting("ollama_enabled") != "true"
+            and not _resolve_chat_key(current_user_id, "grok")):
         raise HTTPException(status_code=401, detail="No AI backend configured. Go to Settings.")
 
     _accept_t0 = time.time()

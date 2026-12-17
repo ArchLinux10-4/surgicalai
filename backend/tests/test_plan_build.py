@@ -48,6 +48,34 @@ def plan_db(monkeypatch, tmp_path):
     return {"sid": sid}
 
 
+def test_revision_keeps_create_action_separate_from_edits(plan_db):
+    from services.plan_artifact import (
+        current_plan_json_for_prompt, forced_edit_plan_from_run, parse_implementation_plan,
+    )
+    sid = plan_db["sid"]
+    text = _long_plan().replace('"symbol": "beta"', '"action": "create", "symbol": "beta"')
+    event = persist_plan_from_assistant_text(sid, text, user_id="user-a")
+    # Only parse the actual fence, not the prose that names the fence tag.
+    prompt = current_plan_json_for_prompt(sid)
+    revision = parse_implementation_plan(prompt[prompt.index("\n```implementation_plan\n"):])
+    assert revision == parse_implementation_plan(text)
+    assert revision == forced_edit_plan_from_run(sid, event["run_id"])
+
+
+def test_build_uses_saved_body_without_revision_instructions(plan_db):
+    from services.plan_artifact import build_saved_plan, current_plan_markdown_for_prompt
+    sid = plan_db["sid"]
+    text = _long_plan()
+    persist_plan_from_assistant_text(sid, text, user_id="user-a")
+    revision = current_plan_markdown_for_prompt(sid)
+    build = build_saved_plan(sid)["user_request"]
+    assert text.strip() in revision and text.strip() in build
+    assert "Revise it in full" in revision
+    assert "Revise it in full" not in build
+    assert "emit a FULL replacement" not in build
+    assert "Implement the attached implementation_plan steps exactly" in build
+
+
 def _stream(monkeypatch, sid, message):
     from routers import chat as chat_router
 
