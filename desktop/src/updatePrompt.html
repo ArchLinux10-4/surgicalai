@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'">
+<title>Surgical AI — Software Update</title>
+<style>
+:root{color-scheme:dark;background:#151e29;color:#edf2f7;font:14px system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column}
+header,footer{display:flex;align-items:center;gap:12px;padding:16px 22px;flex:none}
+header{border-bottom:1px solid #314050;justify-content:space-between}
+img{height:30px;max-width:55%}
+header span,h2{font-size:11px;letter-spacing:.11em;text-transform:uppercase;color:#afc0d3}
+main{flex:1;min-height:0;display:flex;flex-direction:column;padding:16px 22px 0}
+h1{font-size:22px;margin:0;overflow-wrap:anywhere}
+h2{margin:16px 0 8px}
+#notes{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;background:#0f1721;border:1px solid #354558;border-radius:9px;padding:12px;color:#dae4ef}
+p{font-size:13px;line-height:1.4;color:#afc0d3;margin:12px 0 0}
+#warning{color:#f3c785}
+footer{justify-content:flex-end;flex-wrap:wrap}
+button{font:600 13px system-ui;color:inherit;background:#253344;border:1px solid #425268;border-radius:8px;padding:9px 15px;cursor:pointer}
+#install{background:#b6dbff;color:#102238;border-color:transparent}
+:focus-visible{outline:2px solid #83c5ff;outline-offset:2px}
+@media(max-height:450px){header{display:none}main,footer{padding:10px 16px}main{padding-bottom:0}h2,p{margin-top:6px}h1{font-size:18px}}
+</style>
+<body><header><img src="./surgical-ai-logo.svg" alt="Surgical AI"><span>Software update</span></header>
+<main><h1></h1><p id="warning" hidden>This version was skipped earlier after a failed update.</p>
+<h2 id="label">Release notes</h2><div id="notes" role="region" aria-labelledby="label" tabindex="0"></div>
+<p id="detail">SurgicalAI will install it into Applications and reopen. Your chats, settings, and saved keys are kept.</p></main>
+<footer><button id="later">Later</button><button id="install">Install and restart</button></footer></body></html>
