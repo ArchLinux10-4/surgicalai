@@ -43,7 +43,7 @@ export function LocalTerminalDock({ compact = false }: { compact?: boolean }) {
         onClick={() => setOpen(v => !v)}
       >
         <span>{open ? '▾' : '▸'}</span>
-        <span className="font-semibold text-ink">This Mac</span>
+        <span className="font-semibold text-[#e6edf3]">This Mac</span>
         {latest && <LocalLevelPill level={latest.level} />}
         {latest && (
           <span className="truncate font-mono text-[11px] text-[#d6d6d6]">

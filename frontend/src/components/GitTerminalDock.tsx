@@ -64,7 +64,7 @@ export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
         onClick={() => setOpen(v => !v)}
       >
         <span>{open ? '▾' : '▸'}</span>
-        <span className="font-semibold text-ink">Git</span>
+        <span className="font-semibold text-[#e6edf3]">Git</span>
         {latest && <GitLevelPill level={latest.level} />}
         {latest && (
           <span className="truncate font-mono text-[11px] text-[#d6d6d6]">
@@ -105,7 +105,7 @@ export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
             {!result.ok && (
               <button
                 type="button"
-                className="rounded border border-white/15 px-2 py-0.5 text-ink"
+                className="rounded border border-white/15 px-2 py-0.5 text-[#e6edf3]"
                 onClick={() => setGitFollowup('continue publishing')}
               >
                 Retry
