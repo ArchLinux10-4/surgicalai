@@ -148,7 +148,7 @@ function SessionItem({ session, active, isSessionStreaming, onLoad, onDelete, on
         <Chat sx={{ fontSize: 15 }} className={`shrink-0 mt-0.5 ${active ? 'text-accent' : 'text-muted'}`} />
       )
   const meta = (
-    <span id={metaId} className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-tight text-muted">
+    <span id={metaId} className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-tight text-muted group-data-[bounded=true]/folder-chats:flex-nowrap group-data-[bounded=true]/folder-chats:overflow-hidden group-data-[bounded=true]/folder-chats:whitespace-nowrap">
       <span>{session.message_count} {session.message_count === 1 ? 'msg' : 'msgs'}</span>
       {session.created_at && <><span aria-hidden="true">·</span><span>{relativeTime(session.created_at)}</span></>}
     </span>
@@ -195,7 +195,7 @@ function SessionItem({ session, active, isSessionStreaming, onLoad, onDelete, on
             {leading}
             <span className="min-w-0 flex-1">
               <span className="flex items-start gap-1.5">
-                <span className={`min-w-0 text-[13px] leading-snug [overflow-wrap:anywhere] ${active ? 'font-semibold text-ink' : 'font-medium text-ink/90'}`}>{title}</span>
+                <span className={`min-w-0 text-[13px] leading-snug [overflow-wrap:anywhere] group-data-[bounded=true]/folder-chats:line-clamp-2 ${active ? 'font-semibold text-ink' : 'font-medium text-ink/90'}`}>{title}</span>
                 {isSessionStreaming && <span aria-hidden="true" className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent motion-safe:animate-pulse" title="Streaming..." />}
               </span>
               {meta}
@@ -232,13 +232,21 @@ function ChatGroupHeading({ title, count }: { title: string; count: number }) {
   )
 }
 
-function FolderChats({ id, hidden, name, children }: { id?: string; hidden?: boolean; name: string; children: React.ReactNode }) {
+function FolderChats({ id, hidden, name, sessionCount, children }: { id?: string; hidden?: boolean; name: string; sessionCount?: number; children: React.ReactNode }) {
+  const visibleRowLimit = 5
+  const bounded = !hidden && (sessionCount ?? 0) > visibleRowLimit
+  const viewportClasses = bounded
+    ? `group/folder-chats [--folder-chat-row-height:4.25rem] overflow-y-auto snap-y snap-mandatory [&>li]:h-[var(--folder-chat-row-height)] [&>li]:snap-start ${chatFocus}`
+    : 'py-1'
   return (
     <ul
       id={id}
       hidden={hidden}
       aria-label={`Chats in ${name}`}
-      className="border-t border-border py-1 pl-6 pr-1 [&>li]:relative [&>li]:before:absolute [&>li]:before:-left-2.5 [&>li]:before:top-[22px] [&>li]:before:w-2 [&>li]:before:border-t [&>li]:before:border-muted/45 [&>li]:after:absolute [&>li]:after:-left-2.5 [&>li]:after:inset-y-0 [&>li]:after:border-l [&>li]:after:border-muted/45 [&>li:last-child]:after:bottom-auto [&>li:last-child]:after:h-[23px]"
+      data-bounded={bounded ? 'true' : undefined}
+      tabIndex={bounded ? 0 : undefined}
+      style={bounded ? { maxHeight: `calc(${visibleRowLimit} * var(--folder-chat-row-height) + 1px)` } : undefined}
+      className={`border-t border-border ${viewportClasses} pl-6 pr-1 [&>li]:relative [&>li]:before:absolute [&>li]:before:-left-2.5 [&>li]:before:top-[22px] [&>li]:before:w-2 [&>li]:before:border-t [&>li]:before:border-muted/45 [&>li]:after:absolute [&>li]:after:-left-2.5 [&>li]:after:inset-y-0 [&>li]:after:border-l [&>li]:after:border-muted/45 [&>li:last-child]:after:bottom-auto [&>li:last-child]:after:h-[23px]`}
     >
       {!hidden && children}
     </ul>
@@ -350,7 +358,7 @@ function SessionGroups({
                 <button type="button" className="block w-full rounded px-2 py-1 text-left text-danger hover:bg-danger/10" onClick={async () => { setMenuRepoId(null); await api.repositories.remove(repo.id); onChanged() }}>Remove from sidebar</button>
               </div>
             )}
-            <FolderChats id={bodyId} hidden={closed} name={repo.name}>
+            <FolderChats id={bodyId} hidden={closed} name={repo.name} sessionCount={items.length}>
               {items.length ? items.map(renderSession) : <li className="flex min-h-11 items-center px-2 text-[12px] text-muted">{searching ? 'No matching chats' : 'No chats in this folder yet'}</li>}
             </FolderChats>
           </li>
