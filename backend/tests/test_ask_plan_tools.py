@@ -236,25 +236,19 @@ async def test_ask_plan_ollama_unchanged(monkeypatch):
     monkeypatch.setattr(pipeline, "_is_claude_model", lambda m: False)
     monkeypatch.setattr(pipeline, "_is_gemini_model", lambda m: False)
     monkeypatch.setattr(pipeline, "_should_use_ollama", lambda m: True)
+    monkeypatch.setattr("services.offline.ollama_models.tools_supported", lambda _m: False)
 
     captured = {}
 
-    class _FakeResp:
-        def iter_lines(self):
-            return iter([json.dumps({"message": {"content": "plain ollama answer, no tools"}})])
+    async def _fake_chunks(messages, model):
+        captured["messages"] = messages
+        captured["model"] = model
+        yield {"message": {"content": "plain ollama answer, no tools"}, "done": True}
 
-    class _FakeStreamCtx:
-        def __enter__(self):
-            return _FakeResp()
-
-        def __exit__(self, *a):
-            return False
-
-    def _fake_httpx_stream(method, url, json=None, timeout=None):
-        captured["messages"] = json["messages"]
-        return _FakeStreamCtx()
-
-    monkeypatch.setattr(pipeline.httpx, "stream", _fake_httpx_stream)
+    monkeypatch.setattr(
+        "services.offline.offline_client.iter_ollama_chat_chunks",
+        _fake_chunks,
+    )
 
     session_files = [{"filename": "a.py", "content": "x = 1\n"}]
 
@@ -269,6 +263,8 @@ async def test_ask_plan_ollama_unchanged(monkeypatch):
     system_msg = next(m["content"] for m in captured["messages"] if m["role"] == "system")
     assert "search_request" not in system_msg
     assert "Session Files (index only)" not in system_msg
+    assert "x = 1" in system_msg
+    assert captured["model"] == "qwen2.5-coder:7b"
     assert any(e.get("type") == "token" and "plain ollama answer" in e.get("content", "") for e in events)
 
 

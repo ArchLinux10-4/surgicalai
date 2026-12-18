@@ -240,6 +240,10 @@ def test_qwen_local_sampling_is_instruct_preset():
         "presence_penalty": 1.5,
         "repeat_penalty": 1.0,
     }
+    from services.offline.ollama_models import sampling_options
+    assert sampling_options("qwen3.8:27b") == QWEN_LOCAL_SAMPLING
+    assert sampling_options("ollama:qwen3.8:27b") == QWEN_LOCAL_SAMPLING
+    assert sampling_options("qwen2.5-coder:7b") == {}
 
 
 def test_answer_if_content_empty():

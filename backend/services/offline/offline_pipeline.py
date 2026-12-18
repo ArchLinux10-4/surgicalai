@@ -22,7 +22,6 @@ from typing import AsyncIterator, Optional
 
 from .offline_client import (
     ollama_chat_stream,
-    ollama_chat_once,
     OfflineModelError,
     get_offline_config,
     _strip_think,
@@ -154,6 +153,28 @@ def _files_full_block(session_files: list) -> str:
         file_parts.append(f"--- {fname} ---\n{content}\n--- end {fname} ---")
         total_chars += len(content)
     return "\n\n".join(file_parts)
+
+
+def ask_file_block(session_files: list | None, file_content: str | None) -> str:
+    """File text for Ask on a model that cannot call read_file. Capped at the chat budget."""
+    if session_files:
+        block = _files_full_block(session_files)
+        return f"Attached files:\n\n{block}" if block else ""
+    text = file_content or ""
+    if not text.strip():
+        return ""
+    if len(text) > _PLAIN_CHAT_FILE_MAX_CHARS:
+        text = text[:_PLAIN_CHAT_FILE_MAX_CHARS] + "\n... [truncated]"
+    return f"Attached files:\n\n{text}"
+
+
+def _hold_marker_suffix(text: str, marker: str) -> str:
+    """Hide a trailing fragment that might still grow into `marker`."""
+    limit = min(len(marker) - 1, len(text))
+    for n in range(limit, 0, -1):
+        if marker.startswith(text[-n:]):
+            return text[:-n]
+    return text
 
 
 def _files_index_block(session_files: list) -> str:
@@ -310,8 +331,8 @@ async def _run_offline_edit(
     content = target_file.get("content", "")
 
     yield _sse({
-        "type": "chat",
-        "content": f"*Offline mode: rewriting `{filename}` locally (this may take a bit longer than cloud models)...*\n\n",
+        "type": "progress",
+        "content": f"Rewriting {filename} locally…",
     })
 
     cfg_model = get_offline_config()["model"]
@@ -322,26 +343,57 @@ async def _run_offline_edit(
 
     _dlog("offline_edit_start", session_id=session_id, user_id=user_id, filename=filename, file_len=len(content))
 
+    parts: list[str] = []
+    emitted = 0
+    writing = False
+    status = {"truncated": False}
     try:
-        result = await ollama_chat_once(messages, input_chars_for_sizing=len(content))
+        async for delta in ollama_chat_stream(
+            messages, input_chars_for_sizing=len(content), status=status,
+        ):
+            if not delta:
+                continue
+            parts.append(delta)
+            text = "".join(parts)
+            start = text.find(FILE_REWRITE_START)
+            if start == -1:
+                visible = _hold_marker_suffix(text, FILE_REWRITE_START)
+            else:
+                visible = text[:start]
+            if len(visible) > emitted:
+                yield _sse({"type": "chat", "content": visible[emitted:]})
+                emitted = len(visible)
+            if start != -1 and not writing:
+                writing = True
+                yield _sse({
+                    "type": "progress",
+                    "content": f"Writing the updated {filename}…",
+                })
     except OfflineModelError as e:
         _dlog("offline_edit_error", session_id=session_id, user_id=user_id, filename=filename, error=str(e))
         raise
 
-    raw = result["content"]
-    truncated = result["truncated"]
+    raw = "".join(parts)
+    truncated = bool(status.get("truncated"))
+    # Text already streamed to the user. Anything below must not repeat it and
+    # starts after a blank line.
+    streamed = raw[:emitted]
+    gap = "\n" * max(0, 2 - (len(streamed) - len(streamed.rstrip("\n")))) if emitted else ""
 
     if FILE_REWRITE_START not in raw or FILE_REWRITE_END not in raw:
         _dlog("offline_edit_parse_fail", session_id=session_id, user_id=user_id, filename=filename,
               truncated=truncated, out_len=len(raw))
-        yield _sse({
-            "type": "chat",
-            "content": (
-                "The local model didn't return the expected rewrite format "
-                "(this can happen with smaller local models on complex requests). "
-                "Here's its raw response so you can see what it produced:\n\n" + raw
-            ),
-        })
+        unseen = raw[emitted:]
+        note = (
+            gap
+            + "The local model didn't return the expected rewrite format "
+            "(this can happen with smaller local models on complex requests). "
+        )
+        if unseen.strip():
+            note += "Here's the rest of its raw response so you can see what it produced:\n\n" + unseen
+        elif emitted:
+            note += "Its full response is shown above."
+        yield _sse({"type": "chat", "content": note})
         return
 
     explanation = raw.split(FILE_REWRITE_START)[0].strip()
@@ -377,15 +429,19 @@ async def _run_offline_edit(
         yield _sse({
             "type": "chat",
             "content": (
-                "\u26a0\ufe0f *The local model's response was cut off before finishing "
+                f"{gap}\u26a0\ufe0f *The local model's response was cut off before finishing "
                 f"(file may be too large for a single pass). The partial rewrite of `{filename}` "
                 f"{state} \u2014 please review carefully and use Undo if needed.*\n\n"
             ),
         })
 
+    # The explanation was already streamed when `emitted` is non-zero.
+    lead = "" if emitted else (f"{explanation}\n\n" if explanation else "")
+    if truncated:
+        gap = ""  # the cut-off notice above already ended with a blank line
     if saved:
         body = (
-            f"{explanation}\n\n"
+            f"{gap}{lead}"
             f"\u2705 **`{filename}` has been updated.** "
             f"The file panel will refresh automatically. "
             f"Use the **Undo** button if you want to revert.\n"
@@ -394,7 +450,7 @@ async def _run_offline_edit(
         # Fallback: couldn't save — show the code so the user can copy it
         ext = filename.split(".")[-1] if "." in filename else ""
         body = (
-            f"{explanation}\n\n"
+            f"{gap}{lead}"
             f"Could not auto-save `{filename}` — here is the rewritten file:\n\n"
             f"```{ext}\n{rewritten}\n```\n"
         )

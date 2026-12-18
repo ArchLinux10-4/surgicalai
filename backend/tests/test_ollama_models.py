@@ -14,7 +14,7 @@ if str(_BACKEND) not in sys.path:
 from routers import settings as settings_router
 from services.offline import offline_client
 from services.offline.offline_client import ollama_connect_url, resolve_ollama_base_url
-from services.offline.ollama_models import lookup, offline_model_choices, tools_supported
+from services.offline.ollama_models import CATALOG, lookup, offline_model_choices, tools_supported
 
 
 def test_resolve_ollama_base_url_rewrites_loopback_only_inside_docker():
@@ -53,7 +53,25 @@ def test_tools_supported_only_for_large_catalog_entry():
     assert tools_supported("qwen3.8:27b") is True
     assert tools_supported("ollama:qwen3.8:27b") is True
     assert tools_supported("qwen2.5-coder:7b") is False
+    assert tools_supported("hf.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF:Q5_K_M") is False
     assert lookup("qwen3.8:27b") is not None
+    assert lookup("qwen3.8:27b").supports_think is True
+    # Only the 27B is tool-capable until an eval earns another row.
+    assert [m.id for m in CATALOG if m.tools] == ["qwen3.8:27b"]
+    assert lookup("qwen3-coder:30b") is None
+
+
+def test_model_supports_think_matches_the_old_name_rule_for_shipped_models():
+    from services.offline.ollama_models import model_supports_think
+
+    for name in (
+        "qwen3.8:27b",
+        "ollama:qwen3.8:27b",
+        "hf.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF:Q5_K_M",
+        "qwen3:custom-local",
+    ):
+        assert model_supports_think(name) == ("qwen3" in name.lower())
+    assert model_supports_think("qwen2.5-coder:7b") is False
 
 
 def test_offline_picker_marks_installed_and_keeps_extra_local_models():
