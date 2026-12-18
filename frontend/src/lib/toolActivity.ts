@@ -3,6 +3,7 @@
  * node:test (explicit .ts suffix, type-only imports).
  */
 import type { PlanHit, ToolActivityEvent, ToolKind, ToolRow, ToolStatus } from '../types/index.ts'
+import { readNote } from './workNotes.ts'
 
 const KINDS = new Set<ToolKind>([
   'file', 'search', 'repo', 'github', 'history', 'preview', 'web',
@@ -110,6 +111,7 @@ export function applyToolEvent(rows: ToolRow[], ev: ToolActivityEvent, now: numb
       startedAt: now,
       taskId: ev.task_id ? clip(ev.task_id, 80) : undefined,
       agent: ev.agent ? clip(ev.agent, 80) : undefined,
+      ...readNote(ev.public_update, ev.in_reply),
     }
     return capToolRows([...rows, row])
   }
@@ -172,6 +174,7 @@ export function finalizeTrail(rows: ToolRow[], now = Date.now()): ToolRow[] {
     preview: row.preview,
     taskId: row.taskId,
     plans: row.plans,
+    ...readNote(row.publicUpdate, row.inReply),
   }))
 }
 
@@ -304,6 +307,7 @@ export function hydrateToolRows(raw: unknown): ToolRow[] {
       taskId: record.taskId || record.task_id ? clip(record.taskId || record.task_id, 80) : undefined,
       agent: record.agent ? clip(record.agent, 80) : undefined,
       plans: cleanHits(record.plans),
+      ...readNote(record.publicUpdate ?? record.public_update, record.inReply ?? record.in_reply),
     })
   }
   return rows

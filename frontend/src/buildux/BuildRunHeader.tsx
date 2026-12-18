@@ -4,6 +4,7 @@ import Close from '@mui/icons-material/Close'
 import Construction from '@mui/icons-material/Construction'
 import ExpandMore from '@mui/icons-material/ExpandMore'
 import { stepCursor } from './buildReducer.ts'
+import { nextInPlan } from '../lib/workNotes.ts'
 import { useBuildStore } from './buildStore.ts'
 import { BuildStepList } from './BuildStepList.tsx'
 import { useBuildRun } from './useBuildRun.ts'
@@ -61,6 +62,7 @@ export function BuildRunHeader({ sessionId }: { sessionId: string | null }) {
 
   if (!run?.visible || !sessionId) return null
   const cursor = stepCursor(run)
+  const next = !open && nextInPlan(run)
   const working = !terminal
   const width = cursor.total > 0 ? Math.round((cursor.n / cursor.total) * 100) : (working ? 12 : 100)
   const rowLabel = terminal ? statusSentence(run, elapsed) : (cursor.total > 0 ? `Step ${cursor.n}: ${cursor.label}` : (run.detail || 'Working'))
@@ -110,6 +112,7 @@ export function BuildRunHeader({ sessionId }: { sessionId: string | null }) {
         </span>
         <span key={terminal ? run.status : cursor.label} className="bld-label min-w-0 flex-1 truncate text-[13px] text-ink" role="status" aria-live="polite">
           {rowLabel}
+          {next && <span className="mt-0.5 block truncate text-[12px] text-muted" title={next}>Next in plan: {next}</span>}
         </span>
         {cursor.total > 0 ? (
           <span className="shrink-0 font-mono text-[12px] text-muted">{cursor.n}/{cursor.total}</span>

@@ -3821,6 +3821,8 @@ async def execute_task(req: dict, request: Request):
             return
 
         natural_text = "".join(collected).strip()
+        from services.work_notes import task_result
+        summary_text = task_result(natural_text, _task_trail.rows())
 
         # ── Large-plan hand-off to the segmented build supervisor ──────────
         if _handoff:
@@ -3829,7 +3831,7 @@ async def execute_task(req: dict, request: Request):
                 _save_task_message(session_id, natural_text, None, model=_task_model,
                                    tool_trail=_task_trail.rows() or None,
                                    thinking_text="".join(_think_parts))
-                _remember_task(natural_text)
+                _remember_task(summary_text)
             _fin = await start_agent_handoff(
                 session_id=session_id, agent_run_id=run_id, task_id=task_id,
                 build_run_id=_handoff["run_id"], user_id=current_user_id,
@@ -3928,14 +3930,14 @@ async def execute_task(req: dict, request: Request):
                                         web_search_sources=_task_ws_sources,
                                         tool_trail=_task_trail.rows() or None,
                                         thinking_text="".join(_think_parts))
-                    _remember_task(natural_text)
+                    _remember_task(summary_text)
                     yield _sse({"type": "smart_result", "content": json.dumps(_rp)})
                 elif natural_text:
                     _save_task_message(session_id, natural_text, None, model=_task_model,
                                         web_search_sources=_task_ws_sources,
                                         tool_trail=_task_trail.rows() or None,
                                         thinking_text="".join(_think_parts))
-                    _remember_task(natural_text)
+                    _remember_task(summary_text)
             except Exception:
                 pass
             update_task(
@@ -3943,7 +3945,7 @@ async def execute_task(req: dict, request: Request):
                 status="blocked",
                 qa_score=None,
                 verdict="credit_paused",
-                result_summary=(natural_text or "Anthropic credits exhausted mid-task")[:500],
+                result_summary=(summary_text or "Anthropic credits exhausted mid-task")[:500],
                 thinking=("".join(_think_parts))[:24000],
             )
             _guard_state["owns_running"] = False
@@ -3969,13 +3971,13 @@ async def execute_task(req: dict, request: Request):
                             web_search_sources=_task_ws_sources,
                             tool_trail=_task_trail.rows() or None,
                             thinking_text="".join(_think_parts))
-        _remember_task(natural_text)
+        _remember_task(summary_text)
 
         # Non-code ("answer") tasks edit nothing → skip the QA verdict gate.
         _is_answer = task.get("kind") == "answer"
         if parsed and worst == "blocked" and not _is_answer:
             update_task(task_id, status="blocked", qa_score=score,
-                        verdict=worst, result_summary=natural_text[:500],
+                        verdict=worst, result_summary=summary_text[:500],
                         thinking=("".join(_think_parts))[:24000])
             _guard_state["owns_running"] = False
             mark_pending_cancelled(session_id, run_id)
@@ -4003,7 +4005,7 @@ async def execute_task(req: dict, request: Request):
             _verdict = worst or "safe"
         _score = None if _is_answer else score
         _edit_summary = _extract_edit_summary(parsed) if parsed else ""
-        _rsummary = natural_text[:500]
+        _rsummary = summary_text[:500]
         if _edit_summary:
             _rsummary += "\nEdited:\n" + _edit_summary
             _dlog("sse_exec_task_edit_summary", session_id=session_id,

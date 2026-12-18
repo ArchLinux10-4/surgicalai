@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { api } from '../api/client'
 import { useAppStore } from '../stores/appStore'
 import type { AgentTask, AgentTaskStatus } from '../types'
@@ -24,18 +24,6 @@ export function useTaskPolling(sessionId: string | null | undefined) {
   const agentTasks = useAppStore((s) => s.agentTasks)
   const setAgentTasks = useAppStore((s) => s.setAgentTasks)
 
-  // Avoid clobbering the live client-only `progress` / streamed `thinking`
-  // fields on each poll.
-  const progressRef = useRef<Record<string, string | undefined>>({})
-  const thinkingRef = useRef<Record<string, string | undefined>>({})
-  useEffect(() => {
-    const map: Record<string, string | undefined> = {}
-    const tmap: Record<string, string | undefined> = {}
-    for (const t of agentTasks) { map[t.id] = t.progress; tmap[t.id] = t.thinking }
-    progressRef.current = map
-    thinkingRef.current = tmap
-  }, [agentTasks])
-
   // Whether anything is still in flight (drives whether we keep polling).
   const hasActive = agentTasks.length > 0 && agentTasks.some((t) => !TERMINAL.includes(t.status))
 
@@ -47,10 +35,15 @@ export function useTaskPolling(sessionId: string | null | undefined) {
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
 
-    const reconcile = (rows: any[]) => {
+    const reconcile = (rows: any[], snapshot: AgentTask[]) => {
       if (!Array.isArray(rows) || rows.length === 0) return
       const agentRows = rows.filter((r) => (r.source || '') !== 'plan')
       if (agentRows.length === 0) return
+      // Read at response time: an SSE update may have arrived while this poll was in flight.
+      const current = useAppStore.getState()
+      if (current.taskRunId !== taskRunId) return
+      const before = new Map(snapshot.map(t => [t.id, t.progress]))
+      const live = new Map(current.agentTasks.map(t => [t.id, t]))
       const merged: AgentTask[] = agentRows
         .slice()
         .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
@@ -63,15 +56,16 @@ export function useTaskPolling(sessionId: string | null | undefined) {
           qa_score: r.qa_score ?? null,
           verdict: r.verdict ?? null,
           run_id: r.run_id,
-          // Preserve the live progress line the stream gave us; fall back to
-          // the persisted result summary so a reconnect still shows context.
-          progress: progressRef.current[r.id] ?? r.result_summary ?? undefined,
+          // Only prefer a line received during this request. A subsequent poll
+          // must be able to advance progress if the stream has disconnected.
+          progress: before.get(r.id) !== live.get(r.id)?.progress
+            ? live.get(r.id)?.progress : r.result_summary || live.get(r.id)?.progress,
           // Prefer whichever thinking trail is longer: the live streamed copy
           // (client path) or the persisted DB copy (server-runner path).
           thinking: (() => {
-            const live = thinkingRef.current[r.id] || ''
+            const streamed = live.get(r.id)?.thinking || ''
             const stored = (r.thinking as string) || ''
-            return (live.length >= stored.length ? live : stored) || undefined
+            return (streamed.length >= stored.length ? streamed : stored) || undefined
           })(),
         }))
       setAgentTasks(merged)
@@ -86,8 +80,9 @@ export function useTaskPolling(sessionId: string | null | undefined) {
 
     const tick = async () => {
       try {
+        const snapshot = useAppStore.getState().agentTasks
         const rows = await api.tasks.list(sessionId, taskRunId)
-        if (!cancelled) reconcile(rows as any[])
+        if (!cancelled) reconcile(rows as any[], snapshot)
       } catch {
         // Transient failure — keep polling; the next tick may succeed.
       }

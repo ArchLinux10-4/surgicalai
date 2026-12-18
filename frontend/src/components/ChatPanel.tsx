@@ -71,6 +71,7 @@ import type { ApplyProgress } from '../lib/applyProgress'
 import { applyStageLabel } from '../lib/applyProgress'
 import { migrateLocalApplied, splitPendingChanges, supersededKeysByMessage } from '../lib/diffChange'
 import { ToolActivityFeed } from './ToolActivityFeed'
+import { workView } from '../lib/workNotes'
 import { PlanLinkCards } from './plan/PlanLinkCards'
 import { finalizeTrail, modelFamily, planHitsFromRows, turnWallMs } from '../lib/toolActivity'
 import type { ToolRow } from '../types'
@@ -287,6 +288,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
             {msg._model && <span className="text-[9px] font-mono text-muted/60 bg-overlay/50 px-1.5 py-0.5 rounded">{msg._model}</span>}
             <span className="text-[10px] text-faint opacity-0 group-hover:opacity-100 transition-opacity">{time}</span>
           </div>
+          {msg._tools?.some((r: ToolRow) => r.publicUpdate) && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} />}
           <PlanUpdateCard note={planNote} onOpen={openPlanFromChat} />
         </div>
       </div>
@@ -302,6 +304,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
             {msg._model && <span className="text-[9px] font-mono text-muted/60 bg-overlay/50 px-1.5 py-0.5 rounded">{msg._model}</span>}
             <span className="text-[10px] text-faint opacity-0 group-hover:opacity-100 transition-opacity">{time}</span>
           </div>
+          {msg._tools?.some((r: ToolRow) => r.publicUpdate) && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} />}
           <p className="text-[13px] text-muted">Created plan: {planTitle || 'Plan'}</p>
           <button
             type="button"
@@ -348,6 +351,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
   }
 
   // ── AI bubble (left-aligned) ──
+  const reply = workView(msg._tools, msg.content || '').body
   return (
     <div className="px-4 py-4 group">
       <div className="min-w-0">
@@ -370,7 +374,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
               />
             ) : null}
             {msg._tools?.length ? (
-              <ToolActivityFeed mode="done" rows={msg._tools} model={msg._model} wallMs={(msg as any)._turn_ms || turnWallMs(msg.created_at, msg._tools)} />
+              <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} wallMs={(msg as any)._turn_ms || turnWallMs(msg.created_at, msg._tools)} />
             ) : null}
             {msg._steps && (isSurgical || isNaturalResult) && (
               <PipelineTimeline steps={msg._steps} />
@@ -414,7 +418,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
           /* Natural result: dense narrative + Apply cards */
           <div className="space-y-3">
             {msg.content && (() => {
-              const narrative = stripInternalTags(msg.content)
+              const narrative = stripInternalTags(reply)
               const hasCards = Boolean(surgicalResult)
               const longNarrative = narrative.length > 280
               const collapseNarrative = hasCards && longNarrative && !narrativeOpen
@@ -485,7 +489,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
             )}
           </div>
         ) : (
-          <AssistantMarkdown text={stripInternalTags(msg.content)} />
+          <AssistantMarkdown text={stripInternalTags(reply)} />
         )}
 
         {/* Plans the agent found. Drawn from the tool row, so they show even when the reply has no link. */}
@@ -830,6 +834,7 @@ function StreamingBubble({ content, progress, progressHistory, thinkingText, isT
     if (card) liveCards.push(card)
   }
   const toolRows = activity?.rows ?? []
+  const reply = workView(toolRows.filter(row => !row.taskId), content, true).body
   const webRowRunning = toolRows.some(row => row.kind === 'web' && (row.status === 'running' || row.status === 'waiting'))
 
   return (
@@ -852,6 +857,7 @@ function StreamingBubble({ content, progress, progressHistory, thinkingText, isT
         <ToolActivityFeed
           mode="live"
           rows={toolRows}
+          requestMode={mode}
           startedAt={activity?.startedAt}
           model={model}
           content={content}
@@ -880,11 +886,7 @@ function StreamingBubble({ content, progress, progressHistory, thinkingText, isT
           </div>
         ) : null}
 
-        {content ? (
-          <AssistantMarkdown text={content} streaming />
-        ) : (
-          <span className="inline-block w-2 h-[1.1em] bg-accent/80 rounded-sm align-text-bottom animate-pulse" />
-        )}
+        {reply && <AssistantMarkdown text={reply} streaming />}
         <PlanLinkCards hits={planHitsFromRows(toolRows, content)} />
       </div>
     </div>
