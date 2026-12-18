@@ -297,3 +297,105 @@ def build_xml_agent_instruction(*, wants_edit, github_enabled=False,
         + _diagram_rules
         + "\n"
     )
+
+
+# ── Release follow-ups ────────────────────────────────────────────────
+# A release is a chain: bump, commit, push, PR, checks, merge, verify. A
+# short follow-up inside that chain ("ok", "did it deploy?") has no change
+# verb, so it was treated as a bare question or command. The first prose
+# answer then ended the turn, and every git result said "Report this result".
+# Evidence: session d5576e72, 2026-12-18.
+_RELEASE_WORD_RE = re.compile(
+    r"\b(?:deploy\w*|ship(?:ped|ping)?|releas\w*|publish\w*|merg\w*|"
+    r"pull requests?|prs?|bump\w*)\b",
+    re.IGNORECASE,
+)
+_CONTINUE_RE = re.compile(
+    r"^(?:(?:ok|okay|yes|yep|yeah|sure|well|so|and|now)[,.!\s]*)*"
+    r"(?:proceed|continue|go on|go ahead|keep going|keep at it|finish(?: it| up| this)?|"
+    r"do it|status|any update|any news|done|you stopped|why did you stop|"
+    r"why (?:have|did) you stop(?:ped)?|still waiting|stuck|hello|hi|\?+)?"
+    r"[\s.!?]*$",
+    re.IGNORECASE,
+)
+_RELEASE_LOOKBACK = 3
+_RELEASE_MAX_CHARS = 400
+
+
+def _user_texts(history) -> list:
+    out = []
+    for item in history or []:
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        content = item.get("content")
+        if isinstance(content, list):
+            content = " ".join(
+                b.get("text", "") for b in content
+                if isinstance(b, dict) and b.get("type") == "text"
+            )
+        if isinstance(content, str) and content.strip():
+            out.append(strip_attachment_hint(content)[:1500])
+    return out
+
+
+def release_followup(text, history, *, is_agent_task=False, has_saved_plan=False,
+                     answer_only=False, git_tools=False) -> bool:
+    """True when this short message continues a release the user already asked for.
+
+    Needs the git tools, a message under 400 characters that is not a refusal,
+    and a release word in this message or in one of the last three user
+    messages. A bare "ok" or "continue" needs the earlier release request. A
+    question about code in the middle of a release stays a question.
+    """
+    if not git_tools or is_agent_task or has_saved_plan or answer_only:
+        return False
+    body = strip_attachment_hint(text if isinstance(text, str) else ("" if text is None else str(text)))
+    if not body or len(body) > _RELEASE_MAX_CHARS or _NEGATION_RE.match(body):
+        return False
+    earlier = _user_texts(history)[-_RELEASE_LOOKBACK:]
+    if earlier and earlier[-1].strip() == body:
+        earlier = earlier[:-1]
+    recent = any(_RELEASE_WORD_RE.search(t[:600]) for t in earlier)
+    if _CONTINUE_RE.match(body):
+        return recent
+    return bool(_RELEASE_WORD_RE.search(body)) and (
+        _is_question(body) or command_is_the_whole_task(body)
+    )
+
+
+# A reply that ends by naming a step the agent can run itself. The user's
+# own commands (the Mac publish script) are not unfinished agent work.
+_UNFINISHED_RE = re.compile(
+    r"\bnext(?:\s+step)?\s*(?:is|are|:|,|\u2014|-)\s*(?:to\s+)?\w|"
+    r"\bi(?:'ll|\s+will|\s+can|\s+still\s+need\s+to|\s+need\s+to|\s+am\s+going\s+to)\s+"
+    r"(?:now\s+|next\s+|then\s+)?(?:commit|push|publish|open|create|merge|bump|switch|"
+    r"pull|run|check|verify|wait|poll|proceed|continue|finish)\b|"
+    r"\b(?:still\s+(?:needs?|has)\s+to|remaining\s+steps?)\b",
+    re.IGNORECASE,
+)
+_USER_STEP_RE = re.compile(
+    r"publish-mac-release|\byou(?:'ll|\s+will|\s+can|\s+should|\s+need\s+to|\s+run)\b|"
+    r"\byour\s+mac\b",
+    re.IGNORECASE,
+)
+
+
+def announces_unfinished_step(text) -> bool:
+    """True when the last paragraph names a next step instead of doing it."""
+    tail = (text or "").strip()[-700:]
+    if not tail or _USER_STEP_RE.search(tail):
+        return False
+    return _UNFINISHED_RE.search(tail) is not None
+
+
+RELEASE_FOLLOWUP_NOTE = (
+    "\nThis is part of the release the user asked for. If a step is still needed "
+    "and you may run it, run it now (one command per turn). Do not end by "
+    "describing the next step. Report only when every requested step is verified, "
+    "or you are blocked, waiting for the user's approval, or the result is unclear. "
+    "Then name the exact stage."
+)
+RELEASE_NUDGE = (
+    "You described the next step but did not run it. Run it now with the git tools. "
+    "If you cannot, say exactly which stage is blocked and why."
+)

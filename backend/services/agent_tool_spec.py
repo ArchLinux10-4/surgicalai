@@ -634,6 +634,8 @@ def git_cli_text(form="tag") -> str:
         "To put local changes on GitHub, call git publish once with --branch, --message, --title, and --body. "
         "Do not chain add, commit, push, and gh pr create for that. "
         "Reuse the current task branch. After Apply verify the disk diff; do not edit again just to publish. "
+        "A release the user asked for is not done until every requested step is verified. "
+        "Do not end a turn by naming the next step. Run it, or say which stage is blocked. "
         "After an uncertain push or PR result use git release-status (read only) on the current branch. "
         "Use gh pr list --head BRANCH --state all, not --json or --repo. Never repeat an uncertain write. "
         "If the commit is confirmed, skip push and continue only authorized remaining steps with approvals. "

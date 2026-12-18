@@ -1778,6 +1778,35 @@ async def run_natural_pipeline_stream(
                 _dlog("natural_git_setup_error", session_id=session_id, user_id=user_id,
                       error=str(_git_nat_err)[:200])
 
+        # A short follow-up inside a release the user already asked for ("ok",
+        # "did it deploy?") continues that release. Without this the first prose
+        # answer ended the turn and each git result said "Report this result".
+        # No model call here; the git approvals are unchanged.
+        _release_followup = False
+        _release_nudges = 0
+        try:
+            from services.edit_intent import (
+                pending_saved_plan as _pending_plan_rf,
+                release_followup as _release_followup_fn,
+            )
+            if (not _wants_edit or _stop_after_command) and not forced_edit_plan and not plan_run_id:
+                _release_followup = _release_followup_fn(
+                    user_request, conversation_history,
+                    is_agent_task=bool(is_agent_task),
+                    has_saved_plan=_pending_plan_rf(session_id, forced_edit_plan, plan_run_id),
+                    answer_only=bool(answer_only),
+                    git_tools=bool(_git_tools),
+                )
+        except Exception as _rf_err:
+            _release_followup = False
+            _dlog("release_followup_error", session_id=session_id, user_id=user_id,
+                  error=str(_rf_err)[:200])
+        if _release_followup:
+            _dlog("release_followup_detected", session_id=session_id, user_id=user_id,
+                  was_question=not _wants_edit, was_stop_after_command=bool(_stop_after_command))
+            _wants_edit = True
+            _stop_after_command = False
+
         _aws_connected = False
         try:
             from services.aws_cli import aws_connected as _aws_connected_fn
@@ -2625,6 +2654,9 @@ async def run_natural_pipeline_stream(
 
         def _terminal_followup(note: str) -> str:
             text = note or ""
+            if _release_followup:
+                from services.edit_intent import RELEASE_FOLLOWUP_NOTE as _rf_note
+                return text + _rf_note
             # The stop line is only for a bare command such as whoami.
             # A change-verb anywhere in the message means the command was a lookup.
             if _stop_after_command:
@@ -5634,6 +5666,36 @@ async def run_natural_pipeline_stream(
             # A question is done on the first prose answer. An edit request
             # still gets one nudge, then stops.
             if not _has_edits_or_plan and full_response.strip() and not _native_check_answered:
+                if _release_followup:
+                    from services.edit_intent import (
+                        RELEASE_NUDGE as _rf_nudge,
+                        announces_unfinished_step as _rf_unfinished,
+                    )
+                    if (
+                        _release_nudges < 1
+                        and _rf_unfinished(full_response)
+                        and not _pipeline_over_budget()
+                        and (time.time() - _streaming_t0) < (STREAMING_PHASE_DEADLINE_S - 60)
+                    ):
+                        _release_nudges += 1
+                        _dlog("agent_loop_release_nudge",
+                              session_id=session_id, user_id=user_id, turn=_turn,
+                              response_len=len(full_response),
+                              response_preview=full_response[-300:])
+                        from services.tool_footer import tool_footer as _tool_footer
+                        current_messages = current_messages + [
+                            {"role": "assistant", "content": full_response},
+                            {"role": "user", "content": _tool_footer("nudge", _rf_nudge)},
+                        ]
+                        full_response = ""
+                        _held = _flush_prose()
+                        if _held:
+                            yield sse({"type": "token", "content": _held})
+                        continue
+                    _dlog("agent_loop_release_answer_exit",
+                          session_id=session_id, user_id=user_id, turn=_turn,
+                          response_len=len(full_response))
+                    break
                 if (
                     not _wants_edit
                     or (_ran_terminal_tool and _stop_after_command)
@@ -7588,6 +7650,7 @@ async def run_natural_pipeline_stream(
                 # The notice is only for a turn the user asked to change code.
                 if (
                     not _wants_edit
+                    or _release_followup
                     or (_ran_terminal_tool and _stop_after_command)
                     or (_ran_sheet_tool and not skipped_changes_struct)
                     or (_ran_plans_lookup and not skipped_changes_struct)
