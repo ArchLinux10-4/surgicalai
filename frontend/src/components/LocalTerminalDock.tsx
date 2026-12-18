@@ -39,11 +39,11 @@ export function LocalTerminalDock({ compact = false }: { compact?: boolean }) {
       )}
       <button
         type="button"
-        className="flex w-full items-center gap-2 px-3 py-1 text-left text-[11px] text-muted"
+        className="flex w-full items-center gap-2 px-3 py-1 text-left text-[11px] text-[#9aa4ae]"
         onClick={() => setOpen(v => !v)}
       >
         <span>{open ? '▾' : '▸'}</span>
-        <span className="font-semibold text-ink">This Mac</span>
+        <span className="font-semibold text-[#e6edf3]">This Mac</span>
         {latest && <LocalLevelPill level={latest.level} />}
         {latest && (
           <span className="truncate font-mono text-[11px] text-[#d6d6d6]">

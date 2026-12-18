@@ -283,7 +283,7 @@ export function GitHubAppPanel() {
   )
 
   return (
-    <div className="rounded-lg border border-gray-700 bg-gray-800/50 p-4 space-y-4">
+    <div className="rounded-lg border border-gray-700 bg-gray-900 p-4 space-y-4">
       <div className="flex items-center gap-2">
         <GitHub className="text-gray-300" fontSize="small" />
         <h3 className="text-sm font-semibold text-gray-200">GitHub App (recommended)</h3>

@@ -312,7 +312,7 @@ export function DeployWatcher({ targets, vercelProjectId, railwayProjectId, onDi
                         </span>
                         <button
                           onClick={() => copyErrors(target, st.errorLines)}
-                          className="text-[9px] font-medium text-faint hover:text-ink transition-colors"
+                          className="text-[9px] font-medium text-zinc-400 hover:text-zinc-100 transition-colors"
                         >
                           {copied === target ? '✓ Copied' : 'Copy all'}
                         </button>

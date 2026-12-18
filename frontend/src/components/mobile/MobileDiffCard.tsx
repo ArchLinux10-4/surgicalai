@@ -51,7 +51,7 @@ function DiffPreview({ diff }: { diff: string }) {
                 isAdd  ? 'text-emerald-400 bg-emerald-400/5' :
                 isDel  ? 'text-red-400 bg-red-400/5'         :
                 isHead ? 'text-blue-400/60'                   :
-                'text-ink/50'
+                'text-[#e6edf3]/60'
               }
             >
               {line || ' '}
@@ -59,7 +59,7 @@ function DiffPreview({ diff }: { diff: string }) {
           )
         })}
         {diff.split('\n').length > 60 && (
-          <div className="text-muted/40 mt-1">... {diff.split('\n').length - 60} more lines</div>
+          <div className="text-[#9aa4ae] mt-1">... {diff.split('\n').length - 60} more lines</div>
         )}
       </pre>
     </div>
@@ -539,7 +539,7 @@ function NewFileMobileCard({ file, sessionId }: { file: any; sessionId: string }
         <div className="px-3 pb-3 border-t border-border/50">
           {file.summary && <p className="text-[11px] text-muted/70 mt-2 mb-2">{file.summary}</p>}
           <div className="overflow-x-auto rounded-lg bg-[#0d0d0d] border border-border/50 max-h-48 overflow-y-auto">
-            <pre className="text-[10px] font-mono p-3 leading-5 text-ink/70">
+            <pre className="text-[10px] font-mono p-3 leading-5 text-[#e6edf3]/80">
               {(file.content || '').slice(0, 2000)}
               {(file.content || '').length > 2000 && '\n... (truncated — download to see full file)'}
             </pre>

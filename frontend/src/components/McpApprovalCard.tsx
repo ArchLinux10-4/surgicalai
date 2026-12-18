@@ -27,21 +27,21 @@ export function McpApprovalCard() {
         <ApprovalFrame source="MCP tool">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="font-semibold text-ink">Run this MCP tool?</div>
-              <div className="mt-1 text-xs text-muted">
+              <div className="font-semibold text-[#e6edf3]">Run this MCP tool?</div>
+              <div className="mt-1 text-xs text-[#9aa4ae]">
                 {pending.serverName || pending.server}.{pending.tool}
               </div>
             </div>
             <button
               type="button"
-              className="text-xs text-muted hover:text-ink"
+              className="text-xs text-[#9aa4ae] hover:text-[#e6edf3]"
               onClick={() => setArgsOpen(v => !v)}
             >
               {argsOpen ? 'Hide arguments' : 'Show arguments'}
             </button>
           </div>
           {argsOpen && (
-            <pre className="mt-2 max-h-40 overflow-auto rounded bg-surface p-2 text-xs text-ink">
+            <pre className="mt-2 max-h-40 overflow-auto rounded bg-black/50 p-2 text-xs text-[#d6d6d6]">
               {JSON.stringify(pending.arguments || {}, null, 2)}
             </pre>
           )}

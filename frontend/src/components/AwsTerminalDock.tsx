@@ -176,7 +176,7 @@ export function AwsTerminalDock({ compact = false }: { compact?: boolean }) {
         >
           <span className="text-[10px] font-bold uppercase tracking-wide text-[#d6d6d6]">AWS</span>
           <span className="text-[11px] font-mono text-accent truncate">{last ? `$ ${last.command}` : 'Waiting for approval'}</span>
-          <span className="ml-auto text-[10px] text-muted">Show</span>
+          <span className="ml-auto text-[10px] text-[#9aa4ae]">Show</span>
         </button>
         {approval && (
           <AwsApprovalCard
@@ -234,7 +234,7 @@ export function AwsTerminalDock({ compact = false }: { compact?: boolean }) {
         <button
           type="button"
           onClick={() => persistCollapsed(true)}
-          className="ml-auto text-[10px] text-muted hover:text-[#d6d6d6]"
+          className="ml-auto text-[10px] text-[#9aa4ae] hover:text-[#d6d6d6]"
         >
           Hide
         </button>
@@ -244,7 +244,7 @@ export function AwsTerminalDock({ compact = false }: { compact?: boolean }) {
         className="flex-1 min-h-[120px] overflow-auto overscroll-contain font-mono text-[12px] text-[#d6d6d6]"
       >
         {!visible.length && (
-          <div className="px-3 py-2 text-[12px] text-muted">
+          <div className="px-3 py-2 text-[12px] text-[#9aa4ae]">
             Output scrolls sideways. Type a command on the line below.
           </div>
         )}
@@ -258,7 +258,7 @@ export function AwsTerminalDock({ compact = false }: { compact?: boolean }) {
                 <span className="text-accent">$ {line.command}</span>
               </div>
               {skipped ? (
-                <pre className="whitespace-pre text-muted">{skipped}</pre>
+                <pre className="whitespace-pre text-[#9aa4ae]">{skipped}</pre>
               ) : (
                 <>
                   {line.stdout ? <pre className="whitespace-pre">{line.stdout}</pre> : null}
@@ -289,7 +289,7 @@ export function AwsTerminalDock({ compact = false }: { compact?: boolean }) {
       >
         <span className="text-accent font-mono text-[12px]">$</span>
         <input
-          className="flex-1 min-w-0 bg-transparent font-mono text-[12px] text-[#d6d6d6] outline-none placeholder:text-muted"
+          className="flex-1 min-w-0 bg-transparent font-mono text-[12px] text-[#d6d6d6] outline-none placeholder:text-[#9aa4ae]"
           placeholder="s3 ls"
           value={draft}
           disabled={busy}

@@ -43,7 +43,7 @@ export function LocalApprovalCard({
           {title}
         </span>
       )}
-      {cwd && <span className="w-full truncate font-mono text-[10px] text-muted">{cwd}</span>}
+      {cwd && <span className="w-full truncate font-mono text-[10px] text-[#9aa4ae]">{cwd}</span>}
       <input
         className="min-w-[12rem] flex-1 rounded border border-white/20 bg-black/50 px-2 py-1.5 font-mono text-[12px] text-[#d6d6d6] outline-none focus:border-white/30"
         value={draft}

@@ -21,7 +21,7 @@ export function BrowserAgentDock() {
     slot?.reply({ action, always })
     setApproval(null)
   }
-  const btn = 'shrink-0 rounded border border-white/15 px-2 py-1 text-[11px] font-semibold text-ink hover:bg-white/5'
+  const btn = 'shrink-0 rounded border border-white/15 px-2 py-1 text-[11px] font-semibold text-[#e6edf3] hover:bg-white/5'
   if (slot) {
     return (
       <ApprovalFrame source="Browser">
@@ -43,7 +43,7 @@ export function BrowserAgentDock() {
   }
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-white/10 bg-[#0c1014] px-3 py-1.5 text-[11px]">
-      <span className="font-semibold text-ink">Browser</span>
+      <span className="font-semibold text-[#e6edf3]">Browser</span>
       {row ? (
         <>
           <span className="truncate font-mono text-[#d6d6d6]">
