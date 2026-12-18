@@ -1,12 +1,13 @@
 {
   "name": "surgicalai-desktop",
-  "version": "0.1.115",
+  "version": "0.1.116",
   "private": true,
   "type": "module",
   "main": "src/main.mjs",
   "scripts": {
     "start": "electron .",
     "spike": "electron spike/spike.mjs",
+    "preview-update": "electron scripts/preview-update-window.mjs",
     "test": "node --test test/*.test.mjs",
     "dist": "electron-builder --mac --arm64"
   },

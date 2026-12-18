@@ -9,6 +9,8 @@ export const ROLLED_BACK = 'update-rolled-back.json'
 export const SKIPPED_VERSIONS = 'skipped-versions.json'
 export const PREVIOUS_APP_DIR = 'previous-app'
 export const LAST_VERSION = 'last-version'
+/** Written by the first launch after an update once its window is on screen. */
+export const APP_VISIBLE = 'update-app-visible.json'
 
 function readJson(file, fallback) {
   try {
@@ -49,6 +51,18 @@ export function recordBootFailed(stateDir, version, message = '') {
   })
 }
 
+export function recordAppVisible(stateDir, version) {
+  const dir = String(stateDir || '')
+  if (!dir) return
+  writeJson(path.join(dir, APP_VISIBLE), { version, at: new Date().toISOString() })
+}
+
+/** True once the app for `version` has put its window on screen. */
+export function isAppVisible(stateDir, version) {
+  const marker = readJson(path.join(String(stateDir || ''), APP_VISIBLE), null)
+  return !!marker && String(marker.version || '') === String(version || '')
+}
+
 export function readBootOk(stateDir) {
   return readJson(path.join(stateDir, BOOT_OK), null)
 }
@@ -58,7 +72,7 @@ export function readBootFailed(stateDir) {
 }
 
 export function clearBootMarkers(stateDir) {
-  for (const name of [BOOT_OK, BOOT_FAILED]) {
+  for (const name of [BOOT_OK, BOOT_FAILED, APP_VISIBLE]) {
     try {
       fs.unlinkSync(path.join(stateDir, name))
     } catch { /* */ }

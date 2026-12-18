@@ -35,18 +35,29 @@ import {
 } from './server.mjs'
 import { startHelper, stopHelper } from './helper.mjs'
 import {
+  PENDING_UPDATE,
   addSkippedVersion,
   clearRolledBack,
   readRolledBack,
+  recordAppVisible,
   recordBootFailed,
   recordBootOk,
 } from './bootMarkers.mjs'
 import { createUpdateScheduler } from './updateScheduler.mjs'
 import { checkForUpdates } from './updates.mjs'
 import { installDownloadPolicy } from './downloads.mjs'
+import { pruneUpdateWork } from './macUpdateInstall.mjs'
+import { parseHelperArgs } from './updateProgress.mjs'
+import { helperUserDataDir, runUpdaterHelper } from './updaterHelper.mjs'
+
+// An update in progress relaunches this app as a bare progress window (see
+// updaterHelper.mjs). It must not touch the real profile or take the
+// single-instance lock, so it is told apart from a normal launch right here.
+const UPDATER_HELPER = parseHelperArgs(process.argv)
+if (UPDATER_HELPER) app.setPath('userData', helperUserDataDir())
 
 // Before ready: smoke runs must not touch the real ~/Library/Application Support profile.
-if (process.env.SURGICALAI_SMOKE === '1' && process.env.SURGICALAI_SMOKE_USER_DATA) {
+if (!UPDATER_HELPER && process.env.SURGICALAI_SMOKE === '1' && process.env.SURGICALAI_SMOKE_USER_DATA) {
   app.setPath('userData', process.env.SURGICALAI_SMOKE_USER_DATA)
 }
 
@@ -340,6 +351,15 @@ async function bootPackaged() {
     })
     updateScheduler.start()
   }
+  // First launch after an update: tell the update window this app is now on
+  // screen, so it can step aside. Registered before the splash loads.
+  if (fs.existsSync(path.join(stateDir, PENDING_UPDATE))) {
+    win.webContents.once('did-finish-load', () => {
+      try {
+        recordAppVisible(stateDir, app.getVersion())
+      } catch { /* the update window also closes once boot finishes */ }
+    })
+  }
   showDataPage(
     'Starting SurgicalAI',
     `Version ${app.getVersion()}. The built-in server is starting.`,
@@ -422,6 +442,8 @@ async function bootPackaged() {
     await new Promise((resolve) => setTimeout(resolve, INTRO_MIN_HOLD_MS - held))
   }
   loadUi()
+  // Old update downloads and update-window profiles; never in the way of startup.
+  pruneUpdateWork().catch(() => {})
 }
 
 app.on('before-quit', () => {
@@ -446,7 +468,10 @@ app.on('will-quit', () => {
   forceKill()
 })
 
-app.whenReady().then(() => (PACKAGED ? bootPackaged() : createWindow()))
+app.whenReady().then(() => {
+  if (UPDATER_HELPER) return runUpdaterHelper({ app, BrowserWindow, Menu, shell }, UPDATER_HELPER)
+  return PACKAGED ? bootPackaged() : createWindow()
+})
 app.on('window-all-closed', () => {
   bridge?.stop()
   app.quit()
