@@ -42,3 +42,9 @@ mkdir -p "$scratch/home"
 HOME="$scratch/home" SURGICALAI_STATE_DIR="$scratch/home/state" PYTHONPATH=".:tests:$scratch/tools" \
   "${py[0]}" -m pytest -q -rs --disable-warnings tests/test_folder_reconciliation.py tests/test_folder_refresh.py
 echo "PASS: native Open Folder verification $head"
+# Exercise the same Git binaries, filesystem and packaged Python dependencies.
+# These fixtures use temporary local repos and simulated GitHub responses only.
+HOME="$scratch/home" SURGICALAI_STATE_DIR="$scratch/release-state" PYTHONPATH=".:tests:$scratch/tools" \
+  "${py[0]}" -m pytest -q -rs --disable-warnings tests/test_release_candidate.py \
+    tests/test_release_review.py tests/test_release_recovery.py
+echo "PASS: native release recovery verification $head"

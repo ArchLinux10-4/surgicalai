@@ -819,6 +819,32 @@ def get_startup_session(request: Request, last_session_id: str = ""):
     return {"session": dict(row) if row else None}
 
 
+@router.post("/sessions/{session_id}/release-review")
+def review_release(session_id: str, request: Request, body: dict):
+    from services.release_review import review
+    require_session_access_from_request(session_id, request)
+    return review(session_id, get_request_user_id(request), body)
+
+
+@router.post("/sessions/{session_id}/release-confirm")
+def confirm_release(session_id: str, request: Request, body: dict):
+    from services.release_review import confirm
+    require_session_access_from_request(session_id, request)
+    return confirm(session_id, get_request_user_id(request), body.get('token'))
+
+
+@router.get("/sessions/{session_id}/release-status")
+def get_release_status(session_id: str, request: Request, branch: str, commit: str):
+    from services.git_cli import _repo_for
+    from services.release_recovery import status
+    require_session_access_from_request(session_id, request)
+    user_id = get_request_user_id(request)
+    repo, error = _repo_for(session_id, user_id)
+    if error or not repo:
+        return {"ok": False, "detail": "This chat has no accessible open folder."}
+    return status(repo.get("root_path"), user_id, repo, branch, commit)
+
+
 @router.get("/sessions/{session_id}/cost")
 def get_session_cost(session_id: str, request: Request):
     require_session_access_from_request(session_id, request)

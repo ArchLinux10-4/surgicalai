@@ -1,3 +1,4 @@
+import { retainFailedWrite } from '../lib/releaseReview'
 import { create } from 'zustand'
 import type { ChatSession, ChatMessage, FileContent, SurgicalAnalysis, AppSettings, FileNode, PromptTemplate, ImpactAnalysis, GitHubTargetState, ToolActivityEvent, ToolRow } from '../types'
 import { applyToolEvent, stopRunning } from '../lib/toolActivity'
@@ -201,6 +202,7 @@ interface AppState {
   clearGitRun: (sessionId: string) => void
   gitResult: {
     sessionId: string
+    action?: string
     ok: boolean
     branch: string
     pr_url: string
@@ -548,7 +550,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     gitResult: s.gitResult?.sessionId === sessionId ? null : s.gitResult,
   })),
   gitResult: null,
-  setGitResult: (gitResult) => set({ gitResult }),
+  setGitResult: (gitResult) => set(state => retainFailedWrite(state.gitResult, gitResult) ? state : { gitResult }),
   gitFollowup: null,
   setGitFollowup: (gitFollowup) => set({ gitFollowup }),
   mcpApproval: null,

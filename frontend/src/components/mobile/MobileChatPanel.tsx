@@ -54,6 +54,7 @@ import { isPlanReply } from '../../lib/planCardModel'
 import { AwsTerminalDock } from '../AwsTerminalDock'
 import { LocalTerminalDock } from '../LocalTerminalDock'
 import { GitTerminalDock, refreshRepoBranch } from '../GitTerminalDock'
+import { ReleaseReview } from '../ReleaseReview'
 import { McpApprovalCard } from '../McpApprovalCard'
 import { PlanQuestionsCard } from '../PlanQuestionsCard'
 import { normalizeQuestions, stripPlanQuestionsFence } from '../../lib/planQuestions'
@@ -1615,6 +1616,7 @@ export function MobileChatPanel() {
         }
         useAppStore.getState().setGitResult({
           sessionId,
+          action: event?.action,
           ok: !!event?.ok,
           branch: event?.branch || '',
           pr_url: event?.pr_url || '',
@@ -2159,6 +2161,9 @@ export function MobileChatPanel() {
       <ScrollToLatestButton visible={showJump} streaming={isStreaming} onClick={repin} />
       </div>
 
+      {activeSessions && !offline && !isStreaming && !isCompacting && !uploadingFiles && (effectiveMode === 'edit' || effectiveMode === 'agent') && (
+        <ReleaseReview sid={activeSessions} />
+      )}
       {/* ── Input bar ── */}
       <div className="flex-shrink-0 bg-base px-3 pt-2 pb-3 border-t border-border/60">
         <QueuedMessagesTray

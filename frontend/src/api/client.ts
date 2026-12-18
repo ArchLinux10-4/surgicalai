@@ -1,5 +1,6 @@
 import type { StreamChunk, ProjectMemory, PromptTemplate, ImpactAnalysis, MultiFileAnalysis, MemoryPreset, ToolActivityEvent } from '../types'
 import { hydrateToolRows } from '../lib/toolActivity'
+import { receiptFor } from '../lib/releaseReview'
 import { dispatchStreamChunk, type StreamHandlers } from './streamDispatch'
 import type { StreamEvent } from './streamEvents'
 import { tapStreamStart } from '../buildux/streamTap.ts'
@@ -86,6 +87,7 @@ export type SmartStreamHandlers = {
   ) => void
   onGitStep?: (event: { name?: string; ok?: boolean; detail?: string }) => void
   onGitResult?: (event: {
+    action?: string
     ok?: boolean
     branch?: string
     pr_url?: string
@@ -767,6 +769,12 @@ export const api = {
       request<{ applied_ids: string[] }>(`/surgical/applied/${sessionId}`),
   },
   git: {
+    releaseReview: (sessionId: string, data: {branch: string; source: string; title: string; body: string; paths: string[]; request_id: string; answer_id: string}) =>
+      request<{ok: boolean; detail: string; token?: string; command?: string}>(`/chat/sessions/${encodeURIComponent(sessionId)}/release-review`, {method: 'POST', body: JSON.stringify(data)}),
+    releaseConfirm: (sessionId: string, token: string) =>
+      request<{ok: boolean; detail: string; branch?: string; commit?: string; pr_url?: string}>(`/chat/sessions/${encodeURIComponent(sessionId)}/release-confirm`, {method: 'POST', body: JSON.stringify({token})}),
+    releaseStatus: (sessionId: string, branch: string, commit: string) =>
+      request<{ ok: boolean; detail: string }>(`/chat/sessions/${encodeURIComponent(sessionId)}/release-status?${new URLSearchParams({branch, commit})}`, { cache: 'no-store' }),
     status: (repoPath: string) => request<any>(`/git/status?repo_path=${encodeURIComponent(repoPath)}`),
     diff: (repoPath: string, filePath?: string) => request<any>(`/git/diff?repo_path=${encodeURIComponent(repoPath)}${filePath ? `&file_path=${encodeURIComponent(filePath)}` : ''}`),
     commit: (data: any) => request('/git/commit', { method: 'POST', body: JSON.stringify(data) }),
@@ -1378,11 +1386,18 @@ export const api = {
       }),
     reloadFolder: (sessionId: string, fileId: string) =>
       request<{ok: boolean}>(`/chat/${sessionId}/files/${requireFileId(fileId, 'reload this file')}/reload-folder`, { method: 'POST' }),
-    apply: (sessionId: string, fileIds?: string[], force = false, revision?: string, revisions?: Record<string, string>) =>
-      request<import('../types').RepoApplyResult>(`/chat/${sessionId}/files/apply`, {
+    apply: async (sessionId: string, fileIds?: string[], force = false, revision?: string, revisions?: Record<string, string>) => {
+      const receipt = receiptFor(sessionId)
+      const result = await request<import('../types').RepoApplyResult>(`/chat/${sessionId}/files/apply`, {
         method: 'POST',
         body: JSON.stringify({ file_ids: fileIds ?? null, force, revision, revisions }),
-      }),
+      })
+      if (!force && fileIds?.length && revisions && !result.conflicts?.length && !result.skipped?.length &&
+          fileIds.every(id => revisions[id] && result.applied?.some(f => f.id === id))) {
+        receipt({ kind: 'folder', ids: result.applied.map(f => f.id) })
+      } else receipt({ kind: 'invalidate' })
+      return result
+    },
     list: (sessionId: string) =>
       request<any[]>(`/chat/${sessionId}/files`),
     get: (sessionId: string, fileId: string) =>
@@ -1399,17 +1414,27 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(content != null ? { content } : {}),
       }),
-    update: (sessionId: string, fileId: string, content: string, label?: string, expected_sha?: string, applied_ids?: string[], single_change?: unknown) =>
-      request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'save this file')}`, { method: 'PUT', body: JSON.stringify({ content, label, expected_sha, ...(expected_sha ? { applied_ids, single_change } : {}) }) }),
-    undo: (sessionId: string, fileId: string) =>
-      request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'undo this file')}/undo`, { method: 'POST' }),
+    update: async (sessionId: string, fileId: string, content: string, label?: string, expected_sha?: string, applied_ids?: string[], single_change?: unknown) => {
+      const receipt = receiptFor(sessionId)
+      const saved = await request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'save this file')}`, { method: 'PUT', body: JSON.stringify({ content, label, expected_sha, ...(expected_sha ? { applied_ids, single_change } : {}) }) })
+      if (saved?.ok === true && saved.id === fileId && expected_sha && applied_ids?.length) {
+        receipt({kind: 'save', id: fileId, ids: applied_ids, content, disk: saved.written_to_disk === true})
+      } else receipt({kind: 'invalidate'})
+      return saved
+    },
+    undo: (sessionId: string, fileId: string) => {
+      receiptFor(sessionId)({kind: 'invalidate'})
+      return request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'undo this file')}/undo`, { method: 'POST' })
+    },
     /** Full, browsable edit history for a file — every past saved state, not just the last one. */
     listVersions: (sessionId: string, fileId: string) =>
       request<{ id: string; lines: number; symbol_count: number; label: string; created_at: string }[]>(
         `/chat/${sessionId}/files/${requireFileId(fileId, 'list versions')}/versions`
       ),
-    restoreVersion: (sessionId: string, fileId: string, versionId: string) =>
-      request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'restore this version')}/versions/${versionId}/restore`, { method: 'POST' }),
+    restoreVersion: (sessionId: string, fileId: string, versionId: string) => {
+      receiptFor(sessionId)({kind: 'invalidate'})
+      return request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'restore this version')}/versions/${versionId}/restore`, { method: 'POST' })
+    },
     delete: (sessionId: string, fileId: string) =>
       request(`/chat/${sessionId}/files/${requireFileId(fileId, 'delete this file')}`, { method: 'DELETE' }),
     download: async (sessionId: string, fileId: string, filename: string) => {

@@ -4,6 +4,37 @@ import { api } from '../api/client'
 import { useAppStore } from '../stores/appStore'
 import { GitApprovalCard, GitLevelPill } from './GitApprovalCard'
 import { DockResizeHandle, useCommandDockHeight } from './DockResizeHandle'
+import { githubPr, recoveryAction } from '../lib/releaseReview'
+import { isOfflineSettings } from '../lib/offlineMode'
+
+function CheckGitHub({ sid, branch, commit }: {sid: string; branch: string; commit: string}) {
+  const [busy, setBusy] = useState(false)
+  const [report, setReport] = useState('')
+  const inFlight = useRef(false)
+  async function check() {
+    const state = useAppStore.getState()
+    if (inFlight.current || state.activeSessions !== sid || !state.settings || isOfflineSettings(state.settings)) return
+    inFlight.current = true
+    setBusy(true)
+    setReport('')
+    try {
+      const result = await api.git.releaseStatus(sid, branch, commit)
+      if (typeof result?.detail !== 'string' || typeof result.ok !== 'boolean') throw new Error()
+      setReport(`${result.ok ? 'Remote commit confirmed' : 'Remote commit not confirmed'} · ${result.detail}`)
+    } catch {
+      setReport('Could not confirm this commit. Check the current branch and GitHub access. Nothing was retried.')
+    } finally {
+      setBusy(false)
+      inFlight.current = false
+    }
+  }
+  return <>
+    <button type="button" disabled={busy} onClick={check} className="rounded border border-white/15 px-2 py-1 text-[#e6edf3] disabled:opacity-60">
+      {busy ? 'Checking…' : 'Check GitHub again'}
+    </button>
+    <span role="status" className="w-full whitespace-pre-wrap break-words text-[#b8c3ce]">{report || 'Read-only · no push or PR retry'}</span>
+  </>
+}
 
 export function refreshRepoBranch(sessionId: string) {
   const state = useAppStore.getState()
@@ -20,16 +51,17 @@ export function refreshRepoBranch(sessionId: string) {
 
 export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
   const activeSessions = useAppStore(s => s.activeSessions)
+  const online = useAppStore(s => !!s.settings && !isOfflineSettings(s.settings))
   useFolderRefresh(activeSessions)
   const lines = useAppStore(s => s.gitTerminalLines)
   const gitSteps = useAppStore(s => s.gitSteps)
   const gitResult = useAppStore(s => s.gitResult)
-  const setGitFollowup = useAppStore(s => s.setGitFollowup)
   const gitApproval = useAppStore(s => s.gitApproval)
   const setGitApproval = useAppStore(s => s.setGitApproval)
   const visible = lines.filter(l => !activeSessions || l.sessionId === activeSessions)
   const steps = gitSteps.filter(step => !activeSessions || step.sessionId === activeSessions)
-  const result = gitResult && (!activeSessions || gitResult.sessionId === activeSessions) ? gitResult : null
+  const result = gitResult && gitResult.sessionId === activeSessions ? gitResult : null
+  const recovery = result && !result.ok ? recoveryAction(result.branch, result.commit) : null
   const approval = gitApproval && (!activeSessions || gitApproval.sessionId === activeSessions)
     ? gitApproval
     : null
@@ -87,12 +119,12 @@ export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
           <div className="flex flex-wrap items-center gap-2 px-3 pb-2 text-[11px]">
             <span className={result.ok ? 'text-success' : 'text-danger'}>
               {result.ok
-                ? (result.pr_url || result.verified.length ? 'Verified on GitHub' : 'Git finished')
+                ? (githubPr(result.pr_url) || result.verified.length ? 'Verified on GitHub' : 'Git finished')
                 : 'Git did not finish'}
               {result.branch ? ` · ${result.branch}` : ''}
               {result.commit ? ` · ${result.commit.slice(0, 7)}` : ''}
             </span>
-            {result.pr_url && (
+            {githubPr(result.pr_url) && (
               <a className="text-accent underline" href={result.pr_url} target="_blank" rel="noreferrer">
                 Open pull request
               </a>
@@ -102,16 +134,9 @@ export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
                 Fix GitHub access
               </a>
             )}
-            {!result.ok && (
-              <button
-                type="button"
-                className="rounded border border-white/15 px-2 py-0.5 text-[#e6edf3]"
-                onClick={() => setGitFollowup('continue publishing')}
-              >
-                Retry
-              </button>
-            )}
-            {result.next && <span className="w-full text-[#9aa4ae]">{result.next.split('\n')[0]}</span>}
+            {online && recovery === 'check' && <CheckGitHub key={JSON.stringify([result.sessionId, result.branch, result.commit, result.action])} sid={result.sessionId} branch={result.branch} commit={result.commit} />}
+            {recovery === 'review' && <span className="text-[#b8c3ce]">Review Git status first. No exact commit to check.</span>}
+            {result.next && <span className="w-full whitespace-pre-wrap break-words text-[#9aa4ae]">{result.action === 'publish' ? result.next : result.next.split('\n')[0]}</span>}
           </div>
         )}
         {latest && !steps.length && (
