@@ -30,6 +30,11 @@ jobs:
           DATABASE_URL: ""
         run: |
           .venv/bin/python -m pytest -q --tb=short \
+            tests/test_git_cli.py \
+            tests/test_release_review.py \
+            tests/test_release_candidate.py \
+            tests/test_release_recovery.py \
+            tests/test_complete_output.py \
             tests/test_offline_client.py \
             tests/test_offline_tools.py \
             tests/test_offline_history_ask.py \
@@ -56,4 +61,4 @@ jobs:
           node-version: '22'
       - name: Offline gating truth table
         working-directory: frontend
-        run: node --experimental-strip-types --test src/lib/offlineMode.test.ts
+        run: node --experimental-strip-types --test src/lib/offlineMode.test.ts src/lib/releaseReview.test.ts

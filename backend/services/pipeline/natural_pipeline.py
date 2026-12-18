@@ -4798,7 +4798,8 @@ async def run_natural_pipeline_stream(
                         {"role": "assistant", "content": _assistant_echo},
                         {"role": "user", "content": _terminal_followup(_git_note)},
                     ]
-                    _dispatch_end(True, _git_note)
+                    _dispatch_end(bool(_git_done.get("ok")), _git_note,
+                                  exit_code=(_git_done.get("out") or {}).get("exit_code"))
                     continue
 
                 if _kind == "aws":
@@ -5867,6 +5868,11 @@ async def run_natural_pipeline_stream(
                   response_len=len(full_response))
             break
 
+        # The parser retains a possible tag prefix. Finish the sentence before the receipt.
+        if _git_ledger and not _git_outcome_sent:
+            _held = _flush_prose()
+            if _held:
+                yield sse({"type": "token", "content": _held})
         _git_block = _git_outcome_text()
         if _git_block:
             yield sse({"type": "token", "content": _emit_prose(_git_block)})
