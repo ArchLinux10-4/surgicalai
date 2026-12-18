@@ -6,12 +6,12 @@ import type { PlanHit, ToolActivityEvent, ToolKind, ToolRow, ToolStatus } from '
 import { readNote } from './workNotes.ts'
 
 const KINDS = new Set<ToolKind>([
+  'sheet', 'browser', 'proposal', 'plan_output', 'diagram', 'blocker',
   'file', 'search', 'repo', 'github', 'history', 'preview', 'web',
   'git', 'aws', 'mcp', 'edit', 'qa', 'step', 'local', 'process', 'plans',
   'browser_agent', 'app_capture', 'deploy_watch',
 ])
 const PHASE_KINDS = new Set<ToolKind>(['step', 'edit', 'qa'])
-const MAX_ROWS = 40
 const OMITTED_ID = '__omitted__'
 
 function clip(value: unknown, max: number): string {
@@ -71,26 +71,6 @@ export function planHitsFromRows(rows?: ToolRow[], replyText = ''): PlanHit[] {
   return out.slice(0, MAX_HITS)
 }
 
-export function capToolRows(rows: ToolRow[]): ToolRow[] {
-  const real = rows.filter(r => r.id !== OMITTED_ID)
-  if (real.length <= MAX_ROWS) return rows
-  const head = real.slice(0, 5)
-  // A plans row carries the Open plan cards, so a long run must not drop it.
-  // Kept rows take slots from the tail so the total stays at MAX_ROWS.
-  const kept = real.slice(5, real.length - 34).filter(r => r.plans?.length).slice(-MAX_HITS)
-  const tail = real.slice(real.length - (34 - kept.length))
-  const dropped = real.length - head.length - kept.length - tail.length
-  const more: ToolRow = {
-    id: OMITTED_ID,
-    kind: 'step',
-    label: `${dropped} more steps`,
-    doneLabel: `${dropped} more steps`,
-    status: 'done',
-    startedAt: 0,
-  }
-  return [...head, more, ...kept, ...tail]
-}
-
 export function applyToolEvent(rows: ToolRow[], ev: ToolActivityEvent, now: number): ToolRow[] {
   if (!ev || typeof ev !== 'object') return rows
   const id = clip(ev.id, 80)
@@ -113,7 +93,7 @@ export function applyToolEvent(rows: ToolRow[], ev: ToolActivityEvent, now: numb
       agent: ev.agent ? clip(ev.agent, 80) : undefined,
       ...readNote(ev.public_update, ev.in_reply),
     }
-    return capToolRows([...rows, row])
+    return [...rows, row]
   }
 
   const index = rows.findIndex(r => r.id === id)

@@ -2872,6 +2872,7 @@ async def run_natural_pipeline_stream(
             _last_stop_reason = None
             _matched_stop_seq = None
             _cg_overflow_retried = False
+            _activity_before = (len(edit_blocks_raw), len(new_file_blocks_raw), edit_plan_data)
             _edits_before = len(edit_blocks_raw) + len(new_file_blocks_raw)
 
             _dlog("agent_turn_start",
@@ -3819,6 +3820,15 @@ async def run_natural_pipeline_stream(
                           blocked=_grok_blocked, errors=len(_grok_tr.errors),
                           plan_held=_grok_plan_held_writes)
 
+            # Observe only collected proposals after plan holds and duplicate filtering.
+            from services.output_activity import output_events
+            for _event in output_events(
+                _tool_tracker, edits=edit_blocks_raw[_activity_before[0]:],
+                files=new_file_blocks_raw[_activity_before[1]:],
+                plan=edit_plan_data is not None and edit_plan_data is not _activity_before[2],
+                translation=_grok_tr if _grok_native_turn is not None and _native_edit_tools else None,
+            ):
+                yield sse(_event)
             _new_edits = (len(edit_blocks_raw) + len(new_file_blocks_raw)) - _edits_before
 
             # ── Architect-phase disconnect checkpoint (session 414dfaef) ──

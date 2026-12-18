@@ -288,7 +288,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
             {msg._model && <span className="text-[9px] font-mono text-muted/60 bg-overlay/50 px-1.5 py-0.5 rounded">{msg._model}</span>}
             <span className="text-[10px] text-faint opacity-0 group-hover:opacity-100 transition-opacity">{time}</span>
           </div>
-          {msg._tools?.some((r: ToolRow) => r.publicUpdate) && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} />}
+          {!!msg._tools?.length && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} />}
           <PlanUpdateCard note={planNote} onOpen={openPlanFromChat} />
         </div>
       </div>
@@ -304,7 +304,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
             {msg._model && <span className="text-[9px] font-mono text-muted/60 bg-overlay/50 px-1.5 py-0.5 rounded">{msg._model}</span>}
             <span className="text-[10px] text-faint opacity-0 group-hover:opacity-100 transition-opacity">{time}</span>
           </div>
-          {msg._tools?.some((r: ToolRow) => r.publicUpdate) && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} />}
+          {!!msg._tools?.length && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} />}
           <p className="text-[13px] text-muted">Created plan: {planTitle || 'Plan'}</p>
           <button
             type="button"
