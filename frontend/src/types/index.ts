@@ -1,4 +1,4 @@
-export type ToolKind = 'file' | 'search' | 'repo' | 'github' | 'history' | 'preview' | 'web' | 'git' | 'aws' | 'mcp' | 'edit' | 'qa' | 'step' | 'local' | 'process' | 'plans' | 'browser_agent' | 'app_capture' | 'deploy_watch'
+export type ToolKind = 'sheet' | 'browser' | 'proposal' | 'plan_output' | 'diagram' | 'blocker' | 'file' | 'search' | 'repo' | 'github' | 'history' | 'preview' | 'web' | 'git' | 'aws' | 'mcp' | 'edit' | 'qa' | 'step' | 'local' | 'process' | 'plans' | 'browser_agent' | 'app_capture' | 'deploy_watch'
 export type ToolStatus = 'running' | 'waiting' | 'done' | 'failed' | 'stopped'
 
 /** One plan a plans lookup found. The app draws an Open plan card for it. */

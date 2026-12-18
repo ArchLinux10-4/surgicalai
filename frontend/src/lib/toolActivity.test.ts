@@ -25,6 +25,18 @@ function event(partial: Partial<ToolActivityEvent> & Pick<ToolActivityEvent, 'id
 }
 
 describe('applyToolEvent', () => {
+  it('counts browser, spreadsheet and output calls live and on reload without counting phases', () => {
+    let rows: ToolRow[] = []
+    for (const kind of ['browser', 'sheet', 'proposal', 'plan_output', 'diagram', 'blocker', 'edit', 'qa', 'step'] as const) {
+      const start = event({ id: kind, kind, phase: 'start', label: kind })
+      rows = applyToolEvent(rows, start, 1)
+      rows = applyToolEvent(rows, start, 2)
+      rows = applyToolEvent(rows, event({ id: kind, phase: 'end', ok: kind !== 'browser' }), 3)
+    }
+    assert.equal(summarizeTrail(rows), 'Used 6 tools')
+    assert.equal(summarizeTrail(hydrateToolRows(finalizeTrail(rows))), 'Used 6 tools')
+    assert.equal(rows[0].status, 'failed')
+  })
   it('ignores a duplicate start and an end or update for an unknown id', () => {
     const start = event({ id: 't1', phase: 'start', kind: 'search', label: 'Searching the code' })
     const once = applyToolEvent([], start, 5_000)
@@ -141,14 +153,14 @@ describe('plan hits', () => {
     assert.deepEqual(planHitsFromRows(undefined), [])
   })
 
-  it('a long run keeps a plans row from the hidden middle and stays bounded', () => {
+  it('a long run keeps every call, including plans', () => {
     let rows: ToolRow[] = []
     for (let i = 0; i < 60; i += 1) {
       rows = applyToolEvent(rows, event({ id: `r${i}`, phase: 'start', kind: i === 20 ? 'plans' : 'search', label: 'x' }), 1_000 + i)
       rows = applyToolEvent(rows, event({ id: `r${i}`, phase: 'end', ok: true, plans: i === 20 ? [{ id: P1, title: 'T' }] : undefined }), 2_000 + i)
     }
-    assert.ok(rows.length <= 41)
+    assert.equal(rows.length, 60)
     assert.ok(rows.some(r => r.plans?.length))
-    assert.ok(rows.some(r => r.id === '__omitted__'))
+    assert.match(summarizeTrail(hydrateToolRows(finalizeTrail(rows))), /^Used 60 tools/)
   })
 })

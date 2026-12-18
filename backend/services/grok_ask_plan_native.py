@@ -630,6 +630,9 @@ async def run_grok_ask_plan_native_stream(
                 dlog("grok_agent_tool_progress", session_id=session_id,
                      user_id=user_id, tool_round=tool_round, summary=sum_prog[:200],
                      mode=mode)
+            from services.output_activity import output_events
+            for _event in output_events(_tracker, translation=translated):
+                yield _sse(_event)
             for _df in translated.diagram_fences or []:
                 yield _sse({"type": "token", "content": _emit_prose("\n\n" + _df + "\n\n")})
 

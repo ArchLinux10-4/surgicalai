@@ -38,6 +38,12 @@ function useLiveNow(active: boolean): number {
 }
 
 const KIND_CLASS: Record<ToolKind, string> = {
+  sheet: 'text-accent bg-accent/10',
+  browser: 'text-accent bg-accent/10',
+  proposal: 'text-accent bg-accent/10',
+  plan_output: 'text-accent bg-accent/10',
+  diagram: 'text-accent bg-accent/10',
+  blocker: 'text-accent bg-accent/10',
   file: 'text-accent bg-accent/10',
   edit: 'text-accent bg-accent/10',
   search: 'text-success bg-success/10',
@@ -71,12 +77,15 @@ const FAMILY_DOT: Record<string, string> = {
 function KindIcon({ kind }: { kind: ToolKind }) {
   const props = { sx: { fontSize: 13 }, 'aria-hidden': true as const }
   switch (kind) {
+    case 'sheet':
+    case 'plan_output':
     case 'file':
     case 'plans': return <DescriptionOutlined {...props} />
     case 'search': return <Search {...props} />
     case 'repo': return <AccountTree {...props} />
     case 'github': return <GitHub {...props} />
     case 'history': return <History {...props} />
+    case 'browser':
     case 'preview':
     case 'browser_agent':
     case 'app_capture': return <Visibility {...props} />
@@ -84,6 +93,9 @@ function KindIcon({ kind }: { kind: ToolKind }) {
     case 'git': return <Terminal {...props} />
     case 'aws': return <Cloud {...props} />
     case 'mcp': return <Extension {...props} />
+    case 'diagram': return <AccountTree {...props} />
+    case 'blocker': return <FactCheck {...props} />
+    case 'proposal':
     case 'edit': return <EditNote {...props} />
     case 'qa': return <FactCheck {...props} />
     default: return <MoreHoriz {...props} />
@@ -230,10 +242,12 @@ function ToolActivityFeedInner({
   const [earlierOpen, setEarlierOpen] = useState(false)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
 
+  // Keep the complete ledger for counting and replay. Limit only rendered history.
+  const [visible, setVisible] = useState(max || 40)
   const source = useMemo(() => {
-    if (max && rows.length > max) return rows.slice(rows.length - max)
-    return rows
-  }, [rows, max])
+    const cutoff = Math.max(0, rows.length - visible)
+    return rows.filter((row, index) => index >= cutoff || row.status === 'waiting' || row.status === 'running')
+  }, [rows, visible])
 
   const pinned = useMemo(() => {
     const ids = new Set<string>()
@@ -269,6 +283,12 @@ function ToolActivityFeedInner({
 
   const list = (
     <div role="list">
+      {source.length < rows.length && (
+        <button type="button" className="w-full px-3 py-1 text-left text-[11px] text-muted hover:text-ink"
+          onClick={() => { setVisible(n => n + 40); setEarlierOpen(true) }}>
+          Show earlier activity ({rows.length - source.length} more)
+        </button>
+      )}
       {earlier.length > 0 && (
         <button
           type="button"

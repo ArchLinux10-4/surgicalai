@@ -11,7 +11,7 @@ import time
 from services.plan_hits import clean_hits, plan_hits_from_text
 
 EVENT_TYPE = "tool_activity"
-MAX_ROWS = 40
+MAX_DETAILED_ROWS = 40
 MAX_TARGET = 160
 MAX_SUMMARY = 160
 MAX_PREVIEW = 400
@@ -19,6 +19,7 @@ MAX_PREVIEW = 400
 _KINDS = {
     "file", "search", "repo", "github", "history", "preview", "web",
     "git", "aws", "mcp", "edit", "qa", "step", "local", "process", "sheet",
+    "browser", "proposal", "plan_output", "diagram", "blocker",
     "browser_agent", "app_capture", "plans", "deploy_watch",
 }
 
@@ -216,7 +217,9 @@ def _describe(kind, data):
     elif ck == "sheet":
         action = str(parsed.get("action") or "") if isinstance(parsed, dict) else ""
         name = str(parsed.get("file") or parsed.get("filename") or "") if isinstance(parsed, dict) else ""
-        if action == "edit":
+        if action == "transform":
+            label, done = "Transforming spreadsheet", "Transformed spreadsheet"
+        elif action == "edit":
             label, done = "Editing spreadsheet", "Edited spreadsheet"
         elif action == "create":
             label, done = "Creating spreadsheet", "Created spreadsheet"
@@ -253,6 +256,10 @@ def _describe(kind, data):
         label, done = "Managing a process", "Managed a process"
         cmd = parsed if isinstance(parsed, str) else str(parsed or "")
         target = _clip(cmd.splitlines()[0] if cmd else "", MAX_TARGET)
+    elif ck == "browser":
+        label, done = "Reading in-app browser", "Read in-app browser"
+        tab = parsed.get("tab") if isinstance(parsed, dict) else None
+        target = f"Tab {tab}" if type(tab) is int else "Active tab"
     elif ck == "browser_agent":
         action = str(parsed.get("action") or "") if isinstance(parsed, dict) else ""
         if action in ("snapshot", "console", "network", "dom", "tabs", "screenshot"):
@@ -352,6 +359,10 @@ def _summarize(kind, note):
     text = "" if note is None else str(note)
     ok = not _is_failure(text)
     ck = canonical_kind(kind)
+    if ck == "browser":
+        # The returned page and screenshot are not activity metadata.
+        ok = ok and not text.lstrip().startswith(("Browser is not available", "You've reached the browser read limit"))
+        return ok, "" if ok else "Browser read unavailable", ""
     if ck == "repo" and text.lstrip().startswith(_REPO_FAIL_PREFIXES):
         ok = False
     if ck == "file":
@@ -400,29 +411,6 @@ def note_at(messages, idx):
     except Exception:
         return ""
     return ""
-
-
-def _cap(rows: list) -> list:
-    if len(rows) <= MAX_ROWS:
-        return rows
-    # A plan lookup row carries the Open plan cards, so a long run must not drop
-    # it. Kept rows take slots from the tail so the total stays at MAX_ROWS.
-    kept = [r for r in rows[5:-34] if r.get("plans")][-5:]
-    tail = rows[len(rows) - (34 - len(kept)):]
-    hidden = len(rows) - 5 - len(kept) - len(tail)
-    placeholder = {
-        "id": "more",
-        "kind": "step",
-        "label": f"{hidden} more steps",
-        "done_label": f"{hidden} more steps",
-        "target": "",
-        "status": "done",
-        "ok": True,
-        "ms": None,
-        "summary": "",
-        "preview": "",
-    }
-    return rows[:5] + [placeholder] + kept + tail
 
 
 class ToolTracker:
@@ -752,4 +740,7 @@ class ToolTrail:
             if not row.get("task_id"):
                 row.pop("task_id", None)
             out.append(row)
-        return _cap(out)
+        # Preserve identity, outcome, plan links and notes; bound rich output, not calls.
+        for row in out[:-MAX_DETAILED_ROWS]:
+            row.pop("preview", None)
+        return out

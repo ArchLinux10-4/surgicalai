@@ -300,7 +300,7 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
           <span className="text-[#4ade80] text-[10px] font-bold">AI</span>
         </div>
         <div className="min-w-0 flex-1">
-          {msg._tools?.some((r: ToolRow) => r.publicUpdate) && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} compact />}
+          {!!msg._tools?.length && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} compact />}
           <PlanUpdateCard note={planNote} onOpen={openPlanFromChat} compact />
         </div>
       </div>
@@ -314,7 +314,7 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
           <span className="text-[#4ade80] text-[10px] font-bold">AI</span>
         </div>
         <div className="min-w-0 pt-1">
-          {msg._tools?.some((r: ToolRow) => r.publicUpdate) && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} compact />}
+          {!!msg._tools?.length && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} compact />}
           <p className="text-[13px] text-muted">Created plan: {planTitle || 'Plan'}</p>
           <button
             type="button"

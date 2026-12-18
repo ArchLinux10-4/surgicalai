@@ -174,6 +174,11 @@ async def tail(run_id: str, after: int = 0) -> AsyncIterator[str]:
 
 
 async def _emit_async(run: BuildRun, payload: dict, *, buffer: bool = True):
+    if payload.get("type") == "tool_activity":
+        from services.tool_activity import ToolTrail
+        if getattr(run, "_segment_trail", None) is None:
+            run._segment_trail = ToolTrail()
+        run._segment_trail.observe(payload)
     run.seq += 1
     payload = dict(payload)
     payload["bseq"] = run.seq
@@ -557,20 +562,6 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             _qa_end = _qa_trail.end(_qa_summary, ok=True)
             if _qa_end:
                 await _emit_async(run, _qa_end)
-                run._tool_rows = getattr(run, "_tool_rows", []) + [
-                    {
-                        "id": _qa_end.get("id") or _qa_start.get("id") if _qa_start else "",
-                        "kind": "qa",
-                        "label": "Reviewing steps against the plan",
-                        "done_label": "Reviewed steps against the plan",
-                        "target": (_qa_start or {}).get("target") or "",
-                        "status": "done",
-                        "ok": True,
-                        "ms": _qa_end.get("ms"),
-                        "summary": _qa_summary,
-                        "preview": "",
-                    }
-                ]
 
             if run.stop:
                 cov = coverage_after_crash(steps, parsed, "Stopped by you")
@@ -718,10 +709,11 @@ async def _publish_segment(
         "result": strip_defer_skips(parsed),
     })
     meta = {"mode": "plan_implement", "plan_run_id": run.run_id}
-    trail = list(getattr(run, "_tool_rows", []) or [])
+    segment_trail = getattr(run, "_segment_trail", None)
+    trail = segment_trail.rows() if segment_trail else []
     if trail:
         meta["tool_trail"] = trail
-        run._tool_rows = []
+        run._segment_trail = None
     with get_db_ctx() as db:
         db.execute(
             "INSERT INTO chat_messages (id, session_id, role, content, metadata) "

@@ -85,7 +85,7 @@ def test_local_activity_waits_then_runs():
     assert waiting["id"] == start["id"] == running["id"]
 
 
-def test_trail_merges_caps_and_stops_open_rows():
+def test_trail_merges_and_stops_open_rows():
     trail = ToolTrail()
     trail.observe({"type": "tool_activity", "id": "t1", "phase": "start", "kind": "search", "label": "Searching the code"})
     trail.observe({"type": "tool_activity", "id": "t1", "phase": "end", "ok": True, "ms": 12, "summary": "3 hits"})
@@ -96,9 +96,9 @@ def test_trail_merges_caps_and_stops_open_rows():
     for i in range(45):
         trail.observe({"type": "tool_activity", "id": f"x{i}", "phase": "start", "kind": "file", "label": "Reading files"})
     rows = trail.rows()
-    assert len(rows) == 40
-    assert rows[5]["id"] == "more"
-    assert "more steps" in rows[5]["label"]
+    assert len(rows) == 46
+    assert rows[5]["id"] == "x4"
+    assert "preview" not in rows[0]
     # The unfinished x* rows are stopped at save time, not left running.
     assert rows[-1]["status"] == "stopped"
 
@@ -389,7 +389,7 @@ def test_trail_keeps_clean_hits_and_drops_forged_ones():
     assert "plans" not in other.rows()[0]
 
 
-def test_cap_keeps_a_plans_row_from_the_hidden_middle():
+def test_long_history_keeps_a_plans_row_in_order():
     from services.tool_activity import ToolTrail
     trail = ToolTrail()
     for i in range(60):
@@ -400,9 +400,9 @@ def test_cap_keeps_a_plans_row_from_the_hidden_middle():
             end["plans"] = [{"id": _P1, "title": "T"}]
         trail.observe(end)
     rows = trail.rows()
-    assert len(rows) == 40
+    assert len(rows) == 60
     assert any(r.get("plans") for r in rows)
-    assert any("more steps" in r["label"] for r in rows)
+    assert rows[20]["plans"][0]["id"] == _P1
 
 
 def test_grok_plans_call_ends_with_hits():

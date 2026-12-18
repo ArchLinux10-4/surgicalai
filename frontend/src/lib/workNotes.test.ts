@@ -77,7 +77,8 @@ describe('public work updates', () => {
       rows = applyToolEvent(rows, start(String(i), `Check ${i}`), i)
       text += `Update: Check ${i}\n\n`
     }
-    assert.ok(rows.length < 60 && rows.some(row => row.id === '__omitted__'))
+    // Simulate a legacy saved trail with omitted middle rows.
+    rows.splice(5, 21)
     const view = workView(rows, text + answer)
     assert.ok(view.body.endsWith(answer))
     for (let i = 0; i < 60; ++i) assert.ok(view.notes.some(n => n.text === `Check ${i}`) || view.body.includes(`Update: Check ${i}\n`))

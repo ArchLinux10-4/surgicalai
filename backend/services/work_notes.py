@@ -76,7 +76,7 @@ def task_result(text, rows):
 
 
 class BackgroundNotes:
-    """Polling tasks have no live client. Retain only annotated activity, never output."""
+    """Polling tasks have no live client. Retain every activity label and outcome, never raw commands or output."""
 
     def __init__(self, task_id):
         from services.tool_activity import ToolTrail
@@ -84,9 +84,6 @@ class BackgroundNotes:
         self.trail = ToolTrail()
 
     def observe(self, event):
-        # Only the starts that carry an introduction need a history row.
-        if event.get('phase') == 'start' and not event.get('public_update'):
-            return
         safe = {k: event[k] for k in ('type', 'id', 'phase', 'kind', 'label', 'done_label',
                                        'status', 'ok', 'ms', 'public_update', 'in_reply') if k in event}
         self.trail.observe({**safe, 'task_id': self.task_id})
