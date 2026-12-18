@@ -47,6 +47,7 @@ import { asPlanUpdateNote, noteFromPlanEvent, replacesReplyText, type PlanUpdate
 import { reconcilePlanAfterTurn } from '../lib/planReconcile'
 import { PlanUpdateCard } from './plan/PlanUpdateNote'
 import { ChangesStatusBar } from './ChangesStatusBar'
+import { ReleaseReview } from './ReleaseReview'
 import { BrowserTab } from '../browser/BrowserTab'
 import { BrowserApplyReload } from '../browser/BrowserApplyReload'
 import { shouldQueueAfterStart } from '../lib/planTab'
@@ -2453,6 +2454,7 @@ export function ChatPanel() {
         }
         useAppStore.getState().setGitResult({
           sessionId,
+          action: event?.action,
           ok: !!event?.ok,
           branch: event?.branch || '',
           pr_url: event?.pr_url || '',
@@ -3568,6 +3570,9 @@ export function ChatPanel() {
         </div>
       )}
 
+      {activeSessions && !isOffline && !isStreaming && !isCompacting && !uploadingFiles && (effectiveMode === 'edit' || effectiveMode === 'agent') && (
+        <ReleaseReview sid={activeSessions} />
+      )}
       {/* Input area */}
       <div className="border-t border-border p-3 flex-shrink-0 bg-base/50">
         {uploadingFiles && (

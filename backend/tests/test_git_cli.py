@@ -283,6 +283,7 @@ def test_token_stays_in_the_child_env(tmp_path, monkeypatch):
     monkeypatch.setattr(git_cli, "allow_default_push", lambda: False)
     src, _bare = _pair(tmp_path)
     _git(src, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    _git(src, "switch", "-c", "feature")
     token = "ghs_secret_token_value"
     monkeypatch.setattr(
         git_cli, "open_github_repo",
@@ -291,6 +292,8 @@ def test_token_stays_in_the_child_env(tmp_path, monkeypatch):
     captured = {}
 
     def _fake(argv, root, env, timeout):
+        if 'ls-remote' in argv:
+            return 0, git_cli._git(root, ['rev-parse', 'HEAD'])[1].strip() + '\trefs/heads/feature\n', ''
         captured["argv"] = list(argv)
         captured["env"] = dict(env)
         return 0, "pushed " + token, ""
@@ -512,14 +515,14 @@ def test_pending_read_and_clean_dirty_unknown(tmp_path, monkeypatch):
     assert 'unknown' in git_cli._release_status(str(tmp_path))
 
 
-@pytest.mark.parametrize('tip,verified', [('deadbeef', True), ('advanced', False), (None, False)])
+@pytest.mark.parametrize('tip,verified', [('deadbeef' * 5, True), ('advanced', False), (None, False)])
 def test_target_verification_does_not_retry_merge(monkeypatch, tip, verified):
     pr = _FakePR()
     gh = _FakeGitHub(pr)
     monkeypatch.setattr(git_cli, '_check_line', lambda *a: 'Checks passing')
     if tip:
         gh.get_branch = lambda name: SimpleNamespace(commit=SimpleNamespace(sha=tip))
-    text = git_cli._gh_merge(gh, 7, {}, (7, 'abc', 'main'))
+    text = git_cli._gh_merge(gh, 7, {}, (7, 'a' * 40, 'main'))
     assert 'Merged pull request' in text
     assert ('Verified target main' in text) == verified
     assert ('not independently verified' in text) != verified
@@ -534,12 +537,12 @@ def test_release_review_snapshot(monkeypatch):
     monkeypatch.setattr(git_cli, '_check_line', lambda *a: 'Checks passing')
     state = git_cli._apply_merge_preview({'action':'pr_merge','target':'7'}, 'u', {}, '.')
     assert 'file0' in state['summary'] and 'partial list' in state['summary']
-    assert state['reviewed_pr'] == (7, 'abc', 'main')
-    pr.head.sha = 'def'
+    assert state['reviewed_pr'] == (7, 'a' * 40, 'main')
+    pr.head.sha = 'd' * 40
     assert 'changed since approval' in git_cli._apply_merge_preview(state, 'u', {}, '.')['note']
     with pytest.raises(RuntimeError, match='changed'):
         git_cli._gh_merge(gh, 7, {}, state['reviewed_pr'])
-    pr.head.sha = 'abc'
+    pr.head.sha = 'a' * 40
     pr.base.ref = 'other'
     with pytest.raises(RuntimeError, match='changed'):
         git_cli._gh_merge(gh, 7, {}, state['reviewed_pr'])
@@ -559,7 +562,7 @@ class _FakePR:
         self.mergeable_state = kwargs.get("mergeable_state", "clean")
         self.html_url = "https://github.com/acme/app/pull/7"
         self.state = "open"
-        self.head = SimpleNamespace(ref="feature", sha="abc")
+        self.head = SimpleNamespace(ref="feature", sha="a" * 40)
         owner = SimpleNamespace(login="acme")
         self.base = SimpleNamespace(ref="main", repo=SimpleNamespace(owner=owner, name="app"))
         self._requester = SimpleNamespace(requestJsonAndCheck=lambda *a, **k: None)
@@ -569,7 +572,7 @@ class _FakePR:
         assert sha == self.head.sha
         self.merged_with = merge_method
         self.merged = True
-        return SimpleNamespace(sha="deadbeef", merged=True)
+        return SimpleNamespace(sha="deadbeef" * 5, merged=True)
 
 
 class _FakeGitHub:
@@ -607,6 +610,12 @@ def test_gh_subset(tmp_path, monkeypatch):
     _git(src, "push", "-u", "origin", "feature")
     repo = {"github_owner": "acme", "github_repo": "app", "default_branch": "main"}
     gh = _FakeGitHub(_FakePR())
+    gh.full_name = 'acme/app'
+    gh.pr.base.repo.full_name = gh.full_name
+    gh.pr.head.repo = gh.pr.base.repo
+    gh.pr.head.sha = git_cli._git(str(src), ['rev-parse', 'HEAD'])[1].strip()
+    gh.get_branch = lambda name: SimpleNamespace(name=name, commit=SimpleNamespace(sha=gh.pr.head.sha))
+    gh.get_pulls = lambda **query: [] if 'head' in query else [gh.pr]
     _patch_github(monkeypatch, gh)
     monkeypatch.setattr(git_cli, "_branch_pushed", lambda *a, **k: "")
 
@@ -941,12 +950,17 @@ def test_unpushed_pr_create_is_a_failure_without_a_card(tmp_path, monkeypatch):
         git_cli, "open_github_repo",
         lambda *a, **k: (_FakeGitHub(_FakePR()), {"permission_tier": "read_write"}, "tok", ""),
     )
+    unpushed = _FakeGitHub(_FakePR())
+    unpushed.full_name = "acme/app"
+    unpushed.get_pulls = lambda **query: []
+    _patch_github(monkeypatch, unpushed)
     direct = git_cli.run_git_cli(
         'gh pr create --title "Title" --body "Why" --base main',
         root=str(src), user_id="user-a", repo=_repo(src), head_branch="feature", default_branch="main",
     )
     assert direct["exit_code"] == 1
-    assert "Push feature" in direct["stderr"]
+    assert "Cannot confirm the exact GitHub branch" in direct["stderr"]
+    assert unpushed.created is None
 
 
 def test_push_403_stops(tmp_path, monkeypatch):
