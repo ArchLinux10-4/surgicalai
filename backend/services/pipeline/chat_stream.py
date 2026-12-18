@@ -454,7 +454,7 @@ def _ask_plan_execute_tool_round(
     sheet_match=None,
     plans_match=None,
     symbol_maps_by_name, file_content_lookup, user_id, session_id, tool_round,
-    known_repos=None, gh_seen=None, activity=None,
+    known_repos=None, gh_seen=None, activity=None, requested_images=None,
 ):
     """
     Executes whichever tag(s) the model emitted this round, reusing the
@@ -503,7 +503,15 @@ def _ask_plan_execute_tool_round(
         fr_names = _parse_filereq_content(fr_match.group(1))
         for fr_fn in fr_names[:5]:
             fr_fn, fr_content, fr_cands = resolve_chat_file(fr_fn, file_content_lookup)
-            if fr_content:
+            sf = symbol_maps_by_name.get(fr_fn, (None, None))[1] or {}
+            if fr_content and (sf.get('file_type') == 'image' or fr_content.startswith('data:image/')):
+                if len(fr_cands) > 1:
+                    tool_parts.append(f'Ambiguous image name; request an exact path: {fr_cands[:5]}')
+                elif requested_images is None:
+                    tool_parts.append(f'FILE: {fr_fn} (image unavailable in this mode)')
+                else:
+                    tool_parts.append(requested_images.request(fr_fn, fr_content))
+            elif fr_content:
                 tool_parts.append(f"FILE: {fr_fn} ({len(fr_content.splitlines())} lines)\n```\n{fr_content}\n```")
             else:
                 tool_parts.append(
@@ -1016,6 +1024,8 @@ async def run_chat_stream(
     all_messages = _ask_plan_built["all_messages"]
     symbol_maps_by_name = _ask_plan_built["symbol_maps_by_name"]
     file_content_lookup = _ask_plan_built["file_content_lookup"]
+    from services.ask_file_images import RequestedImages
+    _file_images = RequestedImages()
     if _ask_plan_tools_enabled:
         _dlog("ask_plan_tools_enabled", session_id=session_id, user_id=user_id,
               model=chat_model, num_files=len(file_content_lookup),
@@ -1095,6 +1105,7 @@ async def run_chat_stream(
                 symbol_maps_by_name=symbol_maps_by_name,
                 file_content_lookup=file_content_lookup,
                 execute_tool_round_fn=_ask_plan_execute_tool_round,
+                requested_images=_file_images,
                 chat_create_fn=_plan_chat_create,
                 iter_chunks_fn=_iter_openai_stream_chunks,
                 max_rounds=_ASK_PLAN_MAX_ROUNDS,
@@ -1596,7 +1607,7 @@ async def run_chat_stream(
                         file_content_lookup=file_content_lookup,
                         user_id=user_id, session_id=session_id, tool_round=_tool_round,
                         known_repos=_gh_known_repos, gh_seen=_ask_plan_gh_seen,
-                        activity=_ask_tracker,
+                        activity=_ask_tracker, requested_images=_file_images,
                     )
                     for _ev in _ask_tracker.drain_ends():
                         yield sse(_ev)
@@ -1609,7 +1620,10 @@ async def run_chat_stream(
 
                 _oai_msgs.append({"role": "assistant", "content": _round_text})
                 _tool_text = "\n\n".join(_tool_parts)
-                if _pending_vision_b64:
+                if _image_parts := _file_images.take():
+                    _oai_msgs.append({"role": "user", "content": [
+                        {"type": "text", "text": _tool_text}, *_image_parts]})
+                elif _pending_vision_b64:
                     _oai_msgs.append({"role": "user", "content": [
                         {"type": "text", "text": _tool_text},
                         {"type": "image_url", "image_url": {
@@ -2328,7 +2342,7 @@ async def run_chat_stream(
                         file_content_lookup=file_content_lookup,
                         user_id=user_id, session_id=session_id, tool_round=_tool_round,
                         known_repos=_gh_known_repos, gh_seen=_ask_plan_gh_seen,
-                        activity=_ask_tracker,
+                        activity=_ask_tracker, requested_images=_file_images,
                     )
                     for _ev in _ask_tracker.drain_ends():
                         yield sse(_ev)
@@ -2341,7 +2355,10 @@ async def run_chat_stream(
 
                 _claude_msgs.append({"role": "assistant", "content": _round_text})
                 _tool_text = "\n\n".join(_tool_parts)
-                if _pending_vision_b64:
+                if _image_parts := _file_images.take(claude=True):
+                    _claude_msgs.append({"role": "user", "content": [
+                        *_image_parts, {"type": "text", "text": _tool_text}]})
+                elif _pending_vision_b64:
                     _claude_msgs.append({"role": "user", "content": [
                         {"type": "image", "source": {
                             "type": "base64",
