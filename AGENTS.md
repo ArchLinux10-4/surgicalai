@@ -27,7 +27,7 @@ Re-publishing the **same** version number with a new dmg does **not** help users
    ./scripts/build-mac-app.sh --release
    ```
    `--release` requires a **clean** working tree and `HEAD` contained in `origin/main` ([scripts/build-mac-app.sh](scripts/build-mac-app.sh)). The script runs `scripts/smoke-mac-app.mjs` on the dmg before publishing; do not skip it.
-4. **Boot markers:** `desktop/src/bootMarkers.mjs` defines filenames the update swap script watches. Do not remove or rename boot marker writing without updating `macUpdateInstall.mjs` and the smoke test.
+4. **Boot markers:** `desktop/src/bootMarkers.mjs` defines filenames the update swap script watches. Do not remove or rename boot marker writing without updating `macUpdateInstall.mjs` and the smoke test. The update progress window also depends on `update-app-visible.json` (written by `main.mjs` on the first launch after an update) and on the `progress.json` protocol in `desktop/src/updateProgress.mjs`; keep the window a read-only viewer so a failure in it can never affect an install.
 5. **Publish** the dmg (tag must match the bumped version):
    ```bash
    gh release create mac-vX.Y.Z desktop/dist/SurgicalAI-X.Y.Z-arm64.dmg \

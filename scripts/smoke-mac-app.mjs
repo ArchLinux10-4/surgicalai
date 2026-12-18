@@ -94,6 +94,79 @@ async function detach(mount) {
   } catch { /* */ }
 }
 
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return err?.code === 'EPERM'
+  }
+}
+
+async function waitForExit(pid, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (!alive(pid)) return true
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  return !alive(pid)
+}
+
+/**
+ * Updates show their progress in a second, private launch of the app (see
+ * desktop/src/updaterHelper.mjs). If it cannot start, users just see a blank
+ * gap during an update, so prove here that the packaged build can do it:
+ * build the minimal copy from the packaged app, show the window, and see it
+ * step aside once the new app reports that its own window is up.
+ */
+async function smokeUpdateWindow(appPath) {
+  const { startUpdaterHelper } = await import('../desktop/src/macUpdateInstall.mjs')
+  const { writeProgress } = await import('../desktop/src/updateProgress.mjs')
+  const { recordAppVisible } = await import('../desktop/src/bootMarkers.mjs')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sai-smoke-updater-'))
+  const home = path.join(root, 'home')
+  const stateDir = path.join(root, 'state')
+  const progressFile = path.join(root, 'progress.json')
+  const to = '0.0.1'
+  fs.mkdirSync(path.join(home, 'Library/Logs/SurgicalAI'), { recursive: true })
+  fs.mkdirSync(stateDir)
+  writeProgress(progressFile, { phase: 'installing', to, pid: process.pid })
+  let helper
+  try {
+    helper = await startUpdaterHelper({
+      work: root,
+      progressFile,
+      stateDir,
+      version: to,
+      position: null,
+      appBundle: appPath,
+      execName: 'SurgicalAI',
+      run: execFile,
+      spawnImpl: spawn,
+      env: { ...process.env, HOME: home },
+      log: (line) => console.warn(`  update window: ${line}`),
+    })
+    if (!helper) throw new Error('The update window could not be built from the packaged app')
+    const bundle = path.join(root, 'Updater.app')
+    if (fs.existsSync(path.join(bundle, 'Contents/Resources/python'))) {
+      throw new Error('The update window copy should not include the bundled Python')
+    }
+    if (!(await helper.ready(30_000))) throw new Error('The update window did not appear from the packaged app')
+    writeProgress(progressFile, { phase: 'starting', to, pid: process.pid })
+    await new Promise((r) => setTimeout(r, 800))
+    recordAppVisible(stateDir, to)
+    if (!(await waitForExit(helper.pid, 15_000))) {
+      throw new Error('The update window did not close once the new app was on screen')
+    }
+    const log = fs.readFileSync(path.join(home, 'Library/Logs/SurgicalAI/update.log'), 'utf8')
+    if (!/updater window finished: visible/.test(log)) throw new Error(`Unexpected update window log:\n${log}`)
+    console.log('Smoke OK: update window starts from the packaged app and closes when the new app appears')
+  } finally {
+    helper?.kill()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}
+
 async function killTree(proc) {
   if (!proc?.pid) return
   try {
@@ -256,6 +329,7 @@ async function main() {
     }
     console.log(`Smoke OK: authenticated chat UI stable (${dmgPath})`)
     console.log(`CDP: ${versionRes.Browser || 'electron'}`)
+    await smokeUpdateWindow(attached.appPath)
   } finally {
     try { ws?.close() } catch { /* */ }
     await killTree(proc)

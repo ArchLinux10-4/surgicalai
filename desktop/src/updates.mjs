@@ -1,22 +1,16 @@
 import { promptForUpdate } from './updatePrompt.mjs'
 import { dialog, shell, app, BrowserWindow } from 'electron'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { readSkippedVersions } from './bootMarkers.mjs'
 import { installMacUpdate } from './macUpdateInstall.mjs'
 import { latestMacRelease } from './pure.mjs'
+import { appendUpdateLog } from './updateLog.mjs'
 import { openUpdateStatusWindow } from './updateStatusWindow.mjs'
 
 const DEFAULT_FEED = 'https://api.github.com/repos/ArchLinux10-4/surgicalai/releases?per_page=30'
 
-function appendUpdateLog(line) {
-  try {
-    const log = path.join(os.homedir(), 'Library/Logs/SurgicalAI/update.log')
-    fs.mkdirSync(path.dirname(log), { recursive: true })
-    fs.appendFileSync(log, `${line}\n`, 'utf8')
-  } catch { /* */ }
-}
+// An install can run for minutes. Without this a second check could prompt again
+// and start a second download while the first is still going.
+let installing = false
 
 export async function checkForUpdates({
   manual = false,
@@ -25,6 +19,16 @@ export async function checkForUpdates({
   onLater,
   onInstallStart,
 } = {}) {
+  if (installing) {
+    if (manual) {
+      dialog.showMessageBox({
+        type: 'info',
+        message: 'An update is already being installed.',
+        detail: 'SurgicalAI will restart when it finishes.',
+      })
+    }
+    return
+  }
   const feed = process.env.SURGICALAI_UPDATE_FEED_URL || DEFAULT_FEED
   let releases
   try {
@@ -74,7 +78,9 @@ export async function checkForUpdates({
     if (hit.page) shell.openExternal(hit.page)
     return
   }
-  const status = openUpdateStatusWindow(BrowserWindow)
+  if (installing) return // Another check won the race while the prompt was open.
+  installing = true
+  const status = openUpdateStatusWindow(BrowserWindow, { to: hit.version })
   onInstallStart?.()
   try {
     await installMacUpdate({
@@ -83,9 +89,11 @@ export async function checkForUpdates({
       fromVersion: current,
       stateDir,
       onStatus: status.set,
+      getPosition: status.position,
       quit: () => app.quit(),
     })
   } catch (err) {
+    installing = false
     status.close()
     dialog.showMessageBox({
       type: 'error',
