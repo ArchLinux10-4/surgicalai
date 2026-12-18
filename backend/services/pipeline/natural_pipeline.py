@@ -2351,6 +2351,7 @@ async def run_natural_pipeline_stream(
         _streaming_t0 = time.time()
         _round_t0 = time.time()
         _git_ledger: list = []
+        _local_statuses: list[str] = []
         _git_outcome_sent = False
         _git_stop_loop = False
 
@@ -3915,13 +3916,14 @@ async def run_natural_pipeline_stream(
                       turn=_turn, kind=_kind, arg_preview=str(_data)[:180],
                       arg_keys=_arg_keys[:20], arg_chars=_arg_chars,
                       mode=("agent" if is_agent_task else "edit"))
-                def _dispatch_end(ok, text):
+                def _dispatch_end(ok, text, **details):
                     _dlog(
                         "agent_tool_dispatch_end",
                         session_id=session_id, user_id=user_id, turn=_turn, kind=_kind,
                         duration_ms=int((_dispatch_time.monotonic() - _dispatch_t0) * 1000),
                         ok=bool(ok), result_chars=len(text or ""),
                         result_preview=(text or "")[:300],
+                        **details,
                     )
 
                 _ev = _tool_tracker.start(_kind, _data, turn=_turn)
@@ -4818,7 +4820,7 @@ async def run_natural_pipeline_stream(
                     continue
 
                 if _kind == "local":
-                    from services.local_exec import resolve_local_call as _resolve_local
+                    from services.local_exec import local_result_status, resolve_local_call as _resolve_local
                     _local_body = _data if isinstance(_data, str) else str(_data or "")
                     _local_mode = "agent" if is_agent_task else "edit"
                     _local_done = {"note": "", "run": False}
@@ -4835,6 +4837,8 @@ async def run_natural_pipeline_stream(
                                 yield sse(_o)
                             yield sse(_local_ev)
                     _streaming_t0 += float(_local_done.get("waited_s") or 0)
+                    _local_status = local_result_status(_local_done)
+                    _local_statuses.append(_local_status)
                     _ran_terminal_tool = True
                     _local_note = _local_done.get("note") or ""
                     if not _local_done.get("run"):
@@ -4844,13 +4848,15 @@ async def run_natural_pipeline_stream(
                             {"role": "assistant", "content": _assistant_echo},
                             {"role": "user", "content": _local_note},
                         ]
-                        _dispatch_end(False, _local_note)
+                        _dispatch_end(False, _local_note, local_status=_local_status)
                         continue
                     current_messages = current_messages + [
                         {"role": "assistant", "content": _assistant_echo},
                         {"role": "user", "content": _terminal_followup(_local_note)},
                     ]
-                    _dispatch_end(True, _local_note)
+                    # Dispatch alone proves neither a zero exit nor a complete result.
+                    _dispatch_end(_local_status in ("zero", "read", "write"),
+                                  _local_note, local_status=_local_status)
                     continue
 
                 if _kind == "process":
@@ -6036,15 +6042,20 @@ async def run_natural_pipeline_stream(
         if in_thinking:
             yield sse({"type": "thinking_end", "content": ""})
 
-        # ── Starvation handling (Phase 2 only — no recovery needed) ───
-        # With decomposed phases, total starvation only happens if the
-        # model's thinking stalls for 2+ minutes. No complex recovery
-        # loop — just report and stop.
+        # An empty final turn can follow completed local actions. Don't infer
+        # missing context or task failure from the absence of edit proposals.
         if (_streaming_starvation_abort
                 and len(full_response.strip()) == 0
                 and not edit_blocks_raw
                 and not new_file_blocks_raw
                 and not edit_plan_data):
+            if _local_statuses and not _git_ledger:
+                from services.local_exec import render_local_timeout
+                _dlog("local_reply_timeout", session_id=session_id, user_id=user_id,
+                      turn=_turn, actions=len(_local_statuses), last_status=_local_statuses[-1])
+                yield sse({"type": "token", "content": _emit_prose(render_local_timeout(_local_statuses))})
+                yield sse(_natural_done_payload(_model_used))
+                return
             # Deterministic backstop: even if the model never took a legal move,
             # the user gets an honest, actionable result — not a dead end. We
             # surface the tail of its own reasoning (which states what it was

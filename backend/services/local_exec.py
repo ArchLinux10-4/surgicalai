@@ -592,6 +592,71 @@ def _call_helper(endpoint: str, payload: dict, timeout: float = 120) -> dict:
     return {"error": HELPER_DOWN_NOTE, "status": 503}
 
 
+def local_result_status(done: dict) -> str:
+    """Retain only a status, never the command, paths, or untrusted output."""
+    if done.get("run") is False:
+        return "not_run"
+    out = done.get("out")
+    if done.get("run") is not True or not isinstance(out, dict):
+        return "unknown"
+    if out.get("timed_out"):
+        return "timeout"
+    if out.get("conflict"):
+        return "conflict"
+    if out.get("error") or out.get("ok") is False or out.get("binary"):
+        return "unknown"
+    code = out.get("exit_code")
+    if type(code) is int and code != 0:
+        return "nonzero"
+    if (out.get("incomplete") or out.get("incomplete_reason") or out.get("truncated")
+            or out.get("complete") is False):
+        return "incomplete"
+    if "exit_code" in out:
+        # format_local_result sets complete after enforcing the output limit.
+        return "zero" if type(code) is int and code == 0 and out.get("complete") is True else "unknown"
+    if out.get("ok") is True and out.get("sha"):
+        return "write"
+    if isinstance(out.get("content"), str) or isinstance(out.get("entries"), list):
+        return "read"
+    return "unknown"
+
+
+def render_local_timeout(statuses: list[str]) -> str:
+    """A process exit is evidence about that command, not the user's whole task."""
+    if all(s == "not_run" for s in statuses):
+        return "My final reply timed out. No requested local actions ran."
+    last = statuses[-1]
+    if last == "zero":
+        streak = 0
+        for status in reversed(statuses):
+            if status != "zero":
+                break
+            streak += 1
+        subject = "The last local command" if streak == 1 else f"The last {streak} local commands"
+        result = f"{subject} reported success (exit code 0)."
+    else:
+        result = {
+            "nonzero": "The last local command returned a nonzero exit code.",
+            "timeout": "The last local command also timed out.",
+            "not_run": "The last local action did not run.",
+            "conflict": "The last write was blocked because the file changed.",
+            "incomplete": "The last local result was incomplete.",
+            "write": "The last local file write was confirmed.",
+            "read": "The last local read returned data.",
+        }.get(last, "I couldn't verify the last local action.")
+    earlier = statuses[:-1]
+    issues = [f"{earlier.count(key)} {label}" for key, label in (
+        ("nonzero", "returned a nonzero code"), ("not_run", "did not run"), ("timeout", "timed out"),
+        ("incomplete", "incomplete"), ("conflict", "blocked by a conflict"), ("unknown", "unverified"),
+    ) if key in earlier]
+    if issues:
+        result += " Earlier local actions: " + ", ".join(issues) + "."
+    return (
+        f"My final reply timed out. {result}\n\n"
+        "I can't confirm the whole task finished. Check **This Mac** and your files before retrying."
+    )
+
+
 def format_local_result(out: dict, cap: int = _OUTPUT_CAP) -> str:
     if out.get("error") and "exit_code" not in out and "content" not in out and "entries" not in out and not out.get("ok"):
         return str(out.get("error"))
