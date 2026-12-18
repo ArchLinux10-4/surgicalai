@@ -253,6 +253,13 @@ def compose_edit_count_payload(
         plan_session_id="" if is_agent_task else session_id,
         user_id=user_id,
     )
+    # Count the same public-update guidance as the conversational Edit turn.
+    # This is the preview only; never modify the draft or the live request.
+    from services.work_notes import GUIDANCE
+    if isinstance(messages[-1]['content'], list):
+        messages[-1]['content'].append({'type': 'text', 'text': GUIDANCE})
+    else:
+        messages[-1]['content'] += '\n' + GUIDANCE
 
     system_blocks = [
         {

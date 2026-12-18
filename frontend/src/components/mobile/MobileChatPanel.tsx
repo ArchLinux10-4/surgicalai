@@ -66,6 +66,7 @@ import type { SessionFile, SmartResult } from '../../types'
 import { validateFileSize } from '../../utils/fileValidation'
 import { clientLog } from '../../lib/clientLog'
 import { ToolActivityFeed } from '../ToolActivityFeed'
+import { workView } from '../../lib/workNotes'
 import { PlanLinkCards } from '../plan/PlanLinkCards'
 import { phaseLabel, phaseRank } from '../../api/streamEvents'
 import { finalizeTrail, modelFamily, planHitsFromRows } from '../../lib/toolActivity'
@@ -174,7 +175,8 @@ function MobileThinkingBlock({ text, isStreaming, label }: { text: string; isStr
 // ── Streaming bubble ─────────────────────────────────────────────────────────
 // Markdown is throttled inside AssistantMarkdown so a token flood does not
 // reparse the whole reply on every chunk.
-function StreamingBubble({ text, progress, isBuildingEdit, thinkingText, isThinking, sessionId, model, phase = 0 }: {
+function StreamingBubble({ text, progress, isBuildingEdit, thinkingText, isThinking, sessionId, model, phase = 0, mode }: {
+  mode?: string
   text: string; progress: string; isBuildingEdit: boolean
   thinkingText?: string; isThinking?: boolean
   sessionId?: string; model?: string; phase?: number
@@ -188,7 +190,7 @@ function StreamingBubble({ text, progress, isBuildingEdit, thinkingText, isThink
     const card = liveMap?.[id]
     if (card) liveCards.push(card)
   }
-  const quiet = !stripPlanQuestionsFence(text || '', true) && !isBuildingEdit && !thinkingText && !isThinking && rows.length === 0 && liveCards.length === 0
+  const reply = workView(rows.filter(row => !row.taskId), text, true).body
   return (
     <div className="flex items-start gap-2.5 px-4 py-3">
       <div className="w-7 h-7 rounded-full bg-[rgba(74,222,128,0.12)] border border-[rgba(74,222,128,0.25)] flex items-center justify-center flex-shrink-0 mt-0.5">
@@ -199,6 +201,7 @@ function StreamingBubble({ text, progress, isBuildingEdit, thinkingText, isThink
           compact
           mode="live"
           rows={rows}
+          requestMode={mode}
           startedAt={activity?.startedAt}
           model={model}
           content={text}
@@ -222,18 +225,10 @@ function StreamingBubble({ text, progress, isBuildingEdit, thinkingText, isThink
             Preparing code change...
           </div>
         ) : null}
-        {text && (
-          <AssistantMarkdown text={text} streaming />
+        {reply && (
+          <AssistantMarkdown text={reply} streaming />
         )}
         <PlanLinkCards hits={planHitsFromRows(rows, text)} />
-        {quiet && (
-          <div className="flex gap-1">
-            {[0, 1, 2].map(i => (
-              <span key={i} className="w-1.5 h-1.5 rounded-full bg-muted/40 motion-safe:animate-bounce"
-                style={{ animationDelay: `${i * 0.15}s` }} />
-            ))}
-          </div>
-        )}
       </div>
     </div>
   )
@@ -305,6 +300,7 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
           <span className="text-[#4ade80] text-[10px] font-bold">AI</span>
         </div>
         <div className="min-w-0 flex-1">
+          {msg._tools?.some((r: ToolRow) => r.publicUpdate) && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} compact />}
           <PlanUpdateCard note={planNote} onOpen={openPlanFromChat} compact />
         </div>
       </div>
@@ -317,7 +313,8 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
         <div className="w-7 h-7 rounded-full bg-[rgba(74,222,128,0.12)] border border-[rgba(74,222,128,0.25)] flex items-center justify-center flex-shrink-0 mt-0.5">
           <span className="text-[#4ade80] text-[10px] font-bold">AI</span>
         </div>
-        <div className="pt-1">
+        <div className="min-w-0 pt-1">
+          {msg._tools?.some((r: ToolRow) => r.publicUpdate) && <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} compact />}
           <p className="text-[13px] text-muted">Created plan: {planTitle || 'Plan'}</p>
           <button
             type="button"
@@ -365,7 +362,7 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
           <span className="inline-block text-[9px] font-medium text-danger/80 bg-danger/10 px-1.5 py-0.5 rounded mb-1.5">Stopped</span>
         )}
         {msg._tools?.length ? (
-          <ToolActivityFeed mode="done" rows={msg._tools} model={msg._model} compact />
+          <ToolActivityFeed mode="done" rows={msg._tools} content={msg.content} model={msg._model} compact />
         ) : (
           msg._steps && <ProgressSteps steps={msg._steps} />
         )}
@@ -381,7 +378,7 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
         {/* Natural text — collapse long narratives when Apply cards are present */}
         {msg.content && (() => {
           const narrative = stripPlanQuestionsFence(
-            (msg.content as string).replace(/```(?:implementation_plan|plan-json)[\s\S]*?```/gi, ''),
+            workView(msg._tools, msg.content).body.replace(/```(?:implementation_plan|plan-json)[\s\S]*?```/gi, ''),
           )
           const hasCards = Boolean(result)
           const longNarrative = narrative.length > 280
@@ -2138,6 +2135,7 @@ export function MobileChatPanel() {
             {isStreaming && (
               <StreamingBubble
                 text={streamingMsg}
+                mode={effectiveMode}
                 progress={streamProgress}
                 isBuildingEdit={isBuildingEdit}
                 thinkingText={thinkingText}

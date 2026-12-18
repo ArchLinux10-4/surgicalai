@@ -64,7 +64,7 @@ from services.cli_approval import approval_wait_s as _approval_wait_s
 from typing import Callable, Optional
 
 from services.best_practices import PLAN_FENCE_SYMBOL_RULES_SHORT
-from services.live_prose import LiveProse
+from services.work_notes import NoteAwareProse
 from services.grok_agent_tools import (
     build_grok_agent_tools,
     build_grok_system_suffix,
@@ -461,7 +461,7 @@ async def run_grok_ask_plan_native_stream(
                                mode=mode, turn=tool_round))
 
             round_text = ""
-            _live = LiveProse() if _live_on else None
+            _live = NoteAwareProse() if _live_on else None
             reasoning_text = ""
             round_reasoning_items = None
             acc = StreamedToolCallAccumulator(dlog=dlog, session_id=session_id, user_id=user_id)
@@ -558,6 +558,8 @@ async def run_grok_ask_plan_native_stream(
                     await asyncio.sleep(wait_s)
                     continue
                 _end_reason = "error"
+                if _live and _live.pending.strip():
+                    yield _sse({'type': 'token', 'content': _emit_prose(_live.pending.strip())})
                 dlog("grok_round_end", session_id=session_id, user_id=user_id,
                      model=chat_model, mode=mode, turn=tool_round, outcome="error",
                      elapsed_s=round(time.time() - round_t0, 1),
@@ -619,6 +621,9 @@ async def run_grok_ask_plan_native_stream(
                  tool_names=[c.get("name") for c in calls], finish_reason=finish_reason)
             translated = translate_tool_calls(calls, dlog=dlog, session_id=session_id,
                                               user_id=user_id)
+            if (_live and _live.pending.strip() and not translated.blocked_reason
+                    and translated.context_request is None):
+                yield _sse({'type': 'token', 'content': _emit_prose(_live.pending.strip())})
             sum_prog = summarize_translation_progress(translated)
             if sum_prog:
                 yield _sse({"type": "progress", "content": sum_prog})
@@ -653,7 +658,10 @@ async def run_grok_ask_plan_native_stream(
                 dlog("agent_tool_dispatch_start", session_id=session_id, user_id=user_id,
                      mode=mode, turn=tool_round, kind=tag_kind,
                      arg_preview=str(body)[:180])
+                _tracker.introduce(round_text)
                 _tool_open = _tracker.start(tag_kind, body, turn=tool_round)
+                if _live and _live.pending.strip() and not (_tool_open or {}).get('public_update'):
+                    yield _sse({'type': 'token', 'content': _emit_prose(_live.pending.strip())})
                 if _tool_open:
                     yield _sse(_tool_open)
                 if tag_kind == "websearch":

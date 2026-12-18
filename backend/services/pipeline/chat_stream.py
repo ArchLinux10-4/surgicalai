@@ -272,7 +272,8 @@ def _ask_plan_build_tool_instructions(
     advertising it unconditionally whenever has_files is True carries no new
     failure mode.
     """
-    parts = ["## Tools available in this conversation"]
+    from services.work_notes import GUIDANCE as _work_note_guidance
+    parts = ["## Tools available in this conversation", _work_note_guidance]
     tag_blocks: list = []
 
     if has_files:
@@ -1133,6 +1134,7 @@ async def run_chat_stream(
             from services.tool_activity import ToolTracker as _ToolTracker
             _ask_tracker = _ToolTracker(agent=chat_model, dlog=_dlog)
             while True:
+                _ask_tracker.introduce()
                 if _tool_round > 0 and steer_inbox is not None:
                     from services.steering import apply_steer_at_boundary as _apply_steer
                     _oai_msgs, _steer_evs = _apply_steer(
@@ -1285,6 +1287,7 @@ async def run_chat_stream(
                           elapsed_s=round(_ask_plan_elapsed, 1))
                     break
 
+                _ask_tracker.introduce(_round_text, tagged=True)
                 _tool_parts = None
                 _pending_vision_b64 = None
                 if _git_match:
@@ -1801,6 +1804,7 @@ async def run_chat_stream(
             _ask_plan_malformed_retries = 0
             _ask_plan_low_effort = False
             while True:
+                _ask_tracker.introduce()
                 if _tool_round > 0 and steer_inbox is not None:
                     from services.steering import apply_steer_at_boundary as _apply_steer
                     _claude_msgs, _steer_evs = _apply_steer(
@@ -2093,6 +2097,7 @@ async def run_chat_stream(
                           elapsed_s=round(_ask_plan_elapsed, 1))
                     break
 
+                _ask_tracker.introduce(_round_text, tagged=True)
                 _tool_parts = None
                 _pending_vision_b64 = None
                 if _git_match:

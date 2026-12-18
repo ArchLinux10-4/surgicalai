@@ -16,6 +16,8 @@ import {
 } from '@mui/icons-material'
 import type { ToolKind, ToolRow } from '../types'
 import { clientLog } from '../lib/clientLog'
+import { openingStatus, workView } from '../lib/workNotes'
+import { WorkNotes } from './WorkNotes'
 import {
   deriveStage,
   formatDuration,
@@ -190,8 +192,8 @@ const ActivityRow = React.memo(function ActivityRow({
   )
 }, (prev, next) => prev.row === next.row && prev.compact === next.compact && prev.expanded === next.expanded)
 
-function partitionRows(rows: ToolRow[], content: string, pinned: Set<string>, earlierOpen: boolean) {
-  if (earlierOpen || !content.trim() || rows.length <= 3) return { earlier: [] as ToolRow[], shown: rows }
+function partitionRows(rows: ToolRow[], hasProse: boolean, pinned: Set<string>, earlierOpen: boolean) {
+  if (earlierOpen || !hasProse || rows.length <= 3) return { earlier: [] as ToolRow[], shown: rows }
   const keep = new Set<number>()
   rows.forEach((row, index) => {
     if (row.status === 'running' || row.status === 'waiting' || pinned.has(row.id)) keep.add(index)
@@ -205,6 +207,7 @@ function partitionRows(rows: ToolRow[], content: string, pinned: Set<string>, ea
 }
 
 interface FeedProps {
+  requestMode?: string
   mode: 'live' | 'done'
   rows: ToolRow[]
   startedAt?: number
@@ -220,7 +223,7 @@ interface FeedProps {
 }
 
 function ToolActivityFeedInner({
-  mode, rows, startedAt, model, content, progress, phaseLabel, isThinking, isBuildingEdit, compact, max, wallMs,
+  mode, rows, startedAt, model, content, progress, phaseLabel, isThinking, isBuildingEdit, compact, max, wallMs, requestMode,
 }: FeedProps) {
   const live = mode === 'live'
   const [open, setOpen] = useState(false)
@@ -242,6 +245,10 @@ function ToolActivityFeedInner({
   if (compact && max && source.length === 0) return null
 
   const family = modelFamily(model)
+  // Task-specific notes belong in their own Mission Control row, not twice in chat.
+  const noteRows = live && !max ? rows.filter(row => !row.taskId) : rows
+  const { body, notes } = workView(noteRows, content, live)
+  const waiting = source.some(row => row.status === 'waiting')
   const halted = source.length > 0
     && source.some(row => row.status === 'stopped')
     && !source.some(row => row.status === 'running' || row.status === 'waiting')
@@ -251,13 +258,13 @@ function ToolActivityFeedInner({
       ? { label: phaseLabel, tone: 'work' as const }
       : deriveStage({
         rows: source,
-        content,
+        content: body,
         progress,
         isThinking,
         isBuildingEdit,
       })
   const { earlier, shown } = live
-    ? partitionRows(source, content || '', pinned, earlierOpen)
+    ? partitionRows(source, !!notes.length || !!body.trim(), pinned, earlierOpen)
     : { earlier: [] as ToolRow[], shown: source }
 
   const list = (
@@ -288,13 +295,15 @@ function ToolActivityFeedInner({
   )
 
   return (
+    <>
+      {live && <WorkNotes notes={notes} live waiting={waiting || halted} />}
       <div className="mb-2 rounded-lg border border-border/50 bg-overlay/30 overflow-hidden">
         {live ? (
           <div className="h-8 px-3 flex items-center gap-2 min-w-0">
             <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${FAMILY_DOT[family.family]}`} aria-hidden />
             <span className="text-[12px] font-medium text-ink/90 flex-shrink-0">{family.name}</span>
             <span className="text-muted/40" aria-hidden>·</span>
-            <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink/90" aria-live="polite">{stage.label}</span>
+            <span className={`min-w-0 flex-1 truncate text-[12px] font-medium ${waiting ? 'text-warning' : 'text-ink/90'}`} aria-live="polite">{!rows.length && !body && !phaseLabel && !isBuildingEdit && stage.label === 'Thinking' ? openingStatus(requestMode) : stage.label}</span>
             {halted ? (
               <span className="text-[10px] text-muted flex-shrink-0">Stopped</span>
             ) : startedAt ? (
@@ -310,10 +319,13 @@ function ToolActivityFeedInner({
           >
             <span aria-hidden>{open ? '▾' : '▸'}</span>
             <span className="truncate">{summarizeTrail(rows, wallMs)}</span>
+            {notes.length > 0 && <span className="shrink-0 text-muted">· {notes.length} update{notes.length === 1 ? '' : 's'}</span>}
           </button>
         )}
+        {!live && open && <WorkNotes notes={notes} />}
         {(live || open) && list}
       </div>
+    </>
   )
 }
 

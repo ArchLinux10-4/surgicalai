@@ -2517,6 +2517,12 @@ async def run_natural_pipeline_stream(
                 deploy_watch_enabled=_deploy_watch_tools,
                 dlog=_dlog, session_id=session_id, user_id=user_id)
 
+        # Only the conversational tool loop, never structured QA/repair calls.
+        from services.work_notes import GUIDANCE as _work_note_guidance
+        if (not _skip_agent_loop_for_credit_resume and not forced_edit_plan
+                and not str(arch_model or '').startswith('ollama')):
+            _active_agent_instruction += "\n" + _work_note_guidance
+
         # Research is off, but the user clearly asked for a web search.
         # One append covers Claude, GPT, and Grok, because each of them uses
         # _active_agent_instruction. Task-runner prompts are skipped.
@@ -3926,6 +3932,8 @@ async def run_natural_pipeline_stream(
                         **details,
                     )
 
+                if not _grok_blocked:
+                    _tool_tracker.introduce(full_response, tagged=not _native_edit_tools, in_reply=True)
                 _ev = _tool_tracker.start(_kind, _data, turn=_turn)
                 if _ev:
                     yield sse(_ev)

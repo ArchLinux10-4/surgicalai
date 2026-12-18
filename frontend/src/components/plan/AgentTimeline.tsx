@@ -6,6 +6,8 @@ import { isTerminalStatus } from '../../buildux/types'
 import { LiveEditCard } from '../LiveEditCard'
 import { PlanLinkCards } from './PlanLinkCards'
 import { AssistantMarkdown } from '../AssistantMarkdown'
+import { WorkNotes } from '../WorkNotes'
+import { openingStatus, workView } from '../../lib/workNotes'
 import { formatDuration, planHitsFromRows } from '../../lib/toolActivity'
 import { processStatusLabel, selectSessionRows } from '../../lib/processes'
 import { textRange, type TimelineSegment } from '../../lib/streamTimeline'
@@ -158,8 +160,12 @@ export function AgentTimeline({ sessionId, content }: { sessionId: string; conte
         if (seg.kind === 'tool') {
           const row = byId.get(seg.id)
           if (!row) return null
-          if (TERMINAL_KINDS.has(row.kind)) return <AgentTerminalCard key={seg.id} row={row} sessionId={sessionId} />
-          return <ExploreRow key={seg.id} row={row} now={now} />
+          // Native text already has its own segment. Buffered providers do not.
+          const notes = row.inReply && !row.taskId ? [] : workView([row], '', true).notes
+          return <div key={seg.id}>
+            {notes.length > 0 && <WorkNotes notes={notes} live waiting={row.status === 'waiting' || row.status === 'stopped'} />}
+            {TERMINAL_KINDS.has(row.kind) ? <AgentTerminalCard row={row} sessionId={sessionId} /> : <ExploreRow row={row} now={now} />}
+          </div>
         }
         if (seg.kind === 'edit') {
           const card = liveMap?.[seg.id]
@@ -174,10 +180,16 @@ export function AgentTimeline({ sessionId, content }: { sessionId: string; conte
         const range = textRange(segments, index, content.length)
         const slice = content.slice(range.from, range.to)
         if (!slice) return null
+        const next = segments[index + 1]
+        const row = next?.kind === 'tool' ? byId.get(next.id) : undefined
+        if (row?.inReply && !row.taskId && row.publicUpdate && slice.trim() === 'Update: ' + row.publicUpdate) {
+          return <WorkNotes key={seg.id} notes={[{ id: row.id, text: row.publicUpdate }]} live waiting={row.status === 'waiting' || row.status === 'stopped'} />
+        }
         const lastText = segments.slice(index + 1).every((item) => item.kind !== 'text')
         return <AssistantMarkdown key={seg.id} text={slice} streaming={lastText} />
       })}
       {segments.length === 0 && working ? <ShimmerText text={run?.thinking ? 'Thinking' : (run?.detail || 'Working')} /> : null}
+      {!working && !segments.length && !content && <p role="status" className="text-[13px] text-muted">{openingStatus('plan')}</p>}
       <PlanLinkCards hits={planHitsFromRows(rows, content)} />
     </div>
   )

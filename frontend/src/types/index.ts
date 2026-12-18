@@ -9,6 +9,8 @@ export interface PlanHit {
 }
 
 export interface ToolActivityEvent {
+  public_update?: string
+  in_reply?: boolean
   type: 'tool_activity'
   id: string
   phase: 'start' | 'update' | 'end'
@@ -29,6 +31,8 @@ export interface ToolActivityEvent {
 }
 
 export interface ToolRow {
+  publicUpdate?: string
+  inReply?: boolean
   id: string
   kind: ToolKind
   label: string

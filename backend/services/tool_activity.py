@@ -439,6 +439,14 @@ class ToolTracker:
         self._pending_ends: list = []
         self._kind_ids: dict = {}
         self._logged = False
+        self._intro = None
+
+    def introduce(self, public_text='', *, tagged=False, in_reply=False):
+        """Offer one public note to the next real start in this round only."""
+        def parse():
+            from services.work_notes import public_note
+            return public_note(public_text, tagged=tagged), in_reply
+        self._intro = self._guard(parse) if public_text else None
 
     def _next_id(self) -> str:
         self._n += 1
@@ -459,6 +467,7 @@ class ToolTracker:
 
     def start(self, kind, data, *, turn=None):
         def go():
+            intro, self._intro = self._intro, None
             desc = describe_request(kind, data)
             if not desc:
                 return None
@@ -478,6 +487,10 @@ class ToolTracker:
             }
             if turn is not None:
                 event["turn"] = turn
+            if intro and intro[0]:
+                event['public_update'] = intro[0]
+                if intro[1]:
+                    event['in_reply'] = True
             return event
         return self._guard(go)
 
@@ -692,6 +705,10 @@ class ToolTrail:
             }
             if ev.get("task_id"):
                 row["task_id"] = ev["task_id"]
+            if ev.get('public_update'):
+                row['public_update'] = ev['public_update']
+                if ev.get('in_reply'):
+                    row['in_reply'] = True
             self._rows[rid] = row
             self._order.append(rid)
             return

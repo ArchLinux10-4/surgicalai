@@ -253,6 +253,8 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
         # Drive the pipeline. No SSE client — instead, persist a throttled
         # live progress line so the UI's 2.5s poll shows real-time status.
         collected, result_content, poll, aborted = [], None, 0, False
+        from services.work_notes import BackgroundNotes, task_result
+        work_notes = BackgroundNotes(task_id)
         think_parts: list = []  # accumulated extended-thinking text for this task
         last_progress_write = 0.0
         last_thinking_write = 0.0
@@ -313,12 +315,17 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
                                 except Exception as twx:
                                     _dlog("runner_thinking_write_error", task_id=task_id,
                                           error=str(twx)[:120])
-                    elif ct == "progress":
+                    elif ct in ("progress", "tool_activity"):
+                        if ct == 'tool_activity':
+                            work_notes.observe(d)
+                            if not d.get('public_update'):
+                                continue
                         now = time.time()
                         if now - last_progress_write >= 3.0:
                             last_progress_write = now
                             try:
-                                update_task(task_id, result_summary=("⏳ " + d.get("content", ""))[:300])
+                                line = d['public_update'] if ct == 'tool_activity' else d.get('content', '')
+                                update_task(task_id, result_summary=("⏳ " + line)[:300])
                             except Exception as pwx:
                                 _dlog("runner_progress_write_error", task_id=task_id,
                                       error=str(pwx)[:120])
@@ -348,6 +355,7 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
 
         # Evaluate + persist — identical semantics to /execute-task.
         natural_text = "".join(collected).strip()
+        summary_text = task_result(natural_text, work_notes.rows())
         parsed = None
         if result_content:
             try:
@@ -375,9 +383,11 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
                     _rp["natural_text"] = natural_text
                     _rp["credit_paused"] = True
                     _save_task_message(session_id, natural_text, _rp,
+                                        tool_trail=work_notes.rows(),
                                         web_search_sources=_runner_ws_sources)
                 elif natural_text:
                     _save_task_message(session_id, natural_text, None,
+                                        tool_trail=work_notes.rows(),
                                         web_search_sources=_runner_ws_sources)
             except Exception as smx:
                 _dlog("runner_save_message_error", session_id=session_id,
@@ -387,7 +397,7 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
                 status="blocked",
                 qa_score=None,
                 verdict="credit_paused",
-                result_summary=(natural_text or "Anthropic credits exhausted mid-task")[:500],
+                result_summary=(summary_text or "Anthropic credits exhausted mid-task")[:500],
                 thinking=("".join(think_parts))[:24000],
             )
             _dlog("runner_task_credit_paused", session_id=session_id, run_id=run_id,
@@ -399,6 +409,7 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
         score, worst = _eval_task_result(parsed) if parsed else (None, "safe")
         try:
             _save_task_message(session_id, natural_text, parsed,
+                                tool_trail=work_notes.rows(),
                                 web_search_sources=_runner_ws_sources)
         except Exception as smx:
             _dlog("runner_save_message_error", session_id=session_id,
@@ -407,7 +418,7 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
         is_answer = task.get("kind") == "answer"
         if parsed and worst == "blocked" and not is_answer:
             update_task(task_id, status="blocked", qa_score=score,
-                        verdict=worst, result_summary=natural_text[:500],
+                        verdict=worst, result_summary=summary_text[:500],
                         thinking=("".join(think_parts))[:24000])
             mark_pending_cancelled(session_id, run_id)
             _dlog("runner_task_blocked", session_id=session_id, run_id=run_id,
@@ -426,7 +437,7 @@ async def _execute_one_task(session_id: str, run_id: str, task: dict,
             verdict = worst or "safe"
         final_score = None if is_answer else score
         edit_summary = _extract_edit_summary(parsed) if parsed else ""
-        rsummary = natural_text[:500]
+        rsummary = summary_text[:500]
         if edit_summary:
             rsummary += "\nEdited:\n" + edit_summary
         update_task(task_id, status="done", qa_score=final_score,
