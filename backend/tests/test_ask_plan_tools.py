@@ -401,3 +401,88 @@ def test_file_images_ambiguous_name_never_picks_first_image():
         file_content_lookup={'x/a.png': url, 'y/a.png': url}, symbol_maps_by_name={},
         user_id='', session_id='', tool_round=0, requested_images=images)
     assert 'Ambiguous' in result[0] and not images.take()
+
+
+def test_correction_request_keeps_text_without_dumping_image():
+    from services.pipeline.file_context import _fetch_requested_files_context
+    result = _fetch_requested_files_context(
+        '<file_request>["a.png", "a.py"]</file_request>',
+        {'a.png': _png_upload(), 'a.py': 'answer = 42'})
+    assert len(result) < 400
+    assert 'a.png' in result and 'answer = 42' in result and 'base64,' not in result
+
+
+def test_offline_preview_excludes_image_and_preserves_following_text():
+    from services.offline.offline_pipeline import ask_file_block
+    text = ask_file_block([{'filename': 'a.png', 'file_type': 'image', 'content': _png_upload()},
+                           {'filename': 'notes.txt', 'content': 'important notes'}], None)
+    assert len(text) < 400
+    assert 'a.png' in text and 'important notes' in text and 'base64,' not in text
+
+
+@pytest.mark.asyncio
+async def test_edit_reread_does_not_repeat_image_in_text(monkeypatch):
+    from loop_harness import _run, _text_events
+    url = _png_upload()
+    files = [{'filename': 'assets/screen.png', 'id': 'im', 'file_type': 'image', 'content': url}]
+    rounds = [_text_events('<file_request>["screen.png"]</file_request>')]
+    rounds.extend(_text_events('Finished checking.') for _ in range(5))
+    client, _ = await _run(monkeypatch, 'Check the layout.', is_agent_task=True,
+                           session_files=files, rounds=rounds)
+    assert len(client.messages.calls) >= 2
+    msgs = client.messages.calls[1]['messages']
+    assert any(p.get('type') == 'image' and p['source']['data'] == url.split(',')[1]
+               for m in msgs if isinstance(m['content'], list) for p in m['content'])
+    count = json.dumps(msgs).count(url.split(',')[1])
+    assert count == 1
+
+
+@pytest.mark.asyncio
+async def test_offline_rewrite_does_not_send_or_save_an_image(monkeypatch):
+    from services.offline import offline_pipeline as op
+    from routers import session_files as api
+    sent, saves = [], []
+
+    async def stream(messages, **kwargs):
+        sent.append(len(str(messages)))
+        yield f'{op.FILE_REWRITE_START}\ntext\n{op.FILE_REWRITE_END}'
+
+    monkeypatch.setattr(op, 'get_offline_config', lambda: {'model': 'qwen2.5-coder:7b'})
+    monkeypatch.setattr(op, 'ollama_chat_stream', stream)
+    monkeypatch.setattr(api, '_update_session_file_impl', lambda *a: saves.append(a[1]) or {'ok': True})
+    events = await _collect(op.run_offline_stream(
+        session_files=[{'id': 'pic', 'filename': 'screen.png', 'file_type': 'image', 'content': _png_upload()}],
+        conversation_history=[], user_request='Update screen.png', mode='edit'))
+    assert (sent, saves) == ([], [])
+    assert 'image' in str(events).lower() and events[-1]['type'] == 'done'
+
+
+@pytest.mark.parametrize('action', ['edit', 'write'])
+def test_offline_text_tools_reject_session_images(action):
+    from services.offline import offline_tools as ot
+    url = 'data:image/png;base64,iVBORw0KGgo='
+    changes, lookup = {}, {'a.png': url}
+    kwargs = dict(mode='edit', file_content_lookup=lookup, repo_root='', changes_by_file=changes,
+                  session_files=[{'id': 'a', 'filename': 'a.png', 'file_type': 'image', 'content': url}])
+    if action == 'write':
+        note = ot._handle_write_file_call({'path': 'a.png', 'content': 'replacement'},
+                                          session_names={'a.png'}, new_file_proposals=[], **kwargs)
+    else:
+        note = ot._handle_edit_file_call({'path': 'a.png', 'old_string': 'png', 'new_string': 'jpg'}, **kwargs)
+    assert not changes and lookup['a.png'] == url and 'image' in note.lower()
+
+
+def test_untyped_image_is_not_previewed_or_searched_as_source():
+    from services.pipeline.file_context import _build_natural_file_context, _resolve_search_multifile
+    sf = {'filename': 'a.png', 'content': _png_upload()}
+    maps = {'a.png': (None, sf)}
+    preview = _build_natural_file_context([sf], maps, 'a.png', mark_shown=False)[0]
+    search = _resolve_search_multifile(['base64'], maps, {'a.png': sf['content']})
+    assert 'base64,' not in preview + search
+
+
+@pytest.mark.parametrize('source', ['/9j/ is a marker', 'data:image/png;base64,abc\nMore notes',
+                                    'const icon = "data:image/png;base64,abc";'])
+def test_text_with_an_image_reference_is_still_text(source):
+    from services.pipeline.file_requests import resolve_chat_file
+    assert resolve_chat_file('notes', {'notes': source})[1] == source

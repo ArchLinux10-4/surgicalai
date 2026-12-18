@@ -1165,6 +1165,10 @@ def search_file_version_history(session_id: str, filename: str, query: str = Non
             return {"found": True, "content": text}
 
         wants_diff = view_name == "diff" or compare_to not in (None, "")
+        from services.ask_file_images import image_payload
+        image_notice = {'found': False, 'message': (
+            'Image versions cannot be read, searched or compared as text. '
+            'Use the version list for metadata or request_file for the current attachment.')}
         has_version = version not in (None, "")
         if wants_diff:
             if not has_version:
@@ -1175,7 +1179,11 @@ def search_file_version_history(session_id: str, filename: str, query: str = Non
             if error:
                 return {"found": False, "message": error}
             left = vrows[index]
+            if image_payload(_history_row_get(left, 'content', 1)):
+                return image_notice
             if compare_to in (None, ""):
+                if image_payload(current):
+                    return image_notice
                 right_name = "the current file"
                 right_lines = (current or "").splitlines()
             else:
@@ -1188,6 +1196,8 @@ def search_file_version_history(session_id: str, filename: str, query: str = Non
                             f"Version {index + 1}, before '{label}', compared with itself "
                             f"has no differences."}
                 right = vrows[other]
+                if image_payload(_history_row_get(right, 'content', 1)):
+                    return image_notice
                 right_label = _history_row_get(right, "label", 3) or "Edit"
                 right_at = _history_row_get(right, "created_at", 4)
                 right_name = f"version {other + 1}, before '{right_label}' at {right_at}"
@@ -1207,6 +1217,8 @@ def search_file_version_history(session_id: str, filename: str, query: str = Non
             index = 0
 
         if index is not None:
+            if image_payload(_history_row_get(vrows[index], 'content', 1)):
+                return image_notice
             text, line_count, truncated = _history_version_text(vrows[index], index + 1)
             _d("agent_history_results", session_id=session_id, filename=filename,
                query=None, version=index + 1, lines=line_count, truncated=truncated)
@@ -1218,10 +1230,14 @@ def search_file_version_history(session_id: str, filename: str, query: str = Non
         max_matches = 5
         max_total_chars = 6000
         context_lines = 40
+        skipped_images = 0
         for number, row in enumerate(vrows, start=1):
             if len(matches) >= max_matches or total_chars >= max_total_chars:
                 break
             content = _history_row_get(row, "content", 1) or ""
+            if image_payload(content):
+                skipped_images += 1
+                continue
             label = _history_row_get(row, "label", 3)
             created_at = _history_row_get(row, "created_at", 4)
             lines = content.splitlines()
@@ -1240,15 +1256,19 @@ def search_file_version_history(session_id: str, filename: str, query: str = Non
                         f"```\n{snippet}\n```")
                     total_chars += len(matches[-1])
                     break  # one match per version keeps results small
+        if skipped_images == len(vrows):
+            return image_notice
         if not matches:
             _d("agent_history_query_no_match", session_id=session_id,
                filename=filename, query=query, versions_checked=len(vrows))
             return {"found": False, "message":
-                    f"Searched {len(vrows)} historical version(s) of "
+                    f"Searched {len(vrows) - skipped_images} historical version(s) of "
                     f"'{filename}' for \"{query}\" \u2014 no match found."}
         _d("agent_history_results", session_id=session_id, filename=filename,
            query=query, matches=len(matches),
            result_chars=sum(len(m) for m in matches))
+        if skipped_images:
+            matches[-1] += f'\nSkipped {skipped_images} image version(s) during text search.'
         return {"found": True, "matches": matches}
     except Exception as e:
         _d("agent_history_error", session_id=session_id, filename=filename,

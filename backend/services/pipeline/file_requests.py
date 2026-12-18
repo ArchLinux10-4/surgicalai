@@ -92,10 +92,17 @@ def _parse_filereq_content(raw: str) -> list:
         return _kept
 
 
-def resolve_chat_file(name: str, lookup: dict):
+def resolve_chat_file(name: str, lookup: dict, *, for_vision=False):
     """Return (filename, content, candidates). Exact name, then basename, then substring."""
+    def resolved(key, candidates):
+        from services.ask_file_images import image_payload
+        content = lookup[key]
+        if not for_vision and image_payload(content):
+            content = '[Image attachment; no source text. Use vision input if available.]'
+        return key, content, candidates
+
     if lookup.get(name):
-        return name, lookup[name], []
+        return resolved(name, [])
     low = name.lower()
     base = low.rsplit("/", 1)[-1]
     cands = [k for k in lookup if k.lower().rsplit("/", 1)[-1] == base]
@@ -104,7 +111,7 @@ def resolve_chat_file(name: str, lookup: dict):
         if k not in cands and (low in k.lower() or k.lower() in low)
     ]
     if cands and lookup.get(cands[0]):
-        return cands[0], lookup[cands[0]], cands
+        return resolved(cands[0], cands)
     return name, "", cands
 
 

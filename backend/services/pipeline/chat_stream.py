@@ -502,9 +502,10 @@ def _ask_plan_execute_tool_round(
         _before = len(tool_parts)
         fr_names = _parse_filereq_content(fr_match.group(1))
         for fr_fn in fr_names[:5]:
-            fr_fn, fr_content, fr_cands = resolve_chat_file(fr_fn, file_content_lookup)
+            from services.ask_file_images import image_payload
+            fr_fn, fr_content, fr_cands = resolve_chat_file(fr_fn, file_content_lookup, for_vision=True)
             sf = symbol_maps_by_name.get(fr_fn, (None, None))[1] or {}
-            if fr_content and (sf.get('file_type') == 'image' or fr_content.startswith('data:image/')):
+            if fr_content and image_payload(fr_content, sf):
                 if len(fr_cands) > 1:
                     tool_parts.append(f'Ambiguous image name; request an exact path: {fr_cands[:5]}')
                 elif requested_images is None:

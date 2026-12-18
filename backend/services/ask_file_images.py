@@ -1,6 +1,23 @@
 """Request-local vision parts for Ask/Plan file reads, never for tool text."""
 import base64
 import io
+import re
+
+
+def image_payload(content, file=None):
+    """Recognize stored images, not ordinary source containing inline icons."""
+    if (file or {}).get('file_type') == 'image':
+        return True
+    if not isinstance(content, str):
+        return False
+    header = content[:128].lower()
+    if header.startswith('data:image/') and ';base64,' in header:
+        return '\n' not in content.rstrip('\r\n')
+    # Legacy bare base64 in text-only lookups with no session metadata.
+    if content.startswith(('iVBORw0KGgo', '/9j/', 'R0lGODlh', 'R0lGODdh')) or (
+            content.startswith('UklGR') and content[12:16] == 'RUJQ'):
+        return len(content) >= 32 and bool(re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', content))
+    return False
 
 
 class RequestedImages:

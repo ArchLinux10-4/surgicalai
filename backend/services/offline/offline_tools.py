@@ -601,6 +601,9 @@ def _resolve_existing_file(
             fid = ""
             for sf in session_files or []:
                 if (sf.get("filename") or "") == key:
+                    from services.ask_file_images import image_payload
+                    if image_payload(content, sf):
+                        return None, None, None, 'Cannot edit an image attachment as text.'
                     fid = str(sf.get("id") or "")
                     break
             return key, content if content is not None else "", fid, None
@@ -690,6 +693,9 @@ def _handle_write_file_call(
             existing_name, existing_body = key, body if body is not None else ""
             for sf in session_files or []:
                 if (sf.get("filename") or "") == key:
+                    from services.ask_file_images import image_payload
+                    if image_payload(existing_body, sf):
+                        return 'Cannot overwrite an image attachment with text.'
                     file_id = str(sf.get("id") or "")
                     break
             break
