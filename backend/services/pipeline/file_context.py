@@ -1085,6 +1085,9 @@ def _build_natural_file_context(
             return (
                 f"FILE: {fname} [IMAGE — attached as vision block below]{_badge_suffix}\n"
             )
+        from services.ask_file_images import image_payload
+        if image_payload(content):
+            return f'FILE: {fname} [Image data, not source text. Reattach as an image for vision.]\n'
 
         if file_type in ("pdf", "csv", "excel", "text"):
             # Data files (csv/excel) are already row-capped (200 rows) in
@@ -1279,9 +1282,10 @@ def _resolve_search_multifile(
             # matching "FAQ" inside base64 noise). Grep is meaningless
             # against binary data — skip it here. Images remain fully
             # available via <file_request> for direct fetch by name.
-            if (_sf or {}).get("file_type") == "image":
-                continue
             file_content = file_content_lookup.get(fname, "")
+            from services.ask_file_images import image_payload
+            if image_payload(file_content, _sf):
+                continue
             if not file_content:
                 continue
             content_lines = file_content.splitlines()

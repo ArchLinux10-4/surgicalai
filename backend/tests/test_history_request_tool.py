@@ -119,6 +119,19 @@ def _seed_file(database, session_id, file_id, filename, content):
         conn.commit()
 
 
+@pytest.mark.parametrize('options', [{}, {'query': 'base64'}, {'view': 'diff', 'version': 1}])
+def test_image_history_does_not_return_encoded_pixels(isolated_db, options):
+    database, api = isolated_db
+    sid, fid = 'history-image-' + str(len(options)), 'image-id-' + str(len(options))
+    url = 'data:image/png;base64,' + 'A' * 100000
+    _seed_file(database, sid, fid, 'photo.png', url)
+    api.update_session_file(sid, fid, {'content': url + 'BBBB', 'label': 'Change'}, request=fake_request())
+    result = api.search_file_version_history(sid, 'photo.png', **options)
+    assert len(str(result)) < 500
+    assert 'image' in str(result).lower() and 'base64,' not in str(result)
+    assert api.search_file_version_history(sid, 'photo.png', view='list')['found']
+
+
 def test_no_history_returns_clear_not_found_message(isolated_db):
     """A file that was never edited has no rows in session_file_versions —
     must return found=False with a clear message, not crash or return junk."""

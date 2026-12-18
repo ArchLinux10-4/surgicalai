@@ -306,3 +306,183 @@ async def test_ask_plan_claude_plans_request_records_a_row_with_hits(monkeypatch
     assert len(starts) == 1 and starts[0]["kind"] == "plans"
     assert len(ends) == 1 and ends[0]["id"] == starts[0]["id"]
     assert ends[0]["plans"][0]["id"] == _PLAN_ID
+
+
+def _png_upload():
+    # Valid synthetic PNG; match the incident's 1,873,810-character wrapped file.
+    import base64
+    import io
+    from PIL import Image, PngImagePlugin
+
+    def encode(padding):
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text('fixture', 'x' * padding)
+        out = io.BytesIO()
+        Image.new('RGB', (64, 64), 'blue').save(out, format='PNG', pnginfo=meta)
+        return out.getvalue()
+
+    data = encode(1_405_293 - len(encode(0)))
+    return 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['plan', 'ask'])
+async def test_native_requested_screenshot_is_vision_not_tool_text(monkeypatch, mode):
+    from types import SimpleNamespace as NS
+
+    name = 'Screenshot 2026-12-18 at 1.00.04\u202fPM.png'
+    url = _png_upload()
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs['input'])
+        item = (NS(type='function_call', name='request_file', call_id='call_1',
+                   arguments=json.dumps({'filenames': [name]})) if len(calls) == 1 else
+                NS(type='message', content=[NS(type='output_text', text='Final answer')]))
+        return NS(id='resp_1', output=[item], status='completed', incomplete_details=None)
+
+    client = NS(responses=NS(create=create))
+    monkeypatch.setattr(pipeline, '_get_client_for_model', lambda *a, **kw: client)
+    events = await _collect(pipeline.run_chat_stream(
+        messages=[{'role': 'user', 'content': 'Inspect the screenshot'}],
+        model='gpt-6.2-sol', mode=mode, session_id='image-replay',
+        session_files=[{'filename': name, 'content': url, 'file_type': 'image'}]))
+    assert len(calls) == 2
+    assert 'base64,' not in json.dumps(calls[0]) + json.dumps(events)
+    wire = calls[1]
+    result, = [m for m in wire if m.get('type') == 'function_call_output']
+    assert result['call_id'] == 'call_1'
+    size = len(result['output'])
+    assert size < 200
+    assert name in result['output']
+    assert [p['image_url'] for m in wire if isinstance(m.get('content'), list)
+            for p in m['content'] if p['type'] == 'input_image'] == [url]
+    assert json.dumps(wire).count('base64,') == 1
+    assert any(e.get('content') == 'Final answer' for e in events)
+
+
+@pytest.mark.asyncio
+async def test_claude_mixed_file_request_no_duplicate_or_unrequested_pixels(monkeypatch):
+    url = _png_upload()
+    client = _FakeClient([
+        _text_events('<file_request>["a.png", "a.py", "bad.png"]</file_request>'),
+        _text_events('<file_request>["a.png"]</file_request>'),
+        _text_events('Done.'),
+    ])
+    monkeypatch.setattr(pipeline, '_get_anthropic_key', lambda user_id='': 'fake-key')
+    monkeypatch.setattr(pipeline, 'AsyncAnthropic', lambda api_key: client)
+    monkeypatch.setattr(pipeline, '_get_thinking_kwargs', lambda *a, **kw: {})
+    monkeypatch.setattr(pipeline, '_get_effort_kwargs', lambda *a, **kw: {})
+    events = await _collect(pipeline.run_chat_stream(
+        messages=[{'role': 'user', 'content': 'Read the files'}],
+        model='claude-fake-model', mode='plan', session_id='img-claude', session_files=[
+            {'filename': 'a.png', 'file_type': 'image', 'content': url},
+            {'filename': 'other.png', 'file_type': 'image', 'content': url},
+            {'filename': 'bad.png', 'file_type': 'image', 'content': 'data:image/png;base64,INVALID'},
+            {'filename': 'a.py', 'content': 'x = 123'},
+        ]))
+    assert len(client.messages.calls) == 3
+    msgs = client.messages.calls[-1]['messages']
+    blocks = [p for m in msgs if isinstance(m['content'], list) for p in m['content']]
+    images = [p['source'] for p in blocks if p['type'] == 'image']
+    assert images == [{'type': 'base64', 'media_type': 'image/png', 'data': url.split(',')[1]}]
+    text = json.dumps(msgs)
+    assert 'x = 123' in text and 'unreadable' in text and 'already attached' in text
+    assert 'INVALID' not in text and 'base64,' not in json.dumps(events)
+
+
+def test_file_images_ambiguous_name_never_picks_first_image():
+    from services.ask_file_images import RequestedImages
+    from services.pipeline.chat_stream import _ask_plan_execute_tool_round
+    images = RequestedImages()
+    url = _png_upload()
+    result = _ask_plan_execute_tool_round(
+        sr_match=None, gr_match=None, fr_match=types.SimpleNamespace(group=lambda ix: '["a.png"]'),
+        file_content_lookup={'x/a.png': url, 'y/a.png': url}, symbol_maps_by_name={},
+        user_id='', session_id='', tool_round=0, requested_images=images)
+    assert 'Ambiguous' in result[0] and not images.take()
+
+
+def test_correction_request_keeps_text_without_dumping_image():
+    from services.pipeline.file_context import _fetch_requested_files_context
+    result = _fetch_requested_files_context(
+        '<file_request>["a.png", "a.py"]</file_request>',
+        {'a.png': _png_upload(), 'a.py': 'answer = 42'})
+    assert len(result) < 400
+    assert 'a.png' in result and 'answer = 42' in result and 'base64,' not in result
+
+
+def test_offline_preview_excludes_image_and_preserves_following_text():
+    from services.offline.offline_pipeline import ask_file_block
+    text = ask_file_block([{'filename': 'a.png', 'file_type': 'image', 'content': _png_upload()},
+                           {'filename': 'notes.txt', 'content': 'important notes'}], None)
+    assert len(text) < 400
+    assert 'a.png' in text and 'important notes' in text and 'base64,' not in text
+
+
+@pytest.mark.asyncio
+async def test_edit_reread_does_not_repeat_image_in_text(monkeypatch):
+    from loop_harness import _run, _text_events
+    url = _png_upload()
+    files = [{'filename': 'assets/screen.png', 'id': 'im', 'file_type': 'image', 'content': url}]
+    rounds = [_text_events('<file_request>["screen.png"]</file_request>')]
+    rounds.extend(_text_events('Finished checking.') for _ in range(5))
+    client, _ = await _run(monkeypatch, 'Check the layout.', is_agent_task=True,
+                           session_files=files, rounds=rounds)
+    assert len(client.messages.calls) >= 2
+    msgs = client.messages.calls[1]['messages']
+    assert any(p.get('type') == 'image' and p['source']['data'] == url.split(',')[1]
+               for m in msgs if isinstance(m['content'], list) for p in m['content'])
+    count = json.dumps(msgs).count(url.split(',')[1])
+    assert count == 1
+
+
+@pytest.mark.asyncio
+async def test_offline_rewrite_does_not_send_or_save_an_image(monkeypatch):
+    from services.offline import offline_pipeline as op
+    from routers import session_files as api
+    sent, saves = [], []
+
+    async def stream(messages, **kwargs):
+        sent.append(len(str(messages)))
+        yield f'{op.FILE_REWRITE_START}\ntext\n{op.FILE_REWRITE_END}'
+
+    monkeypatch.setattr(op, 'get_offline_config', lambda: {'model': 'qwen2.5-coder:7b'})
+    monkeypatch.setattr(op, 'ollama_chat_stream', stream)
+    monkeypatch.setattr(api, '_update_session_file_impl', lambda *a: saves.append(a[1]) or {'ok': True})
+    events = await _collect(op.run_offline_stream(
+        session_files=[{'id': 'pic', 'filename': 'screen.png', 'file_type': 'image', 'content': _png_upload()}],
+        conversation_history=[], user_request='Update screen.png', mode='edit'))
+    assert (sent, saves) == ([], [])
+    assert 'image' in str(events).lower() and events[-1]['type'] == 'done'
+
+
+@pytest.mark.parametrize('action', ['edit', 'write'])
+def test_offline_text_tools_reject_session_images(action):
+    from services.offline import offline_tools as ot
+    url = 'data:image/png;base64,iVBORw0KGgo='
+    changes, lookup = {}, {'a.png': url}
+    kwargs = dict(mode='edit', file_content_lookup=lookup, repo_root='', changes_by_file=changes,
+                  session_files=[{'id': 'a', 'filename': 'a.png', 'file_type': 'image', 'content': url}])
+    if action == 'write':
+        note = ot._handle_write_file_call({'path': 'a.png', 'content': 'replacement'},
+                                          session_names={'a.png'}, new_file_proposals=[], **kwargs)
+    else:
+        note = ot._handle_edit_file_call({'path': 'a.png', 'old_string': 'png', 'new_string': 'jpg'}, **kwargs)
+    assert not changes and lookup['a.png'] == url and 'image' in note.lower()
+
+
+def test_untyped_image_is_not_previewed_or_searched_as_source():
+    from services.pipeline.file_context import _build_natural_file_context, _resolve_search_multifile
+    sf = {'filename': 'a.png', 'content': _png_upload()}
+    maps = {'a.png': (None, sf)}
+    preview = _build_natural_file_context([sf], maps, 'a.png', mark_shown=False)[0]
+    search = _resolve_search_multifile(['base64'], maps, {'a.png': sf['content']})
+    assert 'base64,' not in preview + search
+
+
+@pytest.mark.parametrize('source', ['/9j/ is a marker', 'data:image/png;base64,abc\nMore notes',
+                                    'const icon = "data:image/png;base64,abc";'])
+def test_text_with_an_image_reference_is_still_text(source):
+    from services.pipeline.file_requests import resolve_chat_file
+    assert resolve_chat_file('notes', {'notes': source})[1] == source

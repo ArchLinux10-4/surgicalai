@@ -136,11 +136,15 @@ def _append_history_window(
 
 
 def _files_full_block(session_files: list) -> str:
+    from services.ask_file_images import image_payload
     file_parts = []
     total_chars = 0
     for f in session_files:
         fname = f.get("filename", "file")
         content = f.get("content", "")
+        if image_payload(content, f):
+            file_parts.append(f'--- {fname} --- (image unavailable in this text-only preview)')
+            continue
         if total_chars + len(content) > _PLAIN_CHAT_FILE_MAX_CHARS:
             remaining = max(0, _PLAIN_CHAT_FILE_MAX_CHARS - total_chars)
             if remaining > 200:
@@ -161,6 +165,9 @@ def ask_file_block(session_files: list | None, file_content: str | None) -> str:
         block = _files_full_block(session_files)
         return f"Attached files:\n\n{block}" if block else ""
     text = file_content or ""
+    from services.ask_file_images import image_payload
+    if image_payload(text):
+        return 'Image unavailable in this text-only preview.'
     if not text.strip():
         return ""
     if len(text) > _PLAIN_CHAT_FILE_MAX_CHARS:
@@ -329,6 +336,12 @@ async def _run_offline_edit(
 ) -> AsyncIterator[str]:
     filename = target_file.get("filename", "file")
     content = target_file.get("content", "")
+    from services.ask_file_images import image_payload
+    if image_payload(content, target_file):
+        yield _sse({'type': 'chat', 'content': (
+            f'`{filename}` is an image. Offline text editing cannot rewrite it. '
+            'No changes were made. Name the text file you want to edit.')})
+        return
 
     yield _sse({
         "type": "progress",

@@ -174,6 +174,7 @@ def _dispatch_context_request(
     session_id: str,
     tool_round: int,
     activity=None,
+    requested_images=None,
 ) -> str:
     """Route a translated native context request through the existing,
     unmodified ``_ask_plan_execute_tool_round`` via a duck-typed match.
@@ -202,6 +203,7 @@ def _dispatch_context_request(
         file_content_lookup=file_content_lookup,
         user_id=user_id, session_id=session_id, tool_round=tool_round,
         **({"activity": activity} if activity is not None else {}),
+        **({"requested_images": requested_images} if requested_images is not None and fr_match else {}),
     )
     return "\n\n".join(tool_parts) if tool_parts else (
         f"No result for this {tag_kind} request."
@@ -264,6 +266,7 @@ async def run_grok_ask_plan_native_stream(
     web_search_sources: Optional[list] = None,
     client_inbox=None,
     steer_inbox=None,
+    requested_images=None,
 ):
     """Native-tool-calling Ask/Plan loop for Grok. Yields raw SSE strings.
 
@@ -894,6 +897,7 @@ async def run_grok_ask_plan_native_stream(
                     context_result = await asyncio.to_thread(
                         _dispatch_context_request,
                         tag_kind, body, execute_tool_round_fn=execute_tool_round_fn,
+                        requested_images=requested_images,
                         symbol_maps_by_name=symbol_maps_by_name,
                         file_content_lookup=file_content_lookup,
                         user_id=user_id, session_id=session_id, tool_round=tool_round,
@@ -914,6 +918,10 @@ async def run_grok_ask_plan_native_stream(
                 session_id=session_id, user_id=user_id,
             )
             messages.extend(followup)
+            # Keep tool-call/output pairs contiguous. Deliver pixels in the same
+            # user vision channel as browser captures, never in function output.
+            if requested_images is not None and (parts := requested_images.take()):
+                messages.append({"role": "user", "content": parts})
             if _pending_vision_b64:
                 messages.append({"role": "user", "content": [
                     {"type": "text", "text": "Screenshot attached."},
