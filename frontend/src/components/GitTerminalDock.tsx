@@ -60,7 +60,7 @@ export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
       )}
       <button
         type="button"
-        className="flex w-full items-center gap-2 px-3 py-1 text-left text-[11px] text-muted"
+        className="flex w-full items-center gap-2 px-3 py-1 text-left text-[11px] text-[#9aa4ae]"
         onClick={() => setOpen(v => !v)}
       >
         <span>{open ? '▾' : '▸'}</span>
@@ -111,7 +111,7 @@ export function GitTerminalDock({ compact = false }: { compact?: boolean }) {
                 Retry
               </button>
             )}
-            {result.next && <span className="w-full text-muted">{result.next.split('\n')[0]}</span>}
+            {result.next && <span className="w-full text-[#9aa4ae]">{result.next.split('\n')[0]}</span>}
           </div>
         )}
         {latest && !steps.length && (

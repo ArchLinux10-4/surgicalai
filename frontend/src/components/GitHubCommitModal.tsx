@@ -124,7 +124,7 @@ export function GitHubCommitModal({ sessionFiles, onClose, onSuccess }: GitHubCo
         <div className="flex items-center justify-between px-5 py-4 border-b border-border">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-gray-800 border border-border flex items-center justify-center">
-              <GitHub sx={{ fontSize: 15 }} className="text-ink" />
+              <GitHub sx={{ fontSize: 15 }} className="text-gray-200" />
             </div>
             <div>
               <h2 className="text-[15px] font-bold text-ink">Push to GitHub</h2>

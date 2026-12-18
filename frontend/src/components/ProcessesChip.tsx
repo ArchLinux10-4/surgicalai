@@ -62,21 +62,21 @@ export function ProcessesChip({ sessionId, variant }: { sessionId: string | null
         <span className="text-muted">{rows.length || (pending ? 1 : 0)}</span>
       </button>
       {open && (
-        <div className="absolute bottom-full mb-2 right-0 w-[min(92vw,420px)] rounded-xl border border-white/10 bg-[#0c1014] shadow-xl z-50 p-2 text-xs">
+        <div className="absolute bottom-full mb-2 right-0 w-[min(92vw,420px)] rounded-xl border border-white/10 bg-[#0c1014] shadow-xl z-50 p-2 text-xs text-[#e6edf3]">
           {rows.map((p: AgentProcessRow) => (
             <div key={p.id} className="border-b border-white/5 py-2 last:border-0">
               <button type="button" className="w-full text-left flex items-center gap-2" onClick={() => setExpanded(expanded === p.id ? null : p.id)}>
                 <span className="font-mono truncate flex-1">#{p.seq_no} {p.name || p.command}</span>
-                <span className="text-muted">{processStatusLabel(p)}</span>
+                <span className="text-[#9aa4ae]">{processStatusLabel(p)}</span>
               </button>
               <div className="mt-1 flex gap-2 flex-wrap">
                 {(p.urls || []).slice(0, 1).map(u => (
                   <a key={u} href={u} target="_blank" rel="noreferrer" className="text-accent">Open</a>
                 ))}
-                <button type="button" className="text-muted hover:text-ink" onClick={() => void stop(p.id).then(() => refresh(sessionId))}>Stop</button>
-                <button type="button" className="text-muted hover:text-ink" onClick={() => setGitFollowup(buildProcessQuestion(p))}>Ask agent</button>
+                <button type="button" className="text-[#9aa4ae] hover:text-[#e6edf3]" onClick={() => void stop(p.id).then(() => refresh(sessionId))}>Stop</button>
+                <button type="button" className="text-[#9aa4ae] hover:text-[#e6edf3]" onClick={() => setGitFollowup(buildProcessQuestion(p))}>Ask agent</button>
                 {p.status !== 'running' && (
-                  <button type="button" className="text-muted hover:text-ink" onClick={() => void clear(p.id).then(() => refresh(sessionId))}>Clear</button>
+                  <button type="button" className="text-[#9aa4ae] hover:text-[#e6edf3]" onClick={() => void clear(p.id).then(() => refresh(sessionId))}>Clear</button>
                 )}
               </div>
               {expanded === p.id && (
