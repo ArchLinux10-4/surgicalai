@@ -37,13 +37,14 @@ TOOL_EDIT_FILE = "edit_file"
 _OFFLINE_WRITE_TOOLS = frozenset({TOOL_WRITE_FILE, TOOL_EDIT_FILE})
 from services.offline.offline_client import (
     DEFAULT_KEEP_ALIVE,
-    DEFAULT_NUM_CTX,
     OfflineModelError,
+    effective_num_ctx,
     get_offline_config,
     ollama_connect_url,
     ollama_request_options,
+    protect_system_prompt,
 )
-from database import get_setting
+from services.offline.ollama_models import sampling_options
 
 MAX_ROUNDS = 12
 DEADLINE_S = 600
@@ -843,12 +844,13 @@ async def _plain_ollama_answer(
     model: str,
     base_url: str,
 ) -> AsyncIterator[str]:
+    sample = {**(sampling_options(model) or QWEN_LOCAL_SAMPLING), "num_predict": 8192}
     payload = {
         "model": model,
-        "messages": to_ollama_messages(messages),
+        "messages": to_ollama_messages(protect_system_prompt(messages, effective_num_ctx(model))),
         "stream": True,
         "keep_alive": DEFAULT_KEEP_ALIVE,
-        **ollama_request_options(model, {**QWEN_LOCAL_SAMPLING, "num_predict": 8192}),
+        **ollama_request_options(model, sample),
     }
     round_text = ""
     thinking_text = ""
@@ -880,7 +882,7 @@ async def run_local_tool_loop(
     cfg = get_offline_config()
     model = cfg["model"]
     base_url = cfg["base_url"]
-    num_ctx = int(get_setting("ollama_num_ctx", str(DEFAULT_NUM_CTX)) or DEFAULT_NUM_CTX)
+    num_ctx = effective_num_ctx(model)
 
     repo_enabled = False
     git_enabled = False
@@ -984,12 +986,14 @@ async def run_local_tool_loop(
             if tool_round > 0:
                 yield _sse({"type": "progress", "content": f"Continuing… round {tool_round + 1}"})
 
+            messages = protect_system_prompt(messages, num_ctx)
+            sample = {**(sampling_options(model) or QWEN_LOCAL_SAMPLING), "num_predict": 8192}
             payload = {
                 "model": model,
                 "messages": to_ollama_messages(messages),
                 "stream": True,
                 "keep_alive": DEFAULT_KEEP_ALIVE,
-                **ollama_request_options(model, {**QWEN_LOCAL_SAMPLING, "num_predict": 8192}),
+                **ollama_request_options(model, sample),
             }
             if tools and not drop_tools:
                 payload["tools"] = tools

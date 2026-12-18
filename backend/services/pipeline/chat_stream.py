@@ -2,7 +2,6 @@
 
 import os as _os
 import asyncio
-import httpx
 import json
 import re
 import time
@@ -1674,57 +1673,40 @@ async def run_chat_stream(
                 if delta.content:
                     yield f"data: {json.dumps({'type': 'token', 'content': delta.content})}\n\n"
         elif _should_use_ollama(chat_model):
-            # ── Ollama streaming with <think> tag parsing for reasoning models ──
-            from services.offline.offline_client import ollama_connect_url
-            base_url = ollama_connect_url(get_setting("ollama_base_url", "http://localhost:11434"))
+            # Ask/Plan on Ollama. Transport, keep_alive, and sampling live in
+            # services.offline. This branch only forwards the same SSE events.
+            from services.offline.offline_client import iter_ollama_chat_chunks
             ollama_model = chat_model.replace("ollama:", "") if chat_model.startswith("ollama:") else get_setting("ollama_model", "qwen2.5-coder:7b")
             in_thinking = False
             _last_ollama = None
-            from services.offline.offline_client import ollama_request_options
-            with httpx.stream(
-                "POST",
-                f"{base_url}/api/chat",
-                json={
-                    "model": ollama_model,
-                    "messages": all_messages,
-                    "stream": True,
-                    **ollama_request_options(ollama_model),
-                },
-                timeout=120,
-            ) as resp:
-                for line in resp.iter_lines():
-                    if line:
-                        try:
-                            data = json.loads(line)
-                            _last_ollama = data
-                            token = data.get("message", {}).get("content", "")
-                            while token:
-                                if not in_thinking:
-                                    ts = token.find("<think>")
-                                    if ts != -1:
-                                        before = token[:ts]
-                                        if before:
-                                            yield f"data: {json.dumps({'type': 'token', 'content': before})}\n\n"
-                                        yield sse({"type": "thinking_start", "content": ""})
-                                        in_thinking = True
-                                        token = token[ts + 7:]
-                                    else:
-                                        yield f"data: {json.dumps({'type': 'token', 'content': token})}\n\n"
-                                        token = ""
-                                else:
-                                    te = token.find("</think>")
-                                    if te != -1:
-                                        tc = token[:te]
-                                        if tc:
-                                            yield sse({"type": "thinking", "content": tc})
-                                        yield sse({"type": "thinking_end", "content": ""})
-                                        in_thinking = False
-                                        token = token[te + 8:]
-                                    else:
-                                        yield sse({"type": "thinking", "content": token})
-                                        token = ""
-                        except Exception:
-                            pass
+            async for data in iter_ollama_chat_chunks(all_messages, ollama_model):
+                _last_ollama = data
+                token = (data.get("message") or {}).get("content", "") or ""
+                while token:
+                    if not in_thinking:
+                        ts = token.find("<think>")
+                        if ts != -1:
+                            before = token[:ts]
+                            if before:
+                                yield f"data: {json.dumps({'type': 'token', 'content': before})}\n\n"
+                            yield sse({"type": "thinking_start", "content": ""})
+                            in_thinking = True
+                            token = token[ts + 7:]
+                        else:
+                            yield f"data: {json.dumps({'type': 'token', 'content': token})}\n\n"
+                            token = ""
+                    else:
+                        te = token.find("</think>")
+                        if te != -1:
+                            tc = token[:te]
+                            if tc:
+                                yield sse({"type": "thinking", "content": tc})
+                            yield sse({"type": "thinking_end", "content": ""})
+                            in_thinking = False
+                            token = token[te + 8:]
+                        else:
+                            yield sse({"type": "thinking", "content": token})
+                            token = ""
             if in_thinking:
                 yield sse({"type": "thinking_end", "content": ""})
             _record_ollama_stream_usage(_last_ollama, chat_model)

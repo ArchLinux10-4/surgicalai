@@ -1,4 +1,5 @@
 import { refreshInBackground } from '../lib/folderFiles'
+import { isOfflineSettings } from '../lib/offlineMode'
 import React, { useState, useRef, useEffect, useCallback, useMemo, Component } from 'react'
 import { useAppStore, type BrowserShot, type PickedElementRef, type LiveEditCardState } from '../stores/appStore'
 import { api, type SteerStream } from '../api/client'
@@ -1207,17 +1208,10 @@ export function ChatPanel() {
     })
   }
 
-  // ── Offline (Ollama/Qwen) mode gating ──────────────────────────────────
-  // Mirror of backend _should_use_ollama: a local "ollama:" model, OR
-  // ollama_enabled with no cloud OpenAI key. Offline runs on a 7B local
-  // model that can only do plain chat + whole-file rewrite, so we expose
-  // just Ask + Edit and hide Plan + Agent. The backend enforces the same
-  // guard structurally — this is the honest UI mirror. We never mutate the
-  // user's stored preference, so their cloud choice returns when a key is added.
-  const isOffline = !!(
-    settings?.architect_model?.startsWith('ollama:') ||
-    (settings?.ollama_enabled && !settings?.openai_api_key_set)
-  )
+  // Same rule as backend _should_use_ollama: an ollama: model, or
+  // ollama_enabled (even when a cloud key is also saved). Plan and Agent
+  // stay hidden in that case because the backend sends the turn to Ollama.
+  const isOffline = isOfflineSettings(settings)
   const availableModes: ChatMode[] = isOffline ? ['edit', 'ask'] : CHAT_MODES
   const effectiveMode: ChatMode = isOffline
     ? (chatMode === 'agent' ? 'edit' : chatMode === 'plan' ? 'ask' : chatMode)

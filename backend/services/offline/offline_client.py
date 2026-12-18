@@ -29,6 +29,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from database import get_setting
+from .ollama_models import catalog_num_ctx, model_supports_think, sampling_options
 
 # Conservative defaults — override via Settings.
 DEFAULT_MODEL = "qwen2.5-coder:7b"
@@ -141,13 +142,100 @@ def get_offline_config() -> dict:
 
 
 def _request_extras(model: str) -> dict:
-    return {"think": False} if "qwen3" in (model or "").lower() else {}
+    return {"think": False} if model_supports_think(model) else {}
+
+
+def effective_num_ctx(model: str) -> int:
+    """Catalog context when the user has not changed ollama_num_ctx, else the setting."""
+    setting = int(get_setting("ollama_num_ctx", str(DEFAULT_NUM_CTX)) or DEFAULT_NUM_CTX)
+    pinned = catalog_num_ctx(model)
+    if pinned and setting == DEFAULT_NUM_CTX:
+        return pinned
+    return setting
 
 
 def ollama_request_options(model: str, options: Optional[dict] = None) -> dict:
-    """num_ctx always, think false for qwen3 names. For calls outside this package."""
-    ctx = int(get_setting("ollama_num_ctx", str(DEFAULT_NUM_CTX)) or DEFAULT_NUM_CTX)
+    """num_ctx always. think:false only for models that accept it."""
+    ctx = effective_num_ctx(model)
     return {"options": {**(options or {}), "num_ctx": ctx}, **_request_extras(model)}
+
+
+_TRUNC_NOTE = "\n... [truncated to fit context]"
+_SYSTEM_FLOOR_CHARS = 4000
+_TOOL_RESULT_FLOOR_CHARS = 1200
+
+
+def protect_system_prompt(messages: list, num_ctx: int) -> list:
+    """Keep the opening instructions when a request would overflow num_ctx.
+
+    On overflow the Ollama runner drops tokens from the front of the prompt,
+    which cuts the system instructions. Trim in this order, only while over
+    budget, and stop as soon as it fits:
+
+    1. Drop the oldest whole turns before the current user message. A turn
+       runs up to the next user message, so a tool call is never separated
+       from its result.
+    2. Shorten tool results from the current turn, oldest first.
+    3. Cut the tail of the system prompt (attached files, memory) and the
+       newest tool result, never below a floor that keeps the instructions.
+
+    The current user message (the request) is never changed. Returns copies;
+    the caller's list is not mutated.
+    """
+    if not messages:
+        return messages
+    ctx = int(num_ctx or 0)
+    msgs = [dict(m) for m in messages]
+    if ctx <= 0:
+        return msgs
+    budget = max(512, int(ctx * 4 * 0.75))
+
+    def size(m: dict) -> int:
+        return len(str(m.get("content") or ""))
+
+    def total() -> int:
+        return sum(size(m) for m in msgs)
+
+    if total() <= budget:
+        return msgs
+
+    has_system = msgs[0].get("role") == "system"
+    anchor = max(
+        (i for i, m in enumerate(msgs) if m.get("role") == "user"),
+        default=len(msgs) - 1,
+    )
+
+    start = 1 if has_system else 0
+    while total() > budget and start < anchor:
+        end = start + 1
+        while end < anchor and msgs[end].get("role") != "user":
+            end += 1
+        del msgs[start:end]
+        anchor -= end - start
+
+    tool_idx = [i for i in range(anchor + 1, len(msgs)) if msgs[i].get("role") == "tool"]
+    for i in tool_idx[:-1]:
+        if total() <= budget:
+            break
+        content = str(msgs[i].get("content") or "")
+        if len(content) > _TOOL_RESULT_FLOOR_CHARS:
+            msgs[i]["content"] = content[:_TOOL_RESULT_FLOOR_CHARS] + _TRUNC_NOTE
+
+    overflow = total() - budget
+    if overflow <= 0:
+        return msgs
+    cuttable = ([0] if has_system else []) + tool_idx[-1:]
+    for i in sorted(cuttable, key=lambda n: size(msgs[n]), reverse=True):
+        if overflow <= 0:
+            break
+        content = str(msgs[i].get("content") or "")
+        floor = _SYSTEM_FLOOR_CHARS if i == 0 and has_system else _TOOL_RESULT_FLOOR_CHARS
+        cut = min(overflow, max(0, len(content) - floor))
+        if cut <= 0:
+            continue
+        msgs[i]["content"] = content[: len(content) - cut] + _TRUNC_NOTE
+        overflow -= cut
+    return msgs
 
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?<\/think>\s*", re.DOTALL)
@@ -246,19 +334,18 @@ async def ollama_chat_once(
     """
     cfg = get_offline_config()
     predict_budget = num_predict or _size_aware_num_predict(input_chars_for_sizing)
+    # Rewrite and chat calls keep the sampling they always had (temperature only).
+    # Catalog sampling includes a presence penalty that would hurt code fidelity.
+    opts = {"temperature": temperature, "num_predict": predict_budget}
+    safe = protect_system_prompt(messages, effective_num_ctx(cfg["model"]))
 
     payload = {
         "model": cfg["model"],
-        "messages": messages,
+        "messages": safe,
         "stream": False,
         "keep_alive": DEFAULT_KEEP_ALIVE,
-        "options": {
-            "temperature": temperature,
-            "num_ctx": cfg["num_ctx"],
-            "num_predict": predict_budget,
-        },
+        **ollama_request_options(cfg["model"], opts),
     }
-    payload.update(_request_extras(cfg["model"]))
 
     last_err = None
     for attempt in range(MAX_RETRIES + 1):
@@ -304,6 +391,7 @@ async def ollama_chat_stream(
     input_chars_for_sizing: int = 2000,
     num_predict: Optional[int] = None,
     temperature: float = 0.2,
+    status: Optional[dict] = None,
 ) -> AsyncIterator[str]:
     """
     Streaming call. Yields raw content deltas (already stripped of template
@@ -313,19 +401,16 @@ async def ollama_chat_stream(
     """
     cfg = get_offline_config()
     predict_budget = num_predict or _size_aware_num_predict(input_chars_for_sizing)
+    opts = {"temperature": temperature, "num_predict": predict_budget}
+    safe = protect_system_prompt(messages, effective_num_ctx(cfg["model"]))
 
     payload = {
         "model": cfg["model"],
-        "messages": messages,
+        "messages": safe,
         "stream": True,
         "keep_alive": DEFAULT_KEEP_ALIVE,
-        "options": {
-            "temperature": temperature,
-            "num_ctx": cfg["num_ctx"],
-            "num_predict": predict_budget,
-        },
+        **ollama_request_options(cfg["model"], opts),
     }
-    payload.update(_request_extras(cfg["model"]))
 
     import json as _json
 
@@ -349,6 +434,8 @@ async def ollama_chat_stream(
                         if cleaned:
                             yield cleaned
                     if chunk.get("done"):
+                        if status is not None:
+                            status["truncated"] = chunk.get("done_reason") == "length"
                         tail = strip.flush()
                         if tail:
                             yield tail
@@ -359,6 +446,49 @@ async def ollama_chat_stream(
     except (httpx.TimeoutException, httpx.ConnectError) as e:
         raise OfflineModelError(
             f"Ollama did not respond within {REQUEST_TIMEOUT_S}s at {cfg['base_url']}. "
+            "Check that Ollama is running and the model is loaded."
+        ) from e
+    except httpx.HTTPStatusError as e:
+        raise OfflineModelError(
+            f"Ollama returned {e.response.status_code}: {e.response.text[:300]}"
+        ) from e
+
+
+async def iter_ollama_chat_chunks(messages: list, model: str) -> AsyncIterator[dict]:
+    """Ask/Plan Ollama stream. Async, keep_alive, per-model sampling, raw chunks.
+
+    Yields each /api/chat JSON object so the caller can keep <think> events.
+    Does not set num_predict: Ask answers use the model's own length.
+    """
+    base_url = ollama_connect_url(get_setting("ollama_base_url", DEFAULT_BASE_URL))
+    ctx = effective_num_ctx(model)
+    safe = protect_system_prompt(messages, ctx)
+    sample = sampling_options(model)
+    payload = {
+        "model": model,
+        "messages": safe,
+        "stream": True,
+        "keep_alive": DEFAULT_KEEP_ALIVE,
+        **ollama_request_options(model, sample or None),
+    }
+    import json as _json
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(REQUEST_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
+        ) as client:
+            async with client.stream("POST", f"{base_url}/api/chat", json=payload) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line:
+                        continue
+                    try:
+                        yield _json.loads(line)
+                    except ValueError:
+                        continue
+    except (httpx.TimeoutException, httpx.ConnectError) as e:
+        raise OfflineModelError(
+            f"Ollama did not respond within {REQUEST_TIMEOUT_S}s at {base_url}. "
             "Check that Ollama is running and the model is loaded."
         ) from e
     except httpx.HTTPStatusError as e:

@@ -1,17 +1,17 @@
 # Offline Mode (Qwen2.5-Coder:7b via Ollama)
 
 ## Why this is a separate codebase
-This package (`backend/services/offline/`) does not import from or modify
-`services.pipeline`'s Claude/OpenAI logic. The only touchpoint outside this
-folder is a single dispatch check in `backend/routers/chat.py`'s `/smart-stream`
-handler, gated behind `_should_use_ollama()` (an existing, unmodified helper
-in `pipeline.py`). If offline mode is off or a cloud key exists, the exact
-original Claude/GPT code path runs unchanged.
+This package (`backend/services/offline/`) does not change Claude, GPT, Grok,
+or Gemini request bodies. Ask/Plan on Ollama is the one shared-file call:
+`chat_stream.py` forwards that branch to `iter_ollama_chat_chunks`. Edit and
+Agent dispatch from `backend/routers/chat.py` when `_should_use_ollama()` is
+true. That helper is true for an `ollama:` model or when `ollama_enabled` is
+on, including when a cloud API key is also saved. With offline mode off and a
+cloud model selected, the cloud path is the one that runs.
 
 ## Scope (v1)
 - Plain chat (multi-turn, with project memory + session summary)
-- Single-file whole-file rewrite (edit intent detected by keyword cues)
-- Manual review/apply of rewritten files — no auto-apply to disk
+- Single-file whole-file rewrite of a session file (edit intent detected by keyword cues). The rewrite streams its explanation, is saved on the session file, and can be undone. It does not write the open folder. Tool models skip it when the request asks for a new file and use the tool loop instead.
 
 ## Explicitly out of scope (v1), and why
 Real-world evidence (GitHub issues, Aider's official leaderboard, Stack
@@ -22,10 +22,11 @@ Overflow, community reports) shows these break down at the 7B scale:
    Claude (`_is_claude`), so non-Claude/offline models always fall through to
    single-pass regardless of this feature.
 2. **Tool-calling / function-calling** — only for catalog models with
-   `tools=True` (currently Qwen3.8 27B). Smaller local models stay on plain
-   chat with no tools. The tool loop uses Ollama's native `/api/chat` API,
-   enforced read-only local/git execution, and proposal cards for new files —
-   not in-place edits to existing files.
+   `tools=True` (currently Qwen3.8 27B). The 7B and the uncensored
+   14B stay on plain chat with no tools. The tool loop uses Ollama's native
+   `/api/chat` API, read-only local/git execution, and review cards for
+   `edit_file`, `write_file`, and `write_new_file`. Nothing is written to
+   disk from the loop.
 3. **SEARCH/REPLACE diff-style edits** — not used. Aider's own leaderboard
    defaults small/local models to whole-file format rather than diffs;
    quantized 7B builds have been observed echoing SEARCH/REPLACE
@@ -36,7 +37,7 @@ Overflow, community reports) shows these break down at the 7B scale:
 ## Mitigations baked into `offline_client.py` (each evidence-backed)
 | Failure mode | Source | Mitigation |
 |---|---|---|
-| Ollama's default 2048-token context silently drops the system prompt | Aider-AI/aider#2371 | `num_ctx` always set explicitly (16384 default) |
+| Ollama's default 2048-token context silently drops the system prompt | Aider-AI/aider#2371 | `num_ctx` always set explicitly (16384 default). `protect_system_prompt` drops the oldest whole turns, then shortens older tool results and the tail of the system prompt (attached files), so the opening instructions survive. The current request is never cut. |
 | Hard mid-token truncation, no "stop at sentence" option | ollama/ollama#4230 (maintainer-confirmed) | Size-aware `num_predict` + `done_reason == "length"` truncation detection surfaced to the user |
 | Requests hang indefinitely under memory pressure | StackOverflow #79040747 (67-min hang), continuedev/continue#10124 (500s) | Explicit client-side timeout (180s) + 1 retry, then a clear error instead of an infinite wait |
 | Model unloads after 5 min idle, slow reload | Ollama FAQ | `keep_alive: "30m"` set on every request |
@@ -44,10 +45,13 @@ Overflow, community reports) shows these break down at the 7B scale:
 
 ## Settings
 `ollama_enabled`, `ollama_base_url`, `ollama_model` — configurable from
-Settings → Models tab. Falls back to Ollama only when no cloud API key is
-configured (existing `_should_use_ollama()` behavior, unchanged).
+Settings → Models tab. Offline is on when `ollama_enabled` is on or the
+selected model id starts with `ollama:`. A saved cloud key does not switch
+the turn back to that cloud.
 
-## Tool allowlist (Qwen3.8 27B only)
+## Tool allowlist (models with tools=True)
+
+History lookup (`request_history`) stays limited to `qwen3.8:27b`.
 
 **Offered:** `request_file`, `request_search`; `request_repo` when a folder is
 open; `run_local` (read-only exec/read/list, no `write` action) when a folder is

@@ -257,7 +257,10 @@ def build_ask_plan_system_and_messages(
     )
 
     system_parts = [CHAT_PERSONA]
-    if not _local_tools:
+    # Tool-capable Ollama turns get run_local from the tool loop. Telling the
+    # model it cannot run commands contradicts that list. Cloud turns are unchanged:
+    # local_tool_turn is only set for Ollama.
+    if not _local_tools and not _local_tool_turn:
         system_parts.append(
             "You cannot run commands in this mode. If the user needs tests run, tell them to switch to Edit."
         )
@@ -298,6 +301,13 @@ def build_ask_plan_system_and_messages(
         system_parts.append(
             "\n## Session Files (index only)\n" + "\n".join(_idx_lines)
         )
+    elif gates.get("ask_plan_is_ollama") and not _local_tool_turn:
+        # Non-tool Ollama has no read_file tool. _other_tools is true whenever
+        # files exist, which used to skip the preview and send no file text.
+        from services.offline.offline_pipeline import ask_file_block as _ask_file_block
+        _block = _ask_file_block(session_files, file_content)
+        if _block:
+            system_parts.append("\n" + _block)
     elif not _other_tools and file_content and not _local_tool_turn:
         lines = file_content.splitlines()
         preview = "\n".join(lines[:300])

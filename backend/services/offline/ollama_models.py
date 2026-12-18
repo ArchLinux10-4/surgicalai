@@ -11,7 +11,25 @@ class CatalogModel:
     large: bool = False
     min_ram_gb: int = 0
     tools: bool = False
+    # Client sampling overrides. Empty leaves the Modelfile / Ollama default.
+    sampling: tuple = ()
+    # 0 means use the ollama_num_ctx setting.
+    num_ctx: int = 0
+    # Send think:false only when the model accepts the parameter.
+    # A model that does not support thinking returns 400 if it is sent.
+    supports_think: bool = False
 
+
+# Qwen3.8 instruct (think-off) recipe. Ollama keeps thinking-mode defaults
+# unless the client sends these (HF Qwen3.8-27B card).
+_QWEN38_SAMPLING = (
+    ("temperature", 0.7),
+    ("top_p", 0.8),
+    ("top_k", 20),
+    ("min_p", 0),
+    ("presence_penalty", 1.5),
+    ("repeat_penalty", 1.0),
+)
 
 CATALOG = (
     CatalogModel(
@@ -26,6 +44,7 @@ CATALOG = (
         "Uncensored (abliterated) general model. About 90% fewer refusals than stock Qwen3.",
         10.5,
         True,
+        supports_think=True,
     ),
     CatalogModel(
         "qwen3.8:27b",
@@ -36,6 +55,8 @@ CATALOG = (
         large=True,
         min_ram_gb=32,
         tools=True,
+        sampling=_QWEN38_SAMPLING,
+        supports_think=True,
     ),
 )
 _UNCENSORED_REPO = "hf.co/rootmonster/qwen3-14b-abliterated-gguf"
@@ -46,12 +67,34 @@ def lookup(name: str):
     return next((m for m in CATALOG if m.id.lower() == n), None)
 
 
-def tools_supported(model: str) -> bool:
+def bare_model_name(model: str) -> str:
     raw = (model or "").strip()
     if raw.lower().startswith("ollama:"):
         raw = raw[len("ollama:"):].strip()
-    entry = lookup(raw)
+    return raw
+
+
+def tools_supported(model: str) -> bool:
+    entry = lookup(bare_model_name(model))
     return bool(entry and entry.tools)
+
+
+def sampling_options(model: str) -> dict:
+    entry = lookup(bare_model_name(model))
+    return dict(entry.sampling) if entry and entry.sampling else {}
+
+
+def catalog_num_ctx(model: str) -> int:
+    entry = lookup(bare_model_name(model))
+    return int(entry.num_ctx) if entry and entry.num_ctx else 0
+
+
+def model_supports_think(model: str) -> bool:
+    """Whether to send think:false. Unknown qwen3 names keep the old name match."""
+    entry = lookup(bare_model_name(model))
+    if entry is not None:
+        return bool(entry.supports_think)
+    return "qwen3" in (model or "").lower()
 
 
 _HISTORY_TOOL_TAGS = frozenset({"qwen3.8:27b"})
@@ -59,10 +102,7 @@ _HISTORY_TOOL_TAGS = frozenset({"qwen3.8:27b"})
 
 def history_tool_supported(model: str) -> bool:
     # Scoped to one tag for this release; other models keep today's tool set.
-    raw = (model or "").strip()
-    if raw.lower().startswith("ollama:"):
-        raw = raw[len("ollama:"):].strip()
-    entry = lookup(raw)
+    entry = lookup(bare_model_name(model))
     return bool(entry and entry.tools and entry.id in _HISTORY_TOOL_TAGS)
 
 

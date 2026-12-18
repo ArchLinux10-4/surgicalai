@@ -46,18 +46,7 @@ export function writeWebResearch(enabled: boolean): void {
   try { localStorage.setItem('sai_web_research_enabled', enabled ? '1' : '0') } catch { /* session-only */ }
 }
 
-/** Offline mirror of ChatPanel isOffline — Qwen/Ollama cannot Plan/Agent. */
-export function isOfflineSettings(settings: {
-  architect_model?: string
-  ollama_enabled?: boolean
-  openai_api_key_set?: boolean
-} | null | undefined): boolean {
-  if (!settings) return false
-  return !!(
-    settings.architect_model?.startsWith('ollama:') ||
-    (settings.ollama_enabled && !settings.openai_api_key_set)
-  )
-}
+export { isOfflineSettings } from '../../lib/offlineMode'
 
 export function degradeModeForOffline(mode: ChatMode, offline: boolean): ChatMode {
   if (!offline) return mode

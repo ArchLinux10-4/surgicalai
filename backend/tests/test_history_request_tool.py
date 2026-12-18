@@ -63,12 +63,9 @@ def test_offline_edit_save_creates_snapshot_readable_history_and_undo(isolated_d
     monkeypatch.setattr(op, "get_offline_config", lambda: {"model": "qwen3.8:27b", "base_url": "x"})
     monkeypatch.setattr("services.repo_apply.maybe_auto_apply", lambda *a, **k: None)
 
-    async def _once(*a, **k):
-        return {
-            "content": f"why\n{op.FILE_REWRITE_START}\nafter\n{op.FILE_REWRITE_END}",
-            "truncated": False,
-        }
-    monkeypatch.setattr(op, "ollama_chat_once", _once)
+    async def _stream(*a, **k):
+        yield f"why\n{op.FILE_REWRITE_START}\nafter\n{op.FILE_REWRITE_END}"
+    monkeypatch.setattr(op, "ollama_chat_stream", _stream)
 
     target_file = {"id": file_id, "filename": "app.py", "content": "before"}
 
