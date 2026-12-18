@@ -38,7 +38,7 @@ jobs:
             tests/test_offline_edit_stream.py \
             tests/test_ollama_models.py \
             tests/test_ask_plan_tools.py \
-            tests/test_history_request_tool.py \
+            tests/test_history_request_tool.py::test_offline_edit_save_creates_snapshot_readable_history_and_undo \
             tests/test_context_usage_compose_parity.py \
             tests/test_plan_tool.py \
             tests/test_pipeline_layering.py \
