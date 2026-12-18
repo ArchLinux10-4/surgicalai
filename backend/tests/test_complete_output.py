@@ -120,7 +120,10 @@ def test_followup_does_not_say_stop_and_dispatch_end_is_logged():
     src = pipeline_source()
     follow = src[src.find("def _terminal_followup"): src.find("def _terminal_followup") + 700]
     assert "and stop" not in follow
-    for note in ("_git_note", "_aws_note", "_local_note", "_proc_note"):
+    assert '_dispatch_end(bool(_git_done.get("ok")), _git_note' in src
+    assert '_dispatch_end(True, _git_note)' not in src
+    assert '_dispatch_end(_local_status in ("zero", "read", "write"),' in src
+    for note in ("_aws_note", "_proc_note"):
         assert f"_dispatch_end(True, {note})" in src
 
 

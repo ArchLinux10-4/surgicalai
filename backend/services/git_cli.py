@@ -25,6 +25,8 @@ import subprocess
 import tempfile
 import time
 
+from services.release_candidate import CandidateError, ReleaseCandidate
+from services import release_recovery as recovery
 from services.cli_approval import inbox_closed, poll_client_message
 
 _FORBIDDEN = set(";|&`$<>")
@@ -314,6 +316,11 @@ def _classify_gh(command: str, argv: list[str]) -> dict:
             return _blank(command, UNKNOWN_NOTE, argv)
         return _ok(command, "read", "View a pull request", target, argv, "gh", "pr_view")
     if action == "list":
+        if set(flags) - {"--head", "--base", "--state", "--limit"}:
+            return _blank(command, "Use gh pr list [--head BRANCH] [--base BASE] [--state all] [--limit N].", argv)
+        for key in ("--head", "--base"):
+            if key in flags and (not flags[key].strip() or ':' in flags[key] or flags[key].startswith('-')):
+                return _blank(command, f"{key} requires a branch in this repository.", argv)
         state = flags.get("--state") or "open"
         if state not in ("open", "closed", "all"):
             return _blank(command, "gh pr list --state must be open, closed, or all.", argv)
@@ -443,6 +450,8 @@ def _classify_git(command: str, argv: list[str], root: str, head: str, default_b
         return _blank(command, UNKNOWN_NOTE, argv)
     cmd = argv[1]
     rest = argv[2:]
+    if cmd == "release-status" and not rest:
+        return _ok(command, "read", "Verify current branch on GitHub", head, argv, "git", "release_status")
     if cmd == "publish":
         return _classify_publish(command, argv)
     if any(_bad_path(tok, root) for tok in rest):
@@ -681,6 +690,8 @@ def _classify_push(command: str, argv: list[str], rest: list[str], head: str, de
         return _blank(command, "Only the remote name origin is allowed.", argv)
     else:
         remote = "origin"
+    if len(specs) > 1:
+        return _blank(command, 'Review and push one branch at a time.', argv)
     if not specs:
         dests = [head or ""]
     else:
@@ -1538,59 +1549,33 @@ def readiness_block(action: str, report: dict) -> str:
     return "\n".join(lines) + f"\nOpen {fix_url} and {trailer}"
 
 
-def _porcelain_paths(root: str) -> list[str]:
-    code, out, _err = _git(root, ["status", "--porcelain"])
-    if code != 0:
-        return []
-    paths = []
-    for line in out.splitlines():
-        if len(line) < 4:
-            continue
-        path = line[3:]
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        paths.append(path.strip())
-    return [p for p in paths if p]
+def _publish_context(user_id, session_id, repo):
+    return (user_id, session_id, *((repo or {}).get(k) for k in (
+        'root_path', 'github_owner', 'github_repo', 'default_branch', 'user_id',
+    )))
 
 
-def _split_publish_files(root: str) -> tuple[list[str], list[str]]:
-    included, excluded = [], []
-    for path in _porcelain_paths(root):
-        full = os.path.join(root, path)
-        too_big = False
-        try:
-            too_big = os.path.isfile(full) and os.path.getsize(full) > _MAX_FILE_BYTES
-        except OSError:
-            too_big = False
-        if _secret_path(path) or too_big:
-            excluded.append(path)
-        else:
-            included.append(path)
-    return included, excluded
+def _publish_candidate(root, command, default, user_id, session_id, repo):
+    flags = _publish_flags_from(command)
+    if flags['--branch'].strip() == (default or 'main'):
+        raise CandidateError('Publish to a feature branch, not the default branch.')
+    env = build_child_env(root)
+    try:
+        return ReleaseCandidate.capture(
+            root, env, _publish_context(user_id, session_id, repo), command,
+            flags['--branch'].strip(), (flags.get('--base') or default or 'main').strip(),
+            _secret_path, _MAX_FILE_BYTES,
+        )
+    finally:
+        _cleanup_env(env)
 
 
-def publish_preview(root: str, command: str, head: str, default: str) -> str:
-    flags, _err = _publish_flags(_argv(command)[2:])
-    branch = (flags.get("--branch") or head or "").strip()
-    base = (flags.get("--base") or default or "main").strip()
-    included, excluded = _split_publish_files(root)
-    lines = [
-        f"Branch {branch} into {base}.",
-        f"Commit: {flags.get('--message') or ''}",
-        f"Pull request: {flags.get('--title') or ''}",
-    ]
-    body = (flags.get("--body") or "").strip()
-    if body:
-        lines.append("Body: " + body[:240])
-    if included:
-        shown = ", ".join(included[:12])
-        more = f" (+{len(included) - 12} more)" if len(included) > 12 else ""
-        lines.append(f"{len(included)} file(s): {shown}{more}")
-    else:
-        lines.append("No new files. Existing commits on this branch will be pushed.")
-    if excluded:
-        lines.append("Left out: " + ", ".join(excluded[:12]))
-    return "\n".join(lines)
+def publish_preview(candidate: ReleaseCandidate) -> str:
+    flags = _publish_flags_from(candidate.command)
+    return (f'Branch {candidate.branch} into {candidate.base}.\n'
+            f"Commit: {flags['--message']}\nPull request: {flags['--title']}\n"
+            + (f"Body: {flags['--body'][:240]}\n" if flags.get('--body') else '')
+            + candidate.summary())
 
 
 def _publish_flags_from(command: str) -> dict:
@@ -1606,75 +1591,85 @@ def _step(name: str, ok: bool, detail: str, **extra) -> dict:
     return item
 
 
-def _publish_branch(root: str, branch: str, env: dict) -> dict:
-    head = _head_branch(root)
-    if head == branch:
-        return _step("branch", True, f"Already on {branch}.")
-    code, _out, _err = _git(root, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"])
-    args = ["switch", branch] if code == 0 else ["switch", "-c", branch]
-    status, stdout, stderr = _run_argv([_git_bin(), *args], root, env, _LOCAL_TIMEOUT)
-    detail = (stdout or stderr or "").strip() or f"On {branch}."
-    return _step("branch", status == 0, detail)
-
-
-def _publish_commit(root: str, message: str, env: dict, session_id: str) -> dict:
-    included, excluded = _split_publish_files(root)
-    if not included and not excluded:
-        return _step("commit", True, "Nothing new to commit.", skipped=True)
-    if not included:
-        return _step("commit", False, "Only secret or oversized files are left. Nothing was committed.")
-    status, _stdout, stderr = _run_argv(
-        [_git_bin(), "add", "--", *included], root, env, _LOCAL_TIMEOUT,
-    )
-    if status != 0:
-        return _step("commit", False, (stderr or "git add failed.").strip())
-    blocked = commit_block_reason(root)
-    if blocked:
-        return _step("commit", False, blocked)
+def _publish_branch(root: str, candidate: ReleaseCandidate, env: dict) -> dict:
+    candidate.check(env)
+    if candidate.source == candidate.branch:
+        return _step('branch', True, f'Already on {candidate.branch}.')
     status, stdout, stderr = _run_argv(
-        [_git_bin(), "commit", "-m", message], root, env, _LOCAL_TIMEOUT,
+        [_git_bin(), 'switch', '-c', candidate.branch, candidate.head], root, env, _LOCAL_TIMEOUT,
     )
-    if status != 0:
-        return _step("commit", False, (stderr or stdout or "git commit failed.").strip())
+    return _step('branch', status == 0, (stdout or stderr or '').strip())
+
+
+def _publish_commit(root, message, env, session_id, candidate):
+    sha = candidate.commit(env, message)
+    if not candidate.changes:
+        return _step('commit', True, 'Nothing new to commit.', skipped=True, sha=sha)
     note = unapplied_edits_note(session_id, root)
-    code, sha, _err = _git(root, ["rev-parse", "--short", "HEAD"])
-    detail = (stdout or "").strip()
-    if note:
-        detail = (detail + "\n" + note).strip()
-    return _step("commit", True, detail or "Committed.", sha=(sha or "").strip() if code == 0 else "")
+    return _step('commit', True, f'Committed {sha}. {note or ""}'.strip(), sha=sha)
 
 
 def _publish_push(
     root: str, branch: str, env: dict, token: str, owner: str, repo_name: str, *, auth: str = "app",
+    expected_sha: str = "", gh_repo=None, before_push=None,
 ) -> dict:
+    if not expected_sha:
+        expected_sha = _git(root, ['rev-parse', 'HEAD'])[1].strip()
+    if not recovery.full_sha(expected_sha):
+        return _step('push', False, 'Missing full candidate commit.', stop=True)
+    tip = recovery.remote_tip(gh_repo, branch) if gh_repo is not None else ''
+    if gh_repo is not None and not tip:
+        # A missing API result is not proof of an absent ref. Only an exact
+        # ls-remote no-match on an accessible remote establishes absence.
+        code, refs, _ = _run_argv([_git_bin(), 'ls-remote', '--exit-code', '--heads', 'origin',
+                                  f'refs/heads/{branch}'], root, env, 15)
+        if code == 0 and refs.split()[1:] == [f'refs/heads/{branch}'] and recovery.full_sha(refs.split()[0]):
+            tip = refs.split()[0]
+        elif code != 2 or refs.strip():
+            return _step('push', False, 'Could not establish remote state. Check GitHub again.', stop=True)
+    if tip and tip != expected_sha and _git(root, ['merge-base', '--is-ancestor', tip, expected_sha])[0] != 0:
+        return _step('push', False, 'Remote branch changed or diverged. Review its history before pushing.', stop=True)
+    if tip == expected_sha:
+        line = f'Verified: {branch} is already at {expected_sha[:12]}. No push needed.'
+        return _step('push', True, line, skipped=True, verified=True, verify_line=line)
+    if before_push:
+        before_push()
     status, stdout, stderr = _run_argv(
-        [_git_bin(), "push", "-u", "origin", branch], root, env, _NETWORK_TIMEOUT,
+        [_git_bin(), "push", "origin", f"{expected_sha}:refs/heads/{branch}"], root, env, _NETWORK_TIMEOUT,
     )
     text = _redact((stderr or stdout or "").strip(), [token] if token else [])
     if status != 0:
         explained, stop = explain_failure(text, owner, repo_name, auth=auth)
-        return _step("push", False, explained or text or "git push failed.", stop=stop)
-    verified, line = _verify_push(root, branch, token)
-    return _step("push", True, line if verified else (text or f"Pushed {branch}."), verified=verified, verify_line=line)
+        if stop or explained or 'rejected' in text.lower():
+            return _step('push', False, explained or text, stop=True, transport_exit=status)
+    verified, line = _verify_push(root, branch, token, expected_sha, gh_repo)
+    if not verified:
+        return _step('push', False, ((text + '\n') if status else '') + line,
+                     verified=False, transport_exit=status)
+    if status:
+        line += ' Git reported an error; the exact remote commit was confirmed independently.'
+    return _step('push', True, line, verified=True, verify_line=line, transport_exit=status)
 
 
-def _verify_push(root: str, branch: str, token: str) -> tuple[bool, str]:
-    code, local, _err = _git(root, ["rev-parse", "HEAD"])
-    local = (local or "").strip()
-    if code != 0 or not local:
+def _verify_push(root: str, branch: str, token: str, expected_sha='', gh_repo=None) -> tuple[bool, str]:
+    local = expected_sha or _git(root, ['rev-parse', 'HEAD'])[1].strip()
+    if not recovery.full_sha(local):
         return False, "Could not verify the push. This folder has no commit."
-    missing = _branch_pushed(root, branch, token)
-    if missing:
-        return False, "Could not verify the push. " + missing
+    if gh_repo is not None:
+        tip = recovery.remote_tip(gh_repo, branch)
+        if tip:
+            if tip == local:
+                return True, f'Verified: {branch} is at {local[:12]}.'
+            return False, 'GitHub reports a different commit. Review before continuing.'
     env = build_child_env(root, network_token=token)
     try:
         status, out, err = _run_argv(
-            [_git_bin(), "ls-remote", "--heads", "origin", branch], root, env, _NETWORK_TIMEOUT,
+            [_git_bin(), "ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{branch}"], root, env, 15,
         )
     finally:
         _cleanup_env(env)
     if status != 0:
-        return False, "Could not verify the push. " + (err or "").strip()
+        return False, "Remote commit unconfirmed. Check GitHub again before retrying."
     wanted = f"refs/heads/{branch}"
     remote = ""
     for line in (out or "").splitlines():
@@ -1688,9 +1683,7 @@ def _verify_push(root: str, branch: str, token: str) -> tuple[bool, str]:
 
 
 def _sha_ok(local: str, remote: str) -> bool:
-    if not local or not remote or len(local) < 7 or len(remote) < 7:
-        return True
-    return local.startswith(remote) or remote.startswith(local)
+    return recovery.full_sha(local) and local == remote
 
 
 def _pr_number_from(text: str) -> int:
@@ -1699,17 +1692,17 @@ def _pr_number_from(text: str) -> int:
     return int(match.group(1)) if match else 0
 
 
-def _verify_pr(gh_repo, number: int, local_sha: str) -> tuple[bool, str, str]:
+def _verify_pr(gh_repo, number: int, local_sha: str, branch='', base='') -> tuple[bool, str, str]:
     try:
         pr = gh_repo.get_pull(int(number))
     except Exception as exc:
-        return False, f"Could not verify the pull request. {exc}", ""
+        return False, 'Could not verify the pull request. Check GitHub again.', ''
     url = getattr(pr, "html_url", "") or ""
     state = getattr(pr, "state", "") or ""
     head_sha = getattr(getattr(pr, "head", None), "sha", "") or ""
     merged = bool(getattr(pr, "merged", False))
-    if merged:
-        return True, f"Verified: pull request #{number} is merged. {url}", url
+    if merged or not url or (branch and not recovery.exact_pr(gh_repo, pr, branch, base, local_sha)):
+        return False, f'PR #{number} is not the expected open candidate. Check its target and history.', ''
     if state == "open" and _sha_ok(local_sha, head_sha):
         return True, f"Verified: pull request #{number} is open. {url}", url
     return False, f"Could not verify pull request #{number} ({state or 'unknown'}). {url}", url
@@ -1736,6 +1729,35 @@ def _verify_default_branch(root: str, default: str, token: str) -> str:
 
 
 def run_publish(
+    command: str, *, root: str, user_id: str = '', session_id: str = '',
+    repo: dict | None = None, head_branch: str = '', default_branch: str = '',
+    on_step=None, candidate: ReleaseCandidate | None = None,
+) -> dict:
+    env = build_child_env(root)
+    try:
+        if candidate is None:
+            # The low-level local test runner has no approval inbox. Never
+            # synthesize a missing approval for a real remote.
+            if not (os.environ.get('GIT_AGENT_ALLOW_FILE_REMOTE') == '1'
+                    and _origin_url(root).startswith(('/', 'file://'))):
+                raise CandidateError('Review and approve the publish candidate first.')
+            candidate = _publish_candidate(root, command, default_branch, user_id, session_id, repo)
+        flags = _publish_flags_from(command)
+        base = (flags.get('--base') or default_branch or 'main').strip()
+        context = _publish_context(user_id, session_id, repo)
+        with candidate.writer(root, env, context, command, base):
+            return _run_publish_locked(
+                command, candidate=candidate, root=root, user_id=user_id, session_id=session_id,
+                repo=repo, head_branch=head_branch, default_branch=default_branch, on_step=on_step,
+            )
+    except (OSError, CandidateError) as exc:
+        return {'exit_code': 1, 'stdout': '', 'stderr': str(exc), 'stop': True,
+                'steps': [_step('scope', False, str(exc), stop=True)]}
+    finally:
+        _cleanup_env(env)
+
+
+def _run_publish_locked(
     command: str,
     *,
     root: str,
@@ -1745,6 +1767,7 @@ def run_publish(
     head_branch: str = "",
     default_branch: str = "",
     on_step=None,
+    candidate: ReleaseCandidate,
 ) -> dict:
     """Branch, commit, push, and open a pull request. Stops at the first failure."""
     flags = _publish_flags_from(command)
@@ -1781,36 +1804,34 @@ def run_publish(
             }, owner=owner, repo_name=repo_name, session_id=session_id, command=command, auth=gh_auth)
         gh_repo, inst, token, err = open_github_repo(user_id, owner, repo_name) if owner and repo_name else (None, None, "", "This folder is not linked to a GitHub repository.")
         gh_auth = (inst or {}).get("auth") or "app"
-        if err or not token:
-            detail = err or "Could not get a GitHub token."
+        if err or not token or not gh_repo or (inst or {}).get('permission_tier') != 'read_write':
+            detail = err or "Cannot confirm GitHub read_write access."
             return _apply_failure({
                 "exit_code": 1, "stdout": "", "stderr": detail, "stop": True,
                 "steps": [record(_step("push", False, detail, stop=True))],
             }, owner=owner, repo_name=repo_name, session_id=session_id, command=command, auth=gh_auth)
+        if gh_repo.full_name.casefold() != f'{owner}/{repo_name}'.casefold() or branch == gh_repo.default_branch:
+            return {'exit_code': 1, 'stdout': '', 'stderr': 'Review the linked repository and default branch.', 'stop': True}
         login = (inst or {}).get("account_login") or ""
     env = build_child_env(root, network_token=token, login=login)
     verified: list[str] = []
     pr_url = ""
     commit = ""
     try:
-        branched = record(_publish_branch(root, branch, env))
+        branched = record(_publish_branch(root, candidate, env))
         if not branched["ok"]:
             raise RuntimeError(branched["detail"])
-        committed = record(_publish_commit(root, message, env, session_id))
+        committed = record(_publish_commit(root, message, env, session_id, candidate))
         if not committed["ok"]:
             raise RuntimeError(committed["detail"])
-        commit = committed.get("sha") or ""
-        if not file_remote:
-            pushed = _publish_push(root, branch, env, token, owner, repo_name, auth=gh_auth)
-        else:
-            status, stdout, stderr = _run_argv(
-                [_git_bin(), "push", "-u", "origin", branch], root, env, _NETWORK_TIMEOUT,
-            )
-            if status != 0:
-                pushed = _step("push", False, (stderr or stdout or "git push failed.").strip())
-            else:
-                verified_push, line = _verify_push(root, branch, "")
-                pushed = _step("push", verified_push, line, verified=verified_push, verify_line=line)
+        commit = committed["sha"]
+        candidate.check(env, switched=True, commit=commit)
+        def check_local():
+            candidate.check(env, switched=True, commit=commit)
+
+        pushed = _publish_push(root, branch, env, token, owner, repo_name,
+                               auth=gh_auth, expected_sha=commit, gh_repo=gh_repo,
+                               before_push=check_local)
         record(pushed)
         if not pushed["ok"]:
             raise RuntimeError(pushed["detail"])
@@ -1819,47 +1840,25 @@ def run_publish(
         if file_remote:
             record(_step("pull request", True, "Local remote. No pull request was opened.", skipped=True))
         else:
-            existing = _pr_for_branch(gh_repo, branch) if gh_repo is not None else None
-            if existing is not None:
-                pr_url = getattr(existing, "html_url", "") or ""
-                number = getattr(existing, "number", "")
-                ok, line, pr_url = _verify_pr(gh_repo, int(number), commit)
-                verified.append(line)
-                record(_step("pull request", ok, f"Already open: {pr_url}", url=pr_url))
+            try:
+                number = recovery.ensure_pr(gh_repo, branch, base, commit, title, body, draft, check_local)
+                ok, line, pr_url = _verify_pr(gh_repo, int(number), commit, branch, base)
                 if not ok:
                     raise RuntimeError(line)
-            else:
-                pr_flags = {"--title": title, "--body": body, "--base": base, "--head": branch}
-                if draft:
-                    pr_flags["--draft"] = True
-                try:
-                    created = _gh_create(gh_repo, root, pr_flags, branch, base, token)
-                except Exception as exc:
-                    record(_step("pull request", False, str(exc)))
-                    raise
-                pr_url = ""
-                number = ""
-                for part in created.split():
-                    if part.startswith("http"):
-                        pr_url = part
-                    if part.startswith("(#") and part.endswith(")"):
-                        number = part[2:-1]
-                code, full_sha, _err = _git(root, ["rev-parse", "HEAD"])
-                local_sha = (full_sha or "").strip() if code == 0 else ""
-                if number.isdigit() and gh_repo is not None:
-                    ok, line, pr_url = _verify_pr(gh_repo, int(number), local_sha)
-                    verified.append(line)
-                    record(_step("pull request", ok, line, url=pr_url))
-                    if not ok:
-                        raise RuntimeError(line)
-                else:
-                    record(_step("pull request", True, created, url=pr_url))
+                verified.append(line)
+                record(_step('pull request', True, line, url=pr_url))
+            except Exception as exc:
+                detail = str(exc) if isinstance(exc, RuntimeError) else 'PR status unavailable. Check GitHub again.'
+                record(_step('pull request', False, detail))
+                raise RuntimeError(detail) from None
         stdout = "\n".join(verified) or "Published."
         return _apply_failure({
             "exit_code": 0, "stdout": stdout, "stderr": "", "stop": False,
-            "steps": steps, "verified": verified, "pr_url": pr_url, "commit": commit,
+            "steps": steps, "verified": verified, "pr_url": pr_url, "commit": commit, "branch": branch,
         }, owner=owner, repo_name=repo_name, session_id=session_id, command=command, auth=gh_auth)
     except Exception as exc:
+        if isinstance(exc, (OSError, CandidateError)):
+            record(_step('scope', False, str(exc), stop=True))
         stderr = str(exc).strip() or "Publish stopped."
         explained, stop = explain_failure(stderr, owner, repo_name, auth=gh_auth)
         if any(step.get("stop") for step in steps):
@@ -1872,7 +1871,7 @@ def run_publish(
             "steps": steps,
             "verified": verified,
             "pr_url": pr_url,
-            "commit": commit,
+            "commit": commit, "branch": _head_branch(root),
         }, owner=owner, repo_name=repo_name, session_id=session_id, command=command, auth=gh_auth)
     finally:
         _cleanup_env(env)
@@ -2339,7 +2338,7 @@ def render_git_outcome(entries: list[dict]) -> str:
         lines.append(nxt)
     elif not last.get("ok"):
         lines.append("")
-        lines.append("Nothing was opened on GitHub." if not last.get("pr_url") else "GitHub was not fully updated.")
+        lines.append("The operation was not confirmed. Check Git status before repeating any write.")
     if last.get("fix_url") and not last.get("ok"):
         lines.append(f"- Fix: {last['fix_url']}")
     branch = last.get("branch") or ""
@@ -2374,6 +2373,12 @@ def run_git_cli(
     if not root or not os.path.isdir(root):
         return {"exit_code": 1, "stdout": "", "stderr": "This chat has no open folder."}
     action = classified.get("action") or ""
+    if action == 'release_status':
+        commit = _git(root, ['rev-parse', 'HEAD'])[1].strip()
+        evidence = recovery.status(root, user_id, repo, head, commit)
+        return {'exit_code': 0 if evidence['ok'] else 1,
+                'stdout': evidence['detail'] if evidence['ok'] else '',
+                'stderr': '' if evidence['ok'] else evidence['detail']}
     runner = _COMPOSITE_RUNNERS.get(action)
     if runner is not None:
         return runner(
@@ -2398,6 +2403,7 @@ def run_git_cli(
     login = ""
     gh_auth = "app"
     inst: dict | None = None
+    _gh_repo = None
     if network and classified.get("kind") == "git":
         url = _origin_url(root)
         problem = remote_allowed(url, user_id, repo)
@@ -2431,6 +2437,12 @@ def run_git_cli(
         timeout = _NETWORK_TIMEOUT if action in ("fetch", "push", "pull") else _LOCAL_TIMEOUT
         if action in ("status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "remote", "branch"):
             env["GIT_OPTIONAL_LOCKS"] = "0"
+        push_sha = ''
+        if action == 'push':
+            push_sha = _git(root, ['rev-parse', 'HEAD'])[1].strip()
+            if (not recovery.full_sha(push_sha) or _head_branch(root) != head
+                    or _git(root, ['remote','get-url','--push','--all','origin'])[1].strip() != url):
+                return {'exit_code': 1, 'stdout': '', 'stderr': 'Review the local branch and push destination again.'}
         code, stdout, stderr = _run_argv(argv, root, env, timeout)
         if action in ("pull", "merge") and code != 0:
             conflict = _conflict_note(root)
@@ -2447,15 +2459,27 @@ def run_git_cli(
         if extra:
             stdout = (stdout + ("\n" if stdout else "") + extra).strip()
         verified: list[str] = []
-        if action == "push" and code == 0:
-            target = classified.get("target") or ""
-            dest = target[len("origin/"):] if target.startswith("origin/") else (target or head)
-            dest = dest.strip()
-            _ok_push, line = _verify_push(root, dest, token)
-            stdout = (stdout + "\n" + line).strip()
-            verified.append(line)
-            if not _ok_push:
-                stderr = (stderr + "\n" + line).strip()
+        transport_exit = code
+        if action == 'push':
+            dest = classified['target'].removeprefix('origin/').removeprefix('refs/heads/')
+            # Only reconcile ambiguous writes when we can identify their exact source.
+            specs = _positionals(classified['argv'][2:], {'-o', '--push-option'})
+            if specs and specs[0] == 'origin':
+                specs = specs[1:]
+            same_source = (len(specs) == 1 and specs[0].split(':')[0] in ('HEAD', head, 'refs/heads/' + head))
+            ambiguous = code and not explain_failure(stderr)[0] and 'rejected' not in stderr.lower()
+            if code == 0 or (ambiguous and same_source):
+                confirmed, line = _verify_push(root, dest, token, push_sha, _gh_repo)
+                if confirmed and (code == 0 or same_source):
+                    verified.append(line)
+                    stdout = (stdout + '\n' + line).strip()
+                    if code:
+                        stdout += '\nGit reported an error; the exact remote commit was confirmed independently.'
+                        stderr = ''
+                    code = 0
+                else:
+                    code = code or 1
+                    stderr = (stderr + '\n' + line).strip()
         secrets = [token] if token else []
         owner, repo_name = _github_coords(root, repo)
         return _apply_failure({
@@ -2463,6 +2487,8 @@ def run_git_cli(
             "stdout": _redact(stdout, secrets),
             "stderr": _redact(stderr, secrets),
             "verified": verified,
+            **({'transport_exit': transport_exit, 'commit': push_sha if dest == head and same_source else ''}
+               if action == 'push' else {}),
         }, owner=owner, repo_name=repo_name, session_id=session_id, command=command, auth=gh_auth)
     finally:
         _cleanup_env(env)
@@ -2537,7 +2563,8 @@ def _run_gh(classified: dict, root: str, user_id: str, repo: dict | None, head: 
     try:
         if action == "pr_list":
             raw_limit = str(flags.get("--limit") or "").strip()
-            text = _gh_list(gh_repo, flags.get("--state") or "open", int(raw_limit) if raw_limit.isdigit() else 20)
+            text = _gh_list(gh_repo, flags.get("--state") or "open", int(raw_limit) if raw_limit.isdigit() else 20,
+                            flags.get('--head', ''), flags.get('--base', ''))
         elif action == "release_list":
             raw_limit = str(flags.get("--limit") or "").strip()
             text = _gh_release_list(gh_repo, int(raw_limit) if raw_limit.isdigit() else 20)
@@ -2553,7 +2580,21 @@ def _run_gh(classified: dict, root: str, user_id: str, repo: dict | None, head: 
             text = _gh_merge(gh_repo, int(pos[0]), flags, classified.get("reviewed_pr"))
             text += "\n" + _release_status(root)
         elif action == "pr_create":
-            text = _gh_create(gh_repo, root, flags, head, default, token)
+            branch = (flags.get('--head') or head).strip()
+            base = (flags.get('--base') or default).strip()
+            if not branch or branch == base or branch != _head_branch(root):
+                raise RuntimeError('Review the intended local branch before opening a PR.')
+            local = _git(root, ['rev-parse', 'HEAD'])[1].strip()
+            def check_local():
+                if (_head_branch(root) != branch or _origin_url(root) != url or
+                        _git(root, ['rev-parse', 'HEAD'])[1].strip() != local):
+                    raise RuntimeError('Local candidate changed. Review before continuing.')
+            number = recovery.ensure_pr(gh_repo, branch, base, local, flags['--title'],
+                                        flags.get('--body', ''), bool(flags.get('--draft')), check_local)
+            ok, line, link = _verify_pr(gh_repo, int(number), local, branch, base)
+            if not ok:
+                raise RuntimeError(line)
+            return {'exit_code': 0, 'stdout': line, 'stderr': '', 'pr_url': link, 'verified': [line]}
         else:
             text = UNKNOWN_NOTE
             return {"exit_code": 1, "stdout": "", "stderr": text}
@@ -2564,30 +2605,20 @@ def _run_gh(classified: dict, root: str, user_id: str, repo: dict | None, head: 
         return {"exit_code": 1, "stdout": "", "stderr": explained or message, "stop": stop}
     verified: list[str] = []
     pr_url = ""
-    if action in ("pr_create", "pr_merge"):
-        number = _pr_number_from(text)
-        if number:
-            local = ""
-            if action == "pr_create":
-                code, local, _err = _git(root, ["rev-parse", "HEAD"])
-                local = (local or "").strip() if code == 0 else ""
-            ok, line, pr_url = _verify_pr(gh_repo, number, local)
-            verified.append(line)
-            if action == "pr_merge":
-                verified.append(_verify_default_branch(root, default, token))
-            text = text + "\n" + "\n".join(verified)
-            if not ok and action == "pr_create":
-                return {"exit_code": 1, "stdout": "", "stderr": line, "stop": False, "verified": verified, "pr_url": pr_url}
+    if action == 'pr_merge':
+        # _gh_merge already verifies the reviewed head and the actual target, not
+        # necessarily the default branch. Do not reclassify a merged PR as open.
+        pr_url = next((line for line in text.splitlines() if line.startswith('https://github.com/')), '')
     return {
         "exit_code": 0, "stdout": _redact(text, [token] if token else []), "stderr": "",
-        "stop": False, "verified": verified, "pr_url": pr_url,
+        "stop": False, "verified": verified, "pr_url": pr_url, "merged": action == "pr_merge",
     }
 
 
-def _gh_list(gh_repo, state: str, limit: int = 20) -> str:
+def _gh_list(gh_repo, state: str, limit: int = 20, head='', base='') -> str:
     lines = []
     cap = limit if 1 <= limit <= 50 else 20
-    for pr in gh_repo.get_pulls(state=state):
+    for pr in recovery.matching_pulls(gh_repo, state, head, base):
         lines.append(
             f"#{pr.number} {getattr(pr, 'title', '')} ({getattr(pr, 'state', '')}) {getattr(pr, 'html_url', '')}"
         )
@@ -2617,10 +2648,7 @@ def _gh_view(gh_repo, number: str, head: str) -> str:
 def _pr_for_branch(gh_repo, head: str):
     if not head:
         return None
-    for pr in list(gh_repo.get_pulls(state="open"))[:30]:
-        if getattr(getattr(pr, "head", None), "ref", "") == head:
-            return pr
-    return None
+    return recovery.open_pull(gh_repo, head)
 
 
 def _gh_checks(gh_repo, number: int) -> str:
@@ -2691,6 +2719,8 @@ def pr_merge_preview(user_id: str, owner: str, repo_name: str, number: int, *, s
         pr = gh_repo.get_pull(int(number))
     except Exception as exc:
         return f"Could not read pull request #{number}: {exc}", ""
+    if getattr(pr, 'merged', False) or getattr(pr, 'state', 'open') != 'open':
+        return 'PR already merged or closed. Verify the target history; do not merge again.', ''
     if getattr(pr, "draft", False):
         return f"Pull request #{number} is a draft. Run gh pr ready {number} first.", ""
     state = (getattr(pr, "mergeable_state", None) or "") or ""
@@ -2700,11 +2730,11 @@ def pr_merge_preview(user_id: str, owner: str, repo_name: str, number: int, *, s
     if state == "blocked":
         return f"Pull request #{number} is blocked by failing checks or reviews.", ""
     checks = _check_line(gh_repo, pr)
-    if checks.startswith("Checks failing") or checks.startswith("Checks still running"):
+    if checks.startswith(("Checks failing", "Checks still running", "Could not read checks")):
         return checks, ""
     base = getattr(getattr(pr, "base", None), "ref", "") or ""
     sha = getattr(getattr(pr, "head", None), "sha", "") or ""
-    if not sha or not base:
+    if not recovery.full_sha(sha) or not base:
         return "Cannot verify PR head and target. Refresh before merging.", ""
     if snapshot is not None:
         snapshot["reviewed_pr"] = (number, sha, base)
@@ -2738,13 +2768,23 @@ def _gh_merge(gh_repo, number: int, flags: dict, reviewed_pr=None) -> str:
     if getattr(pr, "mergeable", None) is False or state in ("dirty", "blocked"):
         raise RuntimeError(f"Pull request #{number} is not mergeable ({state or 'unknown'}).")
     checks = _check_line(gh_repo, pr)
-    if checks.startswith("Checks failing") or checks.startswith("Checks still running"):
+    if checks.startswith(("Checks failing", "Checks still running", "Could not read checks", "No head commit")):
         raise RuntimeError(checks)
     head_sha = getattr(getattr(pr, "head", None), "sha", "")
     base = getattr(getattr(pr, "base", None), "ref", "")
-    if not head_sha or not base or (reviewed_pr and reviewed_pr != (number, head_sha, base)):
+    if not recovery.full_sha(head_sha) or not base or (reviewed_pr and reviewed_pr != (number, head_sha, base)):
         raise RuntimeError("PR head or target changed or unavailable. Review again before merging.")
-    result = pr.merge(merge_method=method, sha=head_sha)
+    if getattr(pr, 'merged', False) or getattr(pr, 'state', 'open') != 'open':
+        raise RuntimeError('This PR is already merged. Verify target history; do not merge again.')
+    try:
+        result = pr.merge(merge_method=method, sha=head_sha)
+    except Exception:
+        # Never repeat the mutation after a lost response.
+        observed = gh_repo.get_pull(number)
+        if not (observed.merged is True and observed.head.sha == head_sha and observed.base.ref == base):
+            raise RuntimeError('Merge not confirmed. Check PR status before retrying.') from None
+        return (f'PR #{number} is merged on GitHub. Verify {base} history and contents before release. '
+                'Do not repeat the merge.')
     if getattr(result, "merged", None) is not True:
         raise RuntimeError("GitHub did not confirm the merge. Check PR status before retrying.")
     sha = getattr(result, "sha", "") or ""
@@ -2753,7 +2793,7 @@ def _gh_merge(gh_repo, number: int, flags: dict, reviewed_pr=None) -> str:
     if sha:
         try:
             tip = gh_repo.get_branch(base).commit.sha
-            if tip == sha:
+            if recovery.full_sha(sha) and tip == sha:
                 verification = f"Verified target {base} at merge commit {sha}."
         except Exception:
             pass  # The merge already happened. Never suggest retrying it on a read failure.
@@ -2779,26 +2819,6 @@ def _branch_pushed(root: str, branch: str, token: str) -> str:
     if not found:
         return f"Push {branch} before opening a pull request."
     return ""
-
-
-def _gh_create(gh_repo, root: str, flags: dict, head: str, default: str, token: str) -> str:
-    branch = (flags.get("--head") or head or "").strip()
-    base = (flags.get("--base") or default or "main").strip()
-    if not branch:
-        raise RuntimeError("gh pr create needs a branch. Switch to one or pass --head.")
-    if branch == base:
-        raise RuntimeError("The pull request head is the base branch. Push a different branch.")
-    missing = _branch_pushed(root, branch, token)
-    if missing:
-        raise RuntimeError(missing)
-    title = flags.get("--title") or ""
-    body = flags.get("--body") or ""
-    draft = bool(flags.get("--draft"))
-    try:
-        pr = gh_repo.create_pull(title=title, body=body, base=base, head=branch, draft=draft)
-    except TypeError:
-        pr = gh_repo.create_pull(title=title, body=body, base=base, head=branch)
-    return f"Opened {getattr(pr, 'html_url', '')} (#{getattr(pr, 'number', '')})"
 
 
 def format_git_result(command: str, out: dict) -> str:
@@ -2885,6 +2905,9 @@ async def _after_decision(state: dict, client_inbox, timeout: float | None, root
         decision["command"], "", 0,
         root=root, head_branch=head, default_branch=default,
     )
+    if state.get('action') == 'publish' or edited.get('action') == 'publish':
+        return {**state, 'needs_approval': False, 'run': False,
+                'note': 'Changed publish command. Start a fresh review before publishing.'}
     edited["mode"] = state.get("mode") or "edit"
     if edited["note"] and not edited["run"] and not edited["needs_approval"]:
         return edited
@@ -2949,12 +2972,16 @@ def _done(state: dict, *, run: bool, note: str, stop: bool = False, branch: str 
 
 
 def _outcome_next(out: dict, ok: bool) -> str:
+    if ok and out.get('merged'):
+        return 'Merge confirmed. Verify target contents before publishing.'
     if ok and out.get("pr_url"):
         return "Review the pull request. Say merge it when you want it on the default branch."
     if ok:
         return ""
     if out.get("stop"):
         return (out.get("stderr") or "Fix the GitHub App access, then ask again.").strip()
+    if out.get('commit'):
+        return 'Local commit preserved. Check GitHub again before repeating any write.'
     return "The step that failed is listed above. Fix that and ask again."
 
 
@@ -2968,7 +2995,7 @@ def _audit_refused(dlog, *, session_id: str, command: str, reason: str) -> None:
 
 
 def _pr_needs_push(root: str, user_id: str, repo: dict | None, state: dict, head: str, default: str) -> str:
-    _pos, flags, _err = _gh_flags((state.get("argv") or [])[3:])
+    _pos, flags, _err = _gh_flags(_argv(state['command'])[3:])
     branch = (flags.get("--head") or head or "").strip()
     if not branch or branch == (flags.get("--base") or default):
         return ""
@@ -2986,7 +3013,12 @@ def _pr_needs_push(root: str, user_id: str, repo: dict | None, state: dict, head
     _gh_repo, _inst, token, err = open_github_repo(user_id, owner, name)
     if err or not token:
         return err or "Could not check whether the branch is on GitHub."
-    return _branch_pushed(root, branch, token)
+    if remote_allowed(url, user_id, repo):
+        return 'The remote does not match the linked repository.'
+    local = _git(root, ['rev-parse', 'HEAD'])[1].strip()
+    if branch != head or not recovery.full_sha(local) or recovery.remote_tip(_gh_repo, branch) != local:
+        return 'Cannot confirm this exact branch and commit. Check git release-status before opening a PR.'
+    return ''
 
 
 async def resolve_git_call(
@@ -3035,9 +3067,16 @@ async def resolve_git_call(
         state["title"] = f"{state['title']} to {label}"
     elif state.get("action") == "pr_create":
         state["title"] = f"Open a pull request on {label}"
-    elif state.get("action") == "publish":
+    elif state.get("action") == "publish" and state.get("needs_approval"):
         state["title"] = f"Publish {state.get('target') or 'branch'} on {label}"
-        state["summary"] = publish_preview(root, state["command"], head, default)
+        try:
+            candidate = await asyncio.to_thread(
+                _publish_candidate, root, state['command'], default, user_id, session_id or '', repo,
+            )
+            state['summary'] = publish_preview(candidate)
+        except (OSError, CandidateError) as exc:
+            yield _done(state, run=False, note=str(exc), stop=True, branch=head)
+            return
     elif state.get("action") == "sync" and not state.get("note"):
         state["title"] = f"Sync {label} with GitHub"
         state["summary"] = sync_preview(root, head, default)
@@ -3056,7 +3095,7 @@ async def resolve_git_call(
             if blocked:
                 _audit_refused(dlog, session_id=session_id, command=(state.get("command") or "")[:180], reason="readiness")
                 yield {
-                    "type": "git_result", "ok": False, "branch": head, "pr_url": "",
+                    "type": "git_result", "action": state.get("action"), "ok": False, "branch": head, "pr_url": "",
                     "commit": "", "fix_url": report.get("fix_url") or "", "next": blocked,
                     "steps": [], "verified": [],
                 }
@@ -3067,7 +3106,7 @@ async def resolve_git_call(
             if missing:
                 _audit_refused(dlog, session_id=session_id, command=(state.get("command") or "")[:180], reason="not_pushed")
                 yield {
-                    "type": "git_result", "ok": False, "branch": head, "pr_url": "",
+                    "type": "git_result", "action": state.get("action"), "ok": False, "branch": head, "pr_url": "",
                     "commit": "", "fix_url": "", "next": missing, "steps": [], "verified": [],
                 }
                 yield _done(state, run=False, note=missing, stop=False, branch=head, next=missing, detail=missing)
@@ -3079,6 +3118,14 @@ async def resolve_git_call(
             "target": state["target"], "summary": state.get("summary") or "",
         }
         return
+    def write_identity(current):
+        return (_publish_context(user_id, session_id, current), _origin_url(root), _head_branch(root),
+                _git(root, ['rev-parse', '--verify', 'HEAD'])[1].strip(), _default_branch(root, current))
+
+    reviewed = write_identity(repo) if state.get('needs_approval') and state.get('action') in (
+        'push', 'pr_create', 'pr_ready', 'pr_merge') else None
+    if reviewed and state.get('action') in ('push', 'pr_create'):
+        state['summary'] = (state.get('summary') or '') + f'\nCurrent local commit: {reviewed[3]}'
     cards = 0
     waited = 0.0
     while state.get("needs_approval"):
@@ -3116,6 +3163,16 @@ async def resolve_git_call(
         _audit_refused(dlog, session_id=session_id, command=(state.get("command") or "")[:180], reason=reason)
         yield _done(state, run=False, note=state["note"], stop=False, branch=head, waited_s=waited)
         return
+    if state.get('action') in ('push', 'pr_create', 'pr_ready', 'pr_merge'):
+        current, err = _repo_for(session_id, user_id)
+        if err or not reviewed or reviewed != write_identity(current) or reviewed[2] != head:
+            yield _done(state, run=False, note='Repository, branch or commit changed. Review again.', stop=True, branch=head)
+            return
+    if state.get('action') == 'publish':
+        current, err = _repo_for(session_id, user_id)
+        if err or _publish_context(user_id, session_id or '', current) != candidate.context:
+            yield _done(state, run=False, note='Repository changed. Review again.', stop=True, branch=head)
+            return
     shown = " ".join((state["command"] or "").split())
     yield {"type": "progress", "content": f"Running {shown[:120] or 'git'}..."}
     started = time.perf_counter()
@@ -3132,6 +3189,7 @@ async def resolve_git_call(
             composite, state["command"],
             root=root, user_id=user_id, session_id=session_id or "", repo=repo,
             head_branch=head, default_branch=default, on_step=_on_step,
+            **({'candidate': candidate} if state.get('action') == 'publish' else {}),
         ))
         while not task.done() or not step_q.empty():
             try:
@@ -3159,6 +3217,7 @@ async def resolve_git_call(
         level=state["level"],
         mode=(mode or ""),
         exit=out.get("exit_code"),
+        transport_exit=out.get('transport_exit', next((s.get('transport_exit') for s in out.get('steps', []) if s.get('name') == 'push'), None)),
         stdout_len=len(out.get("stdout") or ""),
         duration_ms=int((time.perf_counter() - started) * 1000),
     )
@@ -3202,7 +3261,7 @@ async def resolve_git_call(
         or not ok
     ):
         yield {
-            "type": "git_result",
+            "type": "git_result", "action": state.get("action"),
             "ok": ok,
             "branch": now_on,
             "pr_url": out.get("pr_url") or "",
