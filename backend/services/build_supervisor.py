@@ -811,9 +811,11 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 if (len(creations) == len(steps) == 1 and steps[0].get('action') == 'create'
                         and creations[0].get('filename') == name and name not in files
                         and (creations[0].get('qa_result') or {}).get('verdict') == 'blocked'):
-                    text = creations[0].get('content')
-                    if isinstance(text, str) and len(text.encode('utf8')) <= 32000:
-                        draft = text
+                    # The findings concern this revision, never its predecessor.
+                    draft = sequence.retained_creation(creations[0].get('content'))
+                    if draft is None:
+                        collected.append('\n\nThe rejected proposal could not be retained for '
+                                         'targeted repair. The next attempt needs a fresh draft.')
                 remove_blocked(parsed, _qa_added)
                 # Removing a provider can invalidate a previously clean consumer.
                 verification = await verify_proposal()

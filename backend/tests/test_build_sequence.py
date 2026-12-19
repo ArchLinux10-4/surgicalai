@@ -35,6 +35,21 @@ def test_private_repair_is_atomic(edits):
         _repair_creation(raw, 'f.py', 'first x aaa x end')
 
 
+def test_identity_pairs_do_not_invalidate_or_authorize_other_repairs():
+    from services.gpt_correction import _repair_creation
+    def repair(*pairs):
+        edits = [dict(old=a, new=b) for a, b in pairs]
+        return json.loads(_repair_creation(json.dumps(dict(filename='f.py', edits=edits)),
+                                           'f.py', 'a x x end'))['content']
+    identity = ('    absent', '    absent')
+    assert repair(('a', 'start'), identity, ('x', 'x'), ('end', 'finish')) == 'start x x finish'
+    for bad in [('x', 'z'), ('absent', 'z'), ('a x', 'z'), ('', '')]:
+        with pytest.raises(ValueError):
+            repair(identity, ('a', 'start'), bad)
+    with pytest.raises(ValueError):
+        repair(identity)
+
+
 @pytest.mark.asyncio
 async def test_creation_repair_uses_original_spans_and_preserves_other_text():
     from types import SimpleNamespace
@@ -182,6 +197,17 @@ def test_26_files_one_at_a_time_repair_then_review_every_diff(env, monkeypatch):
     assert calls == paths[:5] + paths[4:] and reviews == [True]
     assert all(t['status'] == 'done' for t in list_tasks(sid, rid))
     assert events[-2]['coverage']['ok']
+
+
+@pytest.mark.parametrize('size', [32001, 65536, 65537])
+def test_creation_checkpoints_use_complete_utf8_bytes(size):
+    text = '🌐' * (size // 4) + 'x' * (size % 4)
+    parsed = dict(new_files=[dict(filename='x', content=text)])
+    steps = [dict(filename='x', action='create')]
+    saved = build_sequence.pending_creation(parsed, steps, {'x': (None, text)})
+    expected = text if size <= 65536 else None
+    assert (saved and saved['content']) == build_sequence.retained_creation(text) == expected
+    assert not build_sequence.pending_creation(parsed, steps, {'x': (None, text + 'x')})
 
 
 def test_rejected_creation_only_reaches_its_own_repair(env, monkeypatch):

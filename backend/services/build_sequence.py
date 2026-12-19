@@ -53,6 +53,13 @@ def repair_steps(issues, original, files):
     return repairs
 
 
+def retained_creation(text):
+    """Keep only a complete, bounded draft; never clip source or reuse its predecessor."""
+    if isinstance(text, str) and text.strip() and len(text.encode('utf8')) <= 65536:
+        return text
+    return None
+
+
 def pending_creation(parsed, steps, prepared):
     """Checkpoint a single clean proposal, never a decision or permission to save."""
     creations = parsed.get('new_files') or []
@@ -62,8 +69,8 @@ def pending_creation(parsed, steps, prepared):
     name = steps[0]['filename']
     item = creations[0]
     text = item.get('content')
-    if (item.get('filename') != name or not isinstance(text, str) or not text.strip()
-            or len(text.encode()) > 32000 or prepared != {name: (None, text)}):
+    if (item.get('filename') != name or retained_creation(text) is None
+            or prepared != {name: (None, text)}):
         return None
     return {k:item[k] for k in ('filename', 'content', 'language', 'summary') if isinstance(item.get(k), str)}
 

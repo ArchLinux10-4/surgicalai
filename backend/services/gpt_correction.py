@@ -352,8 +352,12 @@ def _repair_creation(raw, filename, draft):
         if not isinstance(item, dict):
             raise ValueError('Invalid repair span')
         old, new = item.get('old'), item.get('new')
-        if not isinstance(old, str) or not old.strip() or not isinstance(new, str) or old == new:
+        if not isinstance(old, str) or not old.strip() or not isinstance(new, str):
             raise ValueError('Invalid repair text')
+        # Identity pairs request no mutation. Never search for or apply them;
+        # every actual change must still resolve exactly on the same draft.
+        if old == new:
+            continue
         start = draft.find(old)
         if start < 0 or draft.rfind(old) != start:
             raise ValueError('Ambiguous or missing repair text')
