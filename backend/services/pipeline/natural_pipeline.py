@@ -6818,6 +6818,7 @@ async def run_natural_pipeline_stream(
 
             # Check at each boundary, including EOF. Rewind only the current
             # group once; the normal focused path retains its provider/deadline.
+            _anchor_retries = {}
             _cursor = 0
             while True:
                 if (_serial_plan and _cursor and (_cursor == len(_effective_plan) or
@@ -6888,6 +6889,10 @@ async def run_natural_pipeline_stream(
                 p_description = plan_item.get("description", "")
                 if not p_filename or not p_symbol:
                     continue
+                if plan_idx in _anchor_retries:
+                    p_description += ("\nRetry this step only against the supplied current file. "
+                                      "Use exact anchors and preserve unrelated code. Diagnostic: "
+                                      + _anchor_retries[plan_idx])
                 if _serial_plan and _retry_issue:
                     p_description += ('\nRetry this file from the original source. Fix the previous '
                                       'draft failure; use exact anchors in the supplied text. '
@@ -7102,6 +7107,7 @@ async def run_natural_pipeline_stream(
                     continue
 
                 p_smap = symbol_maps_by_name.get(p_filename, (None, None))[0]
+                _baseline_smap, _orig_rm = p_smap, None
                 # An earlier step in this same file already changed the running
                 # text (plan_chain_update). The symbol map was parsed from the
                 # ORIGINAL, so its line numbers are stale, and the window was
@@ -7325,6 +7331,29 @@ async def run_natural_pipeline_stream(
                     result_raw = _followup_raw_to_json(_edit_task.result())
                     _blocked_reason = "QA found the step incomplete: Focused edit call produced no valid edit block"
                     _parsed = json.loads(result_raw) if result_raw else None
+                    _anchor_failed = False
+                    _resolver_edit = _parsed
+                    if _parsed and (segment_budget_s is not None or _serial_plan or plan_run_id):
+                        from services.plan_coordinates import resolver_block, check_draft
+                        try:
+                            _resolver_edit = resolver_block(
+                                _parsed, p_filename, _orig_rm, p_content, _baseline_smap, p_smap)
+                            if p_filename.endswith('.py') and '_init_sqlite' in p_content:
+                                check_draft(_parsed, p_content, plan_item.get('description') or '')
+                        except (TypeError, ValueError) as _bad_anchor:
+                            from services.plan_build_qa import QA_INCOMPLETE_PREFIX
+                            _anchor_failed = True
+                            _blocked_reason = f'{QA_INCOMPLETE_PREFIX}: {_bad_anchor}'
+                            if segment_budget_s is not None and plan_idx not in _anchor_retries:
+                                _anchor_retries[plan_idx] = str(_bad_anchor)
+                                for _x in _step_discard(_blocked_reason, _step_stream, plan_idx):
+                                    yield _x
+                                yield sse({'type': 'progress', 'content': f'Retrying {p_symbol}: {_bad_anchor}'})
+                                _dlog('plan_anchor_retry', session_id=session_id, user_id=user_id,
+                                      filename=p_filename, symbol=p_symbol, reason=str(_bad_anchor))
+                                _cursor = plan_idx
+                                continue
+                            result_raw = None
                     if _serial_plan and _parsed and _parsed.get('filename') != p_filename:
                         _blocked_reason = f"The edit targeted another file instead of {p_filename}."
                         result_raw = None
@@ -7345,7 +7374,7 @@ async def run_natural_pipeline_stream(
                         _dlog("plan_execute_success", session_id=session_id, user_id=user_id,
                               filename=p_filename, symbol=p_symbol, raw_len=len(result_raw),
                               elapsed_s=round(time.monotonic() - _edit_start, 1))
-                        edit_blocks_raw.append(result_raw)
+                        edit_blocks_raw.append(json.dumps(_resolver_edit) if _resolver_edit is not _parsed else result_raw)
                         _plan_answered_steps.append({"filename": p_filename, "symbol": p_symbol})
                         yield sse({"type": "progress",
                                    "content": (f"Prepared {p_symbol}" if segment_budget_s is not None or _serial_plan
@@ -7482,9 +7511,9 @@ async def run_natural_pipeline_stream(
                                 # reorder them, causing line-number mismatch
                                 # (Edit 2's lines are relative to post-Edit-1).
                                 if _chain_ok and _parsed:
-                                    _parsed["_chain_seq"] = plan_idx
+                                    _resolver_edit["_chain_seq"] = plan_idx
                                     try:
-                                        _reser = _cj.dumps(_parsed)
+                                        _reser = _cj.dumps(_resolver_edit)
                                         edit_blocks_raw[-1] = _reser
                                     except Exception:
                                         pass  # best-effort
@@ -7601,6 +7630,8 @@ async def run_natural_pipeline_stream(
                                 yield _bs
                         except Exception:
                             pass
+                        if _anchor_failed:
+                            break
                         _adv = _advance_plan_step_event()
                         if _adv:
                             yield _adv

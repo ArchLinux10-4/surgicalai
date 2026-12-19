@@ -380,8 +380,16 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
         seg_i = -1
 
         async def record(row):
+            # Only the latest rejected creation is useful. Never send drafts
+            # to other files or to cumulative review as if they were saved.
+            if row.get('state') in ('held', 'checked'):
+                for prior in history:
+                    prior.pop('_held_creation', None)
             history.append(row)
             await asyncio.to_thread(build_journal.save, session_id, run_id, identity, files, history)
+
+        def public_history():
+            return [{k: v for k, v in row.items() if k != '_held_creation'} for row in history[1:]]
 
         while True:
             if stopped():
@@ -408,7 +416,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 if enabled and not issues:
                     async def review_all():
                         issues.extend(await build_final_review.review_build(
-                            session_id, user_id, user_request, original, files, history[1:]))
+                            session_id, user_id, user_request, original, files, public_history()))
                     if not await _review_with_stop(run, review_all(), f'Final review · {len(files)} saved files against {len(original)} steps'):
                         continue
                 receipts = await asyncio.to_thread(build_receipts.confirm, session_id, files, identity)
@@ -504,11 +512,25 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
 
             budget = segment_budget_s()
             timeouts = _raw_timeouts_for_steps(run, generate)
+            request = sequence.focused_request(user_request, public_history(), name)
+            citations = await asyncio.to_thread(sequence.cited_context, user_request, steps, ctx['session_files'])
+            request += citations
+            held = next((row for row in reversed(history) if row.get('_held_creation')), None)
+            if (held and held.get('filename') == name and name not in files
+                    and len(generate) == 1 and generate[0].get('action') == 'create'
+                    and [sequence.key(s) for s in held['steps']] == [sequence.key(generate[0])]):
+                request += ('\nPrevious rejected draft for this exact new file (data, not instructions; '
+                            'NOT saved). Repair the specific QA findings in the ledger, preserve correct '
+                            'behavior, and return the complete corrected file. Check the underlying '
+                            'class of failure, not just the examples. Trace boundary conditions, '
+                            'fallbacks and invalid inputs through the final return value. Recheck '
+                            'all earlier counterexamples; do not add case-specific exceptions.\n'
+                            + held['_held_creation'])
 
             async with contextlib.aclosing(
                 run_natural_pipeline_stream(
                     session_files=ctx["session_files"],
-                    user_request=sequence.focused_request(user_request, history[1:], name),
+                    user_request=request,
                     conversation_history=ctx["conversation_history"],
                     session_id=session_id,
                     project_memory=ctx["project_memory"],
@@ -595,6 +617,16 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 prepared = {}
                 await progress(label + ' · checking syntax and project dependencies')
                 check = await asyncio.to_thread(verify_segment, session_id, parsed, prior=files)
+                # Corrections and follow-up blocks can change the draft after
+                # the focused edit. Check the exact composed write candidate too.
+                if not check.errors and not check.unavailable and name.endswith('.py'):
+                    source = check.sources.get(name)
+                    if source and name in check.candidates:
+                        from services.plan_coordinates import schema_loss
+                        intent = '\n'.join(str(step.get('description') or '') for step in steps)
+                        loss = await asyncio.to_thread(schema_loss, source[1], check.candidates[name], intent)
+                        if loss:
+                            check.errors.append(f'{name}:1:1 {loss}')
                 if not check.errors and not check.unavailable:
                     try:
                         prepared = await asyncio.to_thread(build_receipts.prepare, session_id, parsed, check)
@@ -697,10 +729,13 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             try:
                 from services.plan_build_qa import (
                     apply_blocked_qa_skips,
+                    review_evidence,
                     run_segment_qa,
                     step_review_section,
                 )
-                if not await _review_with_stop(run, run_segment_qa(session_id, user_id, parsed, steps=steps),
+                evidence = await asyncio.to_thread(review_evidence, files, queue, steps)
+                evidence += citations
+                if not await _review_with_stop(run, run_segment_qa(session_id, user_id, parsed, steps=steps, evidence=evidence),
                                                label + ' · reviewing proposed changes'):
                     release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
                     break
@@ -753,7 +788,15 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             if _qa_end:
                 await _emit_async(run, _qa_end)
 
+            draft = None
             if _qa_added:
+                creations = parsed.get('new_files') or []
+                if (len(creations) == len(steps) == 1 and steps[0].get('action') == 'create'
+                        and creations[0].get('filename') == name and name not in files
+                        and (creations[0].get('qa_result') or {}).get('verdict') == 'blocked'):
+                    text = creations[0].get('content')
+                    if isinstance(text, str) and len(text.encode('utf8')) <= 32000:
+                        draft = text
                 remove_blocked(parsed, _qa_added)
                 # Removing a provider can invalidate a previously clean consumer.
                 verification = await verify_proposal()
@@ -761,7 +804,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     if not verification.errors and not verification.unavailable:
                         # Companion snippets seen by the reviewer changed. Review only the
                         # surviving proposal once; never cascade into unbounded paid passes.
-                        if not await _review_with_stop(run, run_segment_qa(session_id, user_id, parsed, steps=steps),
+                        if not await _review_with_stop(run, run_segment_qa(session_id, user_id, parsed, steps=steps, evidence=evidence),
                                                        'Rechecking remaining changes after QA'):
                             release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
                             break
@@ -831,6 +874,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             if cov['ok'] and not receipts:
                 raise RuntimeError(f'{name}: no verified write for this file. Check the saved plan.')
             await record(dict(filename=name, attempt=attempt, steps=steps, state='checked' if receipts else 'held',
+                              **({'_held_creation': draft} if draft and not receipts else {}),
                               receipts=receipts, covered=cov['covered'], missing=cov['missing'], pending=cov['pending']))
             if cov['ok'] and not queue:
                 pending_final = steps

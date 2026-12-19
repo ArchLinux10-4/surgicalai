@@ -12,6 +12,74 @@ from test_build_apply import _change
 from tests.test_plan_build import plan_db  # noqa: F401
 
 
+@pytest.mark.parametrize('shift', [1, 6, -1])
+def test_chained_line_edits_use_current_coordinates(env, monkeypatch, shift):
+    from services import pipeline
+    from services.repositories import repository_for_session
+    from tests import loop_harness as h
+    client, root, sid = _open_session(env, 'line-shift')
+    repo = repository_for_session(sid)['id']
+    assert client.patch(f'/api/repositories/{repo}', json={'auto_apply': True}).is_success
+    rid, name = str(uuid.uuid4()), 'storage.py'
+    original = ('def first():\n    x = 1\n    return x\n\n\n'
+                'def second():\n    keep = 1\n    return keep\n')
+    (root / name).write_text(original)
+    assert client.post(f'/api/repositories/{repo}/stage', json={'session_id':sid,'path':name}).is_success
+    create_tasks(sid, rid, [dict(filename=name, symbol=sym, kind='code', source='plan',
+        title=sym, detail='Return two') for sym in ('first', 'second')])
+    monkeypatch.setattr('database.get_setting', lambda k,d=None: '0' if k == 'plan_build_qa' else d)
+    h._install(monkeypatch, [], settings={'plan_step_followup':'false'})
+    replacement = '    # added\n' * (shift+1) + '    return 2'
+    calls = []
+
+    async def focus(client, model, file, symbol, description, content, *args, **kwargs):
+        calls.append(symbol)
+        if symbol == 'first':
+            start, end, code = 2, 3, replacement
+        else:
+            start = end = 8 + shift
+            assert content.splitlines()[start-1] == '    return keep'
+            code = '    return keep + 1'
+        return json.dumps(dict(filename=file, symbol=symbol, description='Return two',
+                               edit_start_line=start, edit_end_line=end, new_code=code))
+
+    monkeypatch.setattr(pipeline, '_execute_single_edit', focus)
+    events = run(sid, rid)
+    assert calls == ['first', 'second']
+    assert events[-2]['coverage']['ok']
+    assert (root / name).read_text() == original.replace('    x = 1\n    return x', replacement).replace(
+        'return keep', 'return keep + 1')
+
+
+def test_preserve_unrelated_schema_and_allow_explicit_removal():
+    from services.plan_coordinates import check_draft, schema_loss
+    before = 'def _init_sqlite():\n    cur.execute("CREATE TABLE pins (id TEXT, symbol_path TEXT)")\n'
+    after = before.replace(', symbol_path TEXT', '')
+    assert 'pins.symbol_path' in schema_loss(before, after, 'Add a title flag')
+    assert not schema_loss(before, after, 'Drop symbol_path from pins')
+    with pytest.raises(ValueError, match='pins.symbol_path'):
+        check_draft(dict(old_code=before, new_code=after), before, 'Add a title flag')
+    with pytest.raises(ValueError, match='pins.symbol_path'):
+        check_draft(dict(edit_start_line=2, edit_end_line=2, new_code=after.splitlines()[1]), before, 'Add a title flag')
+
+
+def test_ambiguous_or_changed_target_never_gets_guessed_coordinates():
+    from services.plan_coordinates import resolver_block
+    from types import SimpleNamespace as NS
+    block = dict(filename='a.py', symbol='f', edit_start_line=3, edit_end_line=3)
+    old = NS(name='f', full_path='f', symbol_type='function', start_line=1, end_line=2, code='def f():\n    pass')
+    now = NS(**{**vars(old), 'start_line':2, 'end_line':3})
+    before, running = old.code, '\n' + old.code
+    def translate(symbols):
+        return resolver_block(block, 'a.py', before, running, NS(symbols=[old]), NS(symbols=symbols))
+    with pytest.raises(ValueError, match='uniquely'):
+        translate([now, now])
+    assert translate([now])['edit_start_line'] == 2 and block['edit_start_line'] == 3
+    now.code += '  # changed'
+    with pytest.raises(ValueError, match='moved and changed'):
+        translate([now])
+
+
 def setup_run(env, monkeypatch, count):
     from services.repositories import repository_for_session
     client, folder, sid = _open_session(env, 'sequence')
@@ -74,6 +142,70 @@ def test_26_files_one_at_a_time_repair_then_review_every_diff(env, monkeypatch):
     assert calls == paths[:5] + paths[4:] and reviews == [True]
     assert all(t['status'] == 'done' for t in list_tasks(sid, rid))
     assert events[-2]['coverage']['ok']
+
+
+def test_rejected_creation_only_reaches_its_own_repair(env, monkeypatch):
+    root, sid, rid, paths = setup_run(env, monkeypatch, 2)
+    calls, reviews = [], []
+
+    async def generate(**kw):
+        name = kw['forced_edit_plan'][0]['filename']
+        assert not (root / name).exists()
+        assert ('REJECTED_VALUE' in kw['user_request']) == (len(calls) == 1)
+        calls.append(name)
+        yield event(name, 'REJECTED_VALUE = 0\n' if len(calls) == 1 else 'VALUE = 1\n')
+
+    async def qa(session, user, parsed, **kw):
+        if len(calls) == 1:
+            parsed['new_files'][0]['qa_result'] = dict(verdict='blocked', qa_score=2, summary='Wrong value')
+        if len(calls) == 3:
+            assert '+VALUE = 1' in kw['evidence'] and 'REJECTED_VALUE' not in kw['evidence']
+        return 1
+
+    async def review(s, u, request, steps, files, history):
+        assert 'REJECTED_VALUE' not in str((request, steps, files, history))
+        reviews.append(True)
+        return []
+
+    monkeypatch.setattr('services.plan_build_qa.run_segment_qa', qa)
+    monkeypatch.setattr('services.pipeline.run_natural_pipeline_stream', generate)
+    monkeypatch.setattr('services.build_final_review.review_build', review)
+    events = run(sid, rid)
+    assert calls == paths[:1] + paths and reviews == [True], events[-3:]
+    assert events[-2]['coverage']['ok']
+
+
+def test_qa_context_separates_migrations_from_future_obligations(monkeypatch):
+    from services import plan_build_qa as qa
+    steps = [dict(filename='chat.py', symbol='create', description='Set eligibility')]
+    queue = [[dict(filename='chat.py', symbol='save', description='Check eligibility atomically')]]
+    evidence = qa.review_evidence({'db.py': ('', 'ADD COLUMN eligibility\n')}, queue, steps)
+    seen = []
+
+    async def reviewer(**kw):
+        seen.append(kw)
+        return dict(qa_score=4, verdict='blocked', summary='Missing current obligation')
+
+    monkeypatch.setattr('services.pipeline.run_qa_agent', reviewer)
+    monkeypatch.setattr('database.get_setting', lambda key, default=None: default)
+    parsed = {'changes_by_file': {'chat.py': {'changes': [dict(symbol={'name':'create'},
+              original_code='x = 1', new_code='x = 2')]}}}
+    asyncio.run(qa.run_segment_qa('s', 'u', parsed, steps=steps, evidence=evidence))
+    saved, later = seen[0]['targeted_context'].split('LATER STEPS')
+    assert '+ADD COLUMN eligibility' in saved and 'atomically' not in saved
+    assert 'NOT IMPLEMENTED' in later and 'atomically' in later
+    assert 'Set eligibility' in seen[0]['user_request'] and qa.apply_blocked_qa_skips(parsed)
+
+
+def test_citations_require_exact_unique_staged_code_and_related_declarations():
+    step = [{'filename':'target.py', 'description':'Handle pasted context'}]
+    request = 'Pasted context: `lib/source.ts:5` and `private.ts:1`'
+    row = dict(filename='lib/source.ts', file_type='code', content=(
+        'const OPEN = "marker"\nconst OTHER = "irrelevant"\n\n\nreturn OPEN\n'))
+    context = build_sequence.cited_context(request, step, [row])
+    assert 'marker' in context and 'irrelevant' not in context and 'private.ts' not in context
+    for staged in ([], [row, row], [dict(row, file_type='image')], [dict(row, filename='source.ts')]):
+        assert not build_sequence.cited_context(request, step, staged)
 
 
 def test_failed_review_resume_does_not_regenerate_files(env, monkeypatch):
