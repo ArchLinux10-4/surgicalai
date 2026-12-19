@@ -126,7 +126,7 @@ export function todoSummary(phase: PlanPhase, tasks: PlanTask[]): string {
   const done = tasks.filter((t) => t.status === 'done').length
   const delivered = tasks.filter((t) => t.delivered).length
   const meter = phase === 'implementing' ? delivered || done : done
-  if (phase === 'complete') return 'All done'
+  if (phase === 'complete') return done === total && total > 0 ? 'All done' : `${done} of ${total} done`
   if (phase === 'implementing') return `Building ${meter} of ${total}`
   const open = needsWorkCount(tasks)
   if (open > 0) return `${open} need work`
@@ -146,7 +146,10 @@ export function planTabBadge(
       count: tasks.filter((t) => t.status !== 'done').length,
     }
   }
-  if (phase === 'complete') return { kind: 'done', count: 0 }
+  if (phase === 'complete') {
+    const count = tasks.filter(t => t.status !== 'done').length
+    return count || !tasks.length ? { kind: 'attention', count } : { kind: 'done', count: 0 }
+  }
   const open = tasks.filter(
     (t) => t.status === 'pending' || t.status === 'blocked' || t.status === 'error',
   ).length

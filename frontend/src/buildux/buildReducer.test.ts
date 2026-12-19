@@ -24,6 +24,17 @@ function ev(partial: RunEvent): RunEvent {
 }
 
 describe('build reducer', () => {
+  it('an old abort cannot stop a new plan; EOF alone cannot complete its running step', () => {
+    const run = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 2, meta: { kind: 'plan' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 2, chunk: { type: 'build_step', id: 0, status: 'running' } }),
+      ev({ type: 'end', sessionId: 's', now: 3, streamSeq: 1, reason: 'aborted' }),
+      ev({ type: 'end', sessionId: 's', now: 4, streamSeq: 2, reason: 'done' }),
+    ]).s
+    assert.equal(run.status, 'partial')
+    assert.equal(run.steps[0].status, 'skipped')
+  })
+
   it('uses final verification even when the generated edit reported done', () => {
     const step = { id: 0, filename: 'Panel.tsx', symbol: 'Panel' }
     const runs = fold([
@@ -138,7 +149,7 @@ describe('build reducer', () => {
     assert.equal(finished.status, 'partial')
   })
 
-  it('finalizes a plan run from coverage without rewriting step statuses', () => {
+  it('does not claim completion without coverage or rewrite unrelated steps', () => {
     const runs = fold([
       ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 2, meta: { kind: 'plan', runId: 'pr' }, planTitle: 'Checkout plan' }),
       ev({
@@ -153,7 +164,7 @@ describe('build reducer', () => {
     assert.equal(runs.s.steps[0].status, 'done')
     assert.equal(runs.s.steps[0].kind, 'create')
     assert.equal(runs.s.steps[0].label, 'Create a.py')
-    assert.equal(runs.s.status, 'done')
+    assert.equal(runs.s.status, 'partial')
   })
 
   it('keeps an agent run open across task streams until tasks_complete', () => {

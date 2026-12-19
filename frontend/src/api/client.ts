@@ -6,6 +6,7 @@ import type { StreamEvent } from './streamEvents'
 import { tapStreamStart } from '../buildux/streamTap.ts'
 import { saveBlob } from '../lib/saveBlob'
 import { readRewrite } from './promptRewrite'
+import { turnGuard } from './turnGuard'
 
 const BASE = (import.meta.env.VITE_API_URL ?? '') + '/api'
 
@@ -256,6 +257,7 @@ function streamViaWS(
   controller.signal.addEventListener('abort', closeWs)
 
   ws.onopen = () => {
+    if (controller.signal.aborted) return
     opened = true
     ws.send(JSON.stringify(data))
     // Expose a back-channel sender (human-in-the-loop file responses). Only
@@ -267,6 +269,7 @@ function streamViaWS(
   }
 
   ws.onmessage = (ev: MessageEvent) => {
+    if (controller.signal.aborted) return
     buffer += typeof ev.data === 'string' ? ev.data : ''
     const parts = buffer.split('\n')
     buffer = parts.pop() ?? ''
@@ -279,8 +282,8 @@ function streamViaWS(
   ws.onclose = () => {
     controller.signal.removeEventListener('abort', closeWs)
     registerSender?.(null)                  // back-channel is gone
-    if (!opened) { onOpenFail(); return }   // never connected → safe to fall back
     if (aborted) return                     // user cancelled → match fetch: no onDone
+    if (!opened) { onOpenFail(); return }   // never connected → safe to fall back
     if (buffer.trim()) processLine(buffer.trimEnd())
     fireDone()                              // idempotent — no-op if `done` already fired
   }
@@ -881,13 +884,23 @@ export const api = {
       const controller = attachSteer(new AbortController(), () => sendToServer)
       let tap = tapStreamStart(data.session_id, { kind: 'smart', mode: data.mode, message: data.message }, controller.signal)
       const tokens: string[] = []
-      let doneCalled = false
+      const turn = turnGuard(controller.signal)
+      const fail = (message: string) => {
+        if (turn.finish() === 'ignore') return
+        tap.end('error')
+        onError(message)
+      }
       let _modelUsed = ''
       // Back-channel sender, populated once the WS opens (null on HTTP/SSE).
       let sendToServer: ((msg: unknown) => void) | null = null
       const fireDone = (sources?: any[]) => {
-        if (doneCalled) return
-        doneCalled = true
+        const outcome = turn.finish()
+        if (outcome === 'ignore') return
+        if (outcome === 'interrupted') {
+          tap.end('error')
+          onError('Review interrupted before a final result. Follow-ups are paused.')
+          return
+        }
         tap.end('done')
         if (sources?.length) onDoneSources?.(sources)
         onDone(tokens.join(''), _modelUsed)
@@ -895,7 +908,7 @@ export const api = {
 
       // Transport-independent SSE line handler — shared by WS and fetch paths.
       const processLine = (line: string) => {
-        if (!line.startsWith('data: ')) return
+        if (!turn.live() || !line.startsWith('data: ')) return
         let chunk: StreamEvent
         try {
           chunk = JSON.parse(line.slice(6))
@@ -907,13 +920,19 @@ export const api = {
           tap = tapStreamStart(data.session_id, { kind: 'smart', mode: data.mode, message: data.message }, controller.signal)
         }
         tap.chunk(chunk)
+        if (chunk.type === 'qa_progress') turn.progress()
+        if (chunk.type === 'qa_done') turn.reviewed()
         const handlers: StreamHandlers = {
           onProgress,
           pushToken: (token) => { tokens.push(token); onToken(token) },
-          onResult,
+          onResult: result => {
+            if (result?.qa_status === 'pending') turn.progress()
+            else turn.reviewed()
+            onResult(result)
+          },
           noteModel: (model) => { _modelUsed = model },
           fireDone,
-          onError,
+          onError: fail,
           onCreditPaused,
           onWebSearch,
           onThinking: typeof onThinking === 'function' ? onThinking : undefined,
@@ -962,8 +981,7 @@ export const api = {
         }).then(async res => {
           if (!res.ok) {
             const err = await res.json().catch(() => ({ detail: res.statusText }))
-            onError(err.detail || `HTTP ${res.status}`)
-            fireDone()
+            fail(err.detail || `HTTP ${res.status}`)
             return
           }
           const reader = res.body!.getReader()
@@ -979,10 +997,10 @@ export const api = {
               processLine(line.trimEnd())
             }
             pump()
-          }).catch(e => { if (e.name !== 'AbortError') { onError(e.message); fireDone() } })
+          }).catch(e => { if (e.name !== 'AbortError') fail(e.message) })
 
           pump()
-        }).catch(e => { if (e.name !== 'AbortError') { onError(e.message); fireDone() } })
+        }).catch(e => { if (e.name !== 'AbortError') fail(e.message) })
       }
 
       // WebSocket-first (removes Railway's 15-min transport wall); on a

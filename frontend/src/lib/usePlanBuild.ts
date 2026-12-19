@@ -3,6 +3,7 @@ import { api } from '../api/client'
 import { toast } from './toast'
 import { handleBuildEvent } from './planBuildAttach'
 import { canStartBuild } from './planBuildGate'
+import { buildCoverage } from './buildCoverage'
 import { continueNote, continueTarget } from './planContinueTarget'
 import { useAppStore } from '../stores/appStore'
 
@@ -58,11 +59,18 @@ export function usePlanBuild(sessionId?: string | null) {
 
   const stop = async () => {
     if (!planRunId || !sid) return
+    const controller = buildControllers.get(sid)
+    useAppStore.getState().setSteerPaused(sid, true)
+    // A background supervisor outlives its SSE reader. Keep observing its
+    // final coverage, including any writes that preceded the stop request.
+    setPlanBuildError(sid, 'Stop requested. Waiting for the build to finish…')
     try {
       await api.stream.stopBuild(planRunId)
-    } catch { /* still abort local stream */ }
-    buildControllers.get(sid)?.abort()
-    buildControllers.delete(sid)
+    } catch {
+      if (controller === buildControllers.get(sid) && useAppStore.getState().plansBySession[sid]?.phase === 'implementing') {
+        setPlanBuildError(sid, 'Stop not confirmed. Check the active build and try again.')
+      }
+    }
   }
 
   const build = () => {
@@ -83,10 +91,18 @@ export function usePlanBuild(sessionId?: string | null) {
     clearPlanBuildError(sid)
     const runId = gate.runId
     const turnStarted = Date.now()
+    let receivedOutcome = false
     const onPlan = (event: any) => {
+      if (buildControllers.get(sid) !== controller || (event.run_id && event.run_id !== runId)) return
+      if (event.type === 'plan_coverage' || event.type === 'plan_failed') receivedOutcome = true
       applyPlanEvent(sid, event)
       handleBuildEvent(sid, event)
       if (event?.type === 'plan_coverage') {
+        const { complete, message } = buildCoverage(event)
+        if (!complete) {
+          toast.warning('Build incomplete', message)
+          return
+        }
         const state = useAppStore.getState()
         const viewing = !!planId && state.planTabs.activeId === planId
         const here = state.activeSessions === sid
@@ -110,10 +126,13 @@ export function usePlanBuild(sessionId?: string | null) {
         } as any)
       },
       () => {
+        if (buildControllers.get(sid) !== controller) return
         buildControllers.delete(sid)
+        if (!receivedOutcome) setPlanBuildError(sid, 'Build ended without confirmed coverage. Reopen the plan to check its status.')
         handleBuildEvent(sid, { type: 'build_message' })
       },
       (err) => {
+        if (buildControllers.get(sid) !== controller) return
         buildControllers.delete(sid)
         const msg = typeof err === 'string' ? err : String(err)
         setPlanBuildError(sid, msg)

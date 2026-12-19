@@ -39,7 +39,7 @@ function useElapsed(startedAt: number, running: boolean): number {
 function statusSentence(run: { status: string; error: string; files: string[]; added: number; removed: number }, elapsed: string): string {
   if (run.status === 'failed') return run.error || 'Build failed'
   if (run.status === 'stopped') return 'Stopped'
-  if (run.status === 'partial') return `Finished with steps skipped · ${elapsed}`
+  if (run.status === 'partial') return `Incomplete · ${elapsed}`
   const files = run.files.length
   return `Built ${files} file${files === 1 ? '' : 's'} · +${run.added} −${run.removed} · ${elapsed}`
 }
@@ -64,7 +64,12 @@ export function BuildRunHeader({ sessionId }: { sessionId: string | null }) {
   const cursor = stepCursor(run)
   const next = !open && nextInPlan(run)
   const working = !terminal
-  const width = cursor.total > 0 ? Math.round((cursor.n / cursor.total) * 100) : (working ? 12 : 100)
+  // A terminal cursor points at the last attempted step, not the number
+  // completed. In particular, never paint 100% on an incomplete segment.
+  const incomplete = terminal && run.status !== 'done'
+  const count = incomplete ? run.steps.filter(step => step.status === 'done').length : cursor.n
+  const hideMeter = incomplete && count === cursor.total
+  const width = hideMeter ? 0 : cursor.total > 0 ? Math.round((count / cursor.total) * 100) : (working ? 12 : 100)
   const rowLabel = terminal ? statusSentence(run, elapsed) : (cursor.total > 0 ? `Step ${cursor.n}: ${cursor.label}` : (run.detail || 'Working'))
   const tone = run.status === 'failed' ? 'border-danger/50' : run.status === 'partial' ? 'border-warning/50' : flash ? 'bld-flash' : ''
 
@@ -114,8 +119,8 @@ export function BuildRunHeader({ sessionId }: { sessionId: string | null }) {
           {rowLabel}
           {next && <span className="mt-0.5 block truncate text-[12px] text-muted" title={next}>Next in plan: {next}</span>}
         </span>
-        {cursor.total > 0 ? (
-          <span className="shrink-0 font-mono text-[12px] text-muted">{cursor.n}/{cursor.total}</span>
+        {cursor.total > 0 && !hideMeter ? (
+          <span className="shrink-0 font-mono text-[12px] text-muted">{count}/{cursor.total}</span>
         ) : null}
       </button>
       <div className="relative h-0.5 bg-border/40">

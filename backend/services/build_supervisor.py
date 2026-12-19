@@ -252,6 +252,28 @@ def _plan_tasks(session_id: str, run_id: str) -> list[dict]:
     ]
 
 
+async def _review_with_stop(run, review, label):
+    """Keep the supervisor responsive even when a reviewer is silent."""
+    from services.heal_windows import own_tasks
+    from services.task_planner import cancel_requested_for_run
+
+    task = asyncio.create_task(review)
+    start = time.monotonic()
+    async with own_tasks([task]):
+        emitted = -1
+        while not task.done():
+            if run.stop or cancel_requested_for_run(run.session_id, run.run_id):
+                run.stop = True
+                return False
+            elapsed = int(time.monotonic() - start)
+            if elapsed // 10 != emitted:
+                emitted = elapsed // 10
+                await _emit_async(run, {'type': 'progress', 'content': f'{label} · {elapsed}s · not written'})
+            await asyncio.wait({task}, timeout=0.5)
+        task.result()
+        return not run.stop
+
+
 async def _supervise(run: BuildRun, initial_steps: list[dict]):
     from database import get_db_ctx
     from services.pipeline import run_natural_pipeline_stream, _dlog
@@ -269,8 +291,9 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
     )
     from services.build_apply import apply_segment_result
     from services.build_verification import (
-        COMPILER, hold_unverified, remove_blocked, verify_segment,
+        COMPILER, hold_unverified, remove_blocked, verify_segment, assert_current, project_identity,
     )
+    from services.build_staging import Staging
     from services.build_plan_context import load_plan_context
     from services.task_planner import cancel_requested_for_run
     from routers.chat import (
@@ -285,6 +308,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
     from services.usage_context import set_usage_context
     set_usage_context(session_id, user_id, purpose="plan")
     steps = list(initial_steps)
+    staged = Staging()
     zero_progress_streak = 0
     segment_keys_all: set[tuple[str, str]] = set()
     baseline: dict[str, str] = {}
@@ -300,6 +324,10 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 break
             if not steps:
                 break
+
+            generate = [s for s in steps if _norm_key(s['filename'], s['symbol']) not in staged.keys]
+            if not generate:
+                break  # No repair budget left. Never apply the cached subset alone.
 
             run.segment = seg_i + 1
             segment_keys = {
@@ -328,7 +356,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 await _emit_async(run, {
                     "type": "build_segment",
                     "segment": run.segment,
-                    "remaining": len(steps),
+                    "remaining": len(generate),
                 })
 
             collected: list[str] = []
@@ -343,7 +371,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             progress_before = _count_done_steps(session_id, run_id)
 
             budget = segment_budget_s()
-            timeouts = _raw_timeouts_for_steps(run, steps)
+            timeouts = _raw_timeouts_for_steps(run, generate)
 
             async with contextlib.aclosing(
                 run_natural_pipeline_stream(
@@ -354,7 +382,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     project_memory=ctx["project_memory"],
                     session_summary=ctx["session_summary"],
                     user_id=user_id,
-                    forced_edit_plan=steps,
+                    forced_edit_plan=generate,
                     plan_run_id=run_id,
                     segment_budget_s=budget,
                     plan_step_timeouts=timeouts,
@@ -419,9 +447,20 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     parsed = recovered
                     result_content = json.dumps(recovered)
 
+            if run.stop or cancel_requested_for_run(session_id, run_id):
+                release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
+                break
+            if staged.entries and not saw_credit_paused and not error_message:
+                staged.restore(parsed, ctx['session_files'], await asyncio.to_thread(project_identity, session_id))
+                collected.append(f'\n\nReused {len(staged.entries)} staged file(s). Verifying the combined proposal.')
+            staged = Staging()
+
             async def verify_proposal():
                 check = await asyncio.to_thread(verify_segment, session_id, parsed)
+                staged.retain(parsed, steps, ctx['session_files'], check)
                 note = hold_unverified(parsed, steps, check)
+                if staged.entries:
+                    note += f'\nRetained {len(staged.entries)} file(s) in memory for this build only. Not written.'
                 if check.session_only:
                     collected.append("\n\nProject type check unavailable: no local project attached.")
                 if note:
@@ -434,7 +473,13 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 return check
 
             verification = await verify_proposal()
+            if run.stop or cancel_requested_for_run(session_id, run_id):
+                release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
+                break
             if saw_credit_paused:
+                if verification.candidates and (parsed.get('changes_by_file') or parsed.get('new_files')):
+                    # A pause is not a QA pass. Keep the task pending, not an applicable diff.
+                    parsed = {}
                 if parsed:
                     apply_out = apply_segment_result(
                         session_id, parsed, label="Build segment (credit pause)",
@@ -528,7 +573,10 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     run_segment_qa,
                     step_review_section,
                 )
-                await run_segment_qa(session_id, user_id, parsed, steps=steps)
+                if not await _review_with_stop(run, run_segment_qa(session_id, user_id, parsed, steps=steps),
+                                               'Reviewing proposed changes'):
+                    release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
+                    break
                 _qa_added = apply_blocked_qa_skips(parsed)
             except Exception as exc:
                 raise RuntimeError("Step review failed before application") from exc
@@ -583,7 +631,26 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 # Removing a provider can invalidate a previously clean consumer.
                 if verification.candidates:
                     verification = await verify_proposal()
+                    if verification.candidates and not verification.errors and not verification.unavailable:
+                        # Companion snippets seen by the reviewer changed. Review only the
+                        # surviving proposal once; never cascade into unbounded paid passes.
+                        if not await _review_with_stop(run, run_segment_qa(session_id, user_id, parsed, steps=steps),
+                                                       'Rechecking remaining changes after QA'):
+                            release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
+                            break
+                        rejected = apply_blocked_qa_skips(parsed)
+                        collected.append('\n\n**Final candidate review**\n' + step_review_section(parsed))
+                        if rejected:
+                            verification.unavailable = 'Final review rejected a remaining dependency. Review the plan.'
+                            collected.append('\n\n' + hold_unverified(parsed, steps, verification))
+            if run.stop or cancel_requested_for_run(session_id, run_id):
+                release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
+                break
             if parsed.get("changes_by_file") or parsed.get("new_files"):
+                await asyncio.to_thread(assert_current, session_id, verification)
+                if run.stop or cancel_requested_for_run(session_id, run_id):
+                    release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
+                    break
                 apply_out = apply_segment_result(
                     session_id, parsed, label=f"Build segment {run.segment}",
                     verified=verification.candidates,
@@ -621,7 +688,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
 
             await _publish_segment(run, parsed, collected)
 
-            _bump_attempts(run, parsed, segment_keys, steps)
+            _bump_attempts(run, parsed, segment_keys - staged.keys, steps)
 
             progress_after = _count_done_steps(session_id, run_id)
             made_progress = progress_after > progress_before or bool(
@@ -642,6 +709,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             eligible = _eligible_follow_on_keys(
                 session_id, run_id, segment_keys_all, run.attempts, parsed,
             )
+            if staged.entries and not (eligible - staged.keys):
+                break
             # Carry QA complaints into the retried step text (follow_on_steps
             # rebuilds from the saved plan detail only).
             _qa_reasons = {
@@ -895,10 +964,13 @@ def _coverage_from_tasks(planned_steps: list[dict], tasks: list[dict]) -> dict:
                 "symbol": sym,
                 "reason": (t.get("result_summary") or "").strip() or "This step still needs work.",
             })
-        elif st not in ("cancelled",):
+        else:
             missing.append({"filename": fn, "symbol": sym})
+    observed = {_norm_key(t.get('filename', ''), t.get('symbol', '')) for t in tasks}
+    missing.extend({'filename': s['filename'], 'symbol': s['symbol']} for s in planned_steps
+                   if _norm_key(s['filename'], s['symbol']) not in observed)
     return {
-        "ok": len(pending) == 0 and len(missing) == 0,
+        "ok": bool(planned_keys) and not pending and not missing,
         "covered": covered,
         "pending": pending,
         "missing": missing,

@@ -1,5 +1,6 @@
 import { retainFailedWrite } from '../lib/releaseReview'
 import { create } from 'zustand'
+import { recordProgress } from '../lib/healProgress'
 import type { ChatSession, ChatMessage, FileContent, SurgicalAnalysis, AppSettings, FileNode, PromptTemplate, ImpactAnalysis, GitHubTargetState, ToolActivityEvent, ToolRow } from '../types'
 import { applyToolEvent, stopRunning } from '../lib/toolActivity'
 import { api } from '../api/client'
@@ -302,6 +303,7 @@ interface AppState {
   setQaHeal: (sessionId: string, changeId: string, heal: any) => void
   setQaNote: (sessionId: string, changeId: string, qa: any) => void
   setQaProgress: (sessionId: string, changeId: string, progress: any) => void
+  clearQaProgress: (sessionId: string) => void
 
   // Multi-file
   multiFileMode: boolean
@@ -687,17 +689,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
     }
   }),
-  setQaProgress: (sessionId, changeId, progress) => set((state) => {
-    const prev = (state.qaProgress[sessionId] || {})[changeId]
-    return {
-      qaProgress: {
-        ...state.qaProgress,
-        [sessionId]: {
-          ...(state.qaProgress[sessionId] || {}),
-          [changeId]: { ...progress, at: prev?.at || Date.now() },
-        },
-      },
-    }
+  setQaProgress: (sessionId, changeId, progress) => set((state) => ({
+    qaProgress: {
+      ...state.qaProgress,
+      [sessionId]: recordProgress(state.qaProgress[sessionId], changeId, progress, Date.now()),
+    },
+  })),
+  clearQaProgress: (sessionId) => set((state) => {
+    const { [sessionId]: _old, ...qaProgress } = state.qaProgress
+    return { qaProgress }
   }),
   setQaHeal: (sessionId, changeId, heal) => set((state) => ({
     qaHeals: {

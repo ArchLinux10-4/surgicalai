@@ -5691,6 +5691,10 @@ async def run_natural_pipeline_stream(
             # A question is done on the first prose answer. An edit request
             # still gets one nudge, then stops.
             if not _has_edits_or_plan and full_response.strip() and not _native_check_answered:
+                from services.edit_intent import package_only
+                if not forced_edit_plan and not plan_run_id and package_only(user_request):
+                    _dlog('agent_loop_package_answer_exit', session_id=session_id, user_id=user_id, turn=_turn)
+                    break
                 if _release_followup:
                     from services.edit_intent import (
                         RELEASE_NUDGE as _rf_nudge,
@@ -10297,48 +10301,53 @@ async def run_natural_pipeline_stream(
             for cs in change_shells
         ]
 
+        from services.heal_windows import (
+            HealBudget, WindowRejected, evidence_lines, own_tasks, window_progress,
+        )
+
         # Wait for all QA to finish, sending visible progress every 20 s
         pending = set(qa_tasks)
         _reviewed: set = set()
-        while pending:
-            done_set, pending = await asyncio.wait(pending, timeout=20.0)
-            for _t in done_set:
-                _ti = qa_tasks.index(_t)
-                if _ti in _reviewed:
-                    continue
-                _reviewed.add(_ti)
-                try:
-                    _r = _t.result()
-                except (Exception, asyncio.CancelledError):
-                    _r = {}
-                if not isinstance(_r, dict):
-                    _r = {}
-                yield sse({"type": "qa_progress",
-                           "change_id": change_shells[_ti]["change_id"],
-                           "phase": "reviewed", "verdict": _r.get("verdict"),
-                           "score": _r.get("qa_score"), "model": model_for("qa"),
-                           "done": len(_reviewed), "total": len(qa_tasks),
-                           "elapsed_s": round(time.time() - _qa_t0, 1)})
-            if pending:
-                _qa_elapsed = int(time.time() - _qa_t0)
-                if _qa_elapsed >= 180:
-                    for _late in list(pending):
-                        _late.cancel()
-                    if pending:
-                        await asyncio.wait(pending)
-                    _dlog("qa_stage_time_budget", session_id=session_id,
-                          user_id=user_id, elapsed_s=_qa_elapsed,
-                          remaining=len(pending))
-                    pending = set()
-                    break
-                _qa_done_count = len(qa_tasks) - len(pending)
-                yield sse({"type": "progress",
-                           "content": f"QA: {_qa_done_count}/{len(qa_tasks)} checks done… ({_qa_elapsed}s)"})
-                _dlog("qa_keepalive",
-                      session_id=session_id, user_id=user_id,
-                      elapsed_s=_qa_elapsed,
-                      done=_qa_done_count, total=len(qa_tasks),
-                      pipeline_elapsed_s=round(time.time() - _pipeline_t0, 1))
+        async with own_tasks(qa_tasks):
+            while pending:
+                done_set, pending = await asyncio.wait(pending, timeout=20.0)
+                for _t in done_set:
+                    _ti = qa_tasks.index(_t)
+                    if _ti in _reviewed:
+                        continue
+                    _reviewed.add(_ti)
+                    try:
+                        _r = _t.result()
+                    except (Exception, asyncio.CancelledError):
+                        _r = {}
+                    if not isinstance(_r, dict):
+                        _r = {}
+                    yield sse({"type": "qa_progress",
+                               "change_id": change_shells[_ti]["change_id"],
+                               "phase": "reviewed", "verdict": _r.get("verdict"),
+                               "score": _r.get("qa_score"), "model": model_for("qa"),
+                               "done": len(_reviewed), "total": len(qa_tasks),
+                               "elapsed_s": round(time.time() - _qa_t0, 1)})
+                if pending:
+                    _qa_elapsed = int(time.time() - _qa_t0)
+                    if _qa_elapsed >= 180:
+                        for _late in list(pending):
+                            _late.cancel()
+                        if pending:
+                            await asyncio.wait(pending)
+                        _dlog("qa_stage_time_budget", session_id=session_id,
+                              user_id=user_id, elapsed_s=_qa_elapsed,
+                              remaining=len(pending))
+                        pending = set()
+                        break
+                    _qa_done_count = len(qa_tasks) - len(pending)
+                    yield sse({"type": "progress",
+                               "content": f"QA: {_qa_done_count}/{len(qa_tasks)} checks done… ({_qa_elapsed}s)"})
+                    _dlog("qa_keepalive",
+                          session_id=session_id, user_id=user_id,
+                          elapsed_s=_qa_elapsed,
+                          done=_qa_done_count, total=len(qa_tasks),
+                          pipeline_elapsed_s=round(time.time() - _pipeline_t0, 1))
 
         qa_results = []
         for t in qa_tasks:
@@ -10743,6 +10752,8 @@ async def run_natural_pipeline_stream(
         # bounded "collapse-only" round that runs ONLY to consume a pending
         # collapse hint. With no pending hint the extra iteration breaks
         # immediately at the top, so normal runs behave exactly as before.
+        _mw_budget = None
+        _mw_stopped = set()  # exhausted/malformed symbols stay blocked; don't replay
         _mw_bonus_round_used = False
 
         for _qa_retry_round in range(MAX_QA_RETRIES + 1):
@@ -10816,10 +10827,11 @@ async def run_natural_pipeline_stream(
                     for idx in _unscored
                 ]
                 _pend_sk = {t for _, t in _reqa_sk}
-                while _pend_sk:
-                    _d_sk, _pend_sk = await asyncio.wait(_pend_sk, timeout=20.0)
-                    if _pend_sk:
-                        yield f"data: {json.dumps({'type': 'keepalive', 'content': ''})}\n\n"
+                async with own_tasks(_pend_sk):
+                    while _pend_sk:
+                        _d_sk, _pend_sk = await asyncio.wait(_pend_sk, timeout=20.0)
+                        if _pend_sk:
+                            yield f"data: {json.dumps({'type': 'keepalive', 'content': ''})}\n\n"
                 for idx, task in _reqa_sk:
                     try:
                         qa_results[idx] = task.result()
@@ -10834,7 +10846,7 @@ async def run_natural_pipeline_stream(
             #   - score <= 5 with specific hard issues (missing imports, type errors)
             blocked_indices = []
             for _bi, _bqd in enumerate(qa_results):
-                if qa_needs_heal(_bqd):
+                if _bi not in _mw_stopped and qa_needs_heal(_bqd):
                     blocked_indices.append(_bi)
             for _bi in blocked_indices:
                 yield sse({"type": "qa_progress",
@@ -10883,7 +10895,8 @@ async def run_natural_pipeline_stream(
             # Mirrors the symbol-resolution checkpoint (session e4e9d098);
             # unknown SSE types are ignored by all frontend parsers.
             _safe_indices = [
-                _si for _si in range(len(change_shells)) if _si not in blocked_indices
+                _si for _si in range(len(change_shells))
+                if _si not in blocked_indices and _si not in _mw_stopped
             ]
             if _safe_indices:
                 try:
@@ -11165,8 +11178,10 @@ async def run_natural_pipeline_stream(
                     # round we would span only the changed usage and the model
                     # could never reach the declaration site (proven: session
                     # 3d9da3fd, DashboardAIAssistant.jsx researchCountry).
+                    _target_lines = evidence_lines(qa_d, cs["new_code"], _qa_known_symbols)
+                    _target_qa = {"summary": " ".join(f"L{n + 1}" for n in sorted(_target_lines))}
                     _all_windows = _augment_windows_with_qa_refs(
-                        _all_windows, qa_d, symbol.code, cs["new_code"],
+                        _all_windows, _target_qa, symbol.code, cs["new_code"],
                         known_symbols=_qa_known_symbols,
                     )
                     if _mw_collapse_active:
@@ -11296,6 +11311,7 @@ async def run_natural_pipeline_stream(
                         _correction_window_info[idx] = _all_windows  # store LIST
                         _multi_window_pending.append(idx)
                         _multi_window_meta[idx] = {
+                            "targets": _target_lines,
                             "issues_block": issues_block,
                             "diff_block": diff_block,
                         }
@@ -11473,10 +11489,29 @@ async def run_natural_pipeline_stream(
                   indices=[idx for idx, _ in correction_tasks])
             # Wait for all correction calls with keepalives
             pending_corr = {t for _, t in correction_tasks}
-            while pending_corr:
-                done_corr, pending_corr = await asyncio.wait(pending_corr, timeout=20.0)
-                if pending_corr:
-                    yield f"data: {json.dumps({'type': 'keepalive', 'content': ''})}\n\n"
+            async with own_tasks(pending_corr):
+                _single_started = time.monotonic()
+                _single_windows = {
+                    _task: (_idx, _correction_window_info[_idx])
+                    for _idx, _task in correction_tasks
+                    if isinstance(_correction_window_info.get(_idx), dict)
+                }
+                _single_heartbeat = False
+                while pending_corr:
+                    for _task, (_idx, _single) in _single_windows.items():
+                        if _task in pending_corr:
+                            yield sse(window_progress(
+                                change_shells[_idx], _correction_model, _qa_retry_round + 1,
+                                _qa_auto_fix_rounds if _qa_diff_first else MAX_QA_RETRIES,
+                                0, [_single], "Repairing region · not written",
+                                _single_started, _single_heartbeat,
+                            ))
+                    _single_heartbeat = True
+                    done_corr, pending_corr = await asyncio.wait(
+                        pending_corr, timeout=8.0 if _single_windows else 20.0,
+                    )
+                    if pending_corr:
+                        yield f"data: {json.dumps({'type': 'keepalive', 'content': ''})}\n\n"
 
             # Parse corrected edit blocks and update change_shells
             fixed_indices = []
@@ -11637,19 +11672,20 @@ async def run_natural_pipeline_stream(
                                             session_id=session_id, user_id=user_id,
                                         )
                                     _fu_task = asyncio.create_task(_fu_coro)
-                                    _ev = _tool_tracker.retarget(f"correction round {_qa_retry_round + 1}")
-                                    if _ev:
-                                        yield sse(_ev)
-                                    while not _fu_task.done():
-                                        try:
-                                            await asyncio.wait_for(
-                                                asyncio.shield(_fu_task),
-                                                timeout=20.0,
-                                            )
-                                        except asyncio.TimeoutError:
-                                            yield sse({"type": "progress",
-                                                       "content": f"QA correction round {_qa_retry_round + 1}… "
-                                                                   f"still working"})
+                                    async with own_tasks([_fu_task]):
+                                        _ev = _tool_tracker.retarget(f"correction round {_qa_retry_round + 1}")
+                                        if _ev:
+                                            yield sse(_ev)
+                                        while not _fu_task.done():
+                                            try:
+                                                await asyncio.wait_for(
+                                                    asyncio.shield(_fu_task),
+                                                    timeout=20.0,
+                                                )
+                                            except asyncio.TimeoutError:
+                                                yield sse({"type": "progress",
+                                                           "content": f"QA correction round {_qa_retry_round + 1}… "
+                                                                       f"still working"})
                                     _fu_resp = _fu_task.result()
                                     corr_text = "".join(
                                         b.text for b in _fu_resp.content
@@ -11928,19 +11964,20 @@ async def run_natural_pipeline_stream(
                                     session_id=session_id, user_id=user_id,
                                 )
                             _fu_task = asyncio.create_task(_fu_coro)
-                            _ev = _tool_tracker.retarget(f"correction round {_qa_retry_round + 1}")
-                            if _ev:
-                                yield sse(_ev)
-                            while not _fu_task.done():
-                                try:
-                                    await asyncio.wait_for(
-                                        asyncio.shield(_fu_task),
-                                        timeout=20.0,
-                                    )
-                                except asyncio.TimeoutError:
-                                    yield sse({"type": "progress",
-                                               "content": f"QA correction round {_qa_retry_round + 1}… "
-                                                           f"still working"})
+                            async with own_tasks([_fu_task]):
+                                _ev = _tool_tracker.retarget(f"correction round {_qa_retry_round + 1}")
+                                if _ev:
+                                    yield sse(_ev)
+                                while not _fu_task.done():
+                                    try:
+                                        await asyncio.wait_for(
+                                            asyncio.shield(_fu_task),
+                                            timeout=20.0,
+                                        )
+                                    except asyncio.TimeoutError:
+                                        yield sse({"type": "progress",
+                                                   "content": f"QA correction round {_qa_retry_round + 1}… "
+                                                               f"still working"})
 
                             _fu_resp = _fu_task.result()
                             corr_text = "".join(
@@ -12797,7 +12834,7 @@ async def run_natural_pipeline_stream(
                 _mw_running_code = _mw_cs["new_code"]
                 _mw_all_ok = True
                 _mw_any_spliced = False   # Bug 3 fix: track partial success
-                _mw_hard_fail = False     # True on parse error / bounds — not on no_edit
+                _mw_hard_fail = False
                 _mw_correction_model = _qa_heal_correction_model(aclient, arch_model)  # correction upgraded to Sonnet 5 (with a Claude key; see _qa_heal_correction_model)
                 # ── Memory-parity fix (proven live: session 36118be1) ──────
                 # Multi-window history previously recorded ONLY qa_score +
@@ -12830,36 +12867,7 @@ async def run_natural_pipeline_stream(
                 #   are always relevant — QA explicitly flagged that location.
                 #
                 # Extract error line numbers from QA feedback.
-                _mw_error_lines = set()
-                _mw_qa_texts = []
-                for _mw_qk in ("summary", "plan_deviation"):
-                    _mw_qv = _mw_qa.get(_mw_qk)
-                    if _mw_qv:
-                        _mw_qa_texts.append(str(_mw_qv))
-                for _mw_qk in ("import_issues", "type_errors", "logic_errors",
-                                "downstream_risks", "issues", "risk_verdicts"):
-                    for _mw_qi in (_mw_qa.get(_mw_qk) or []):
-                        if isinstance(_mw_qi, dict):
-                            _mw_qa_texts.append(" ".join(str(v) for v in _mw_qi.values() if v))
-                        else:
-                            _mw_qa_texts.append(str(_mw_qi))
-                _mw_qa_all_text = " ".join(_mw_qa_texts)
-                # Match "line 1465", "Line ~2718", "lines 100-200", "L1465"
-                for _mw_lm in re.finditer(
-                    r'lines?\s*~?\s*(\d+)(?:\s*[-\u2013]\s*(\d+))?',
-                    _mw_qa_all_text, re.IGNORECASE
-                ):
-                    _mw_ls = int(_mw_lm.group(1))
-                    _mw_le = int(_mw_lm.group(2)) if _mw_lm.group(2) else _mw_ls
-                    for _mw_ln in range(_mw_ls, _mw_le + 1):
-                        _mw_error_lines.add(_mw_ln - 1)  # 0-indexed
-                for _mw_lm in re.finditer(
-                    r'L(\d+)(?:\s*[-\u2013]\s*L?(\d+))?', _mw_qa_all_text
-                ):
-                    _mw_ls = int(_mw_lm.group(1))
-                    _mw_le = int(_mw_lm.group(2)) if _mw_lm.group(2) else _mw_ls
-                    for _mw_ln in range(_mw_ls, _mw_le + 1):
-                        _mw_error_lines.add(_mw_ln - 1)  # 0-indexed
+                _mw_error_lines = _mw_meta["targets"]
 
                 # Filter windows
                 _mw_relevant_windows = []
@@ -12871,30 +12879,7 @@ async def run_natural_pipeline_stream(
                         _mw_fw["window_start"] <= el <= _mw_fw["window_end"]
                         for el in _mw_error_lines
                     )
-                    # Stash whether this window has a legitimate reason to be
-                    # edited — consulted later by the zero-diff edit guard
-                    # (Bug #3 fix) so a changed_line_count==0 window cannot
-                    # silently accept a model edit unless something actually
-                    # justifies editing it.
-                    #
-                    # Fix (proven regression, session 497169c1 (1).jsonl):
-                    # qa_reference windows (added by
-                    # _augment_windows_with_qa_refs / PR #142's local-symbol
-                    # grounding) were NOT counted as a legitimate edit
-                    # reason here, only literal QA "line N" text matches
-                    # were. But _augment_windows_with_qa_refs's own docstring
-                    # says these windows exist specifically "so the model can
-                    # see and edit that code" — there is no code path that
-                    # creates a qa_reference window for pure context. Result:
-                    # the local-symbol-grounding fix correctly found and
-                    # targeted the code QA was blocking on (e.g.
-                    # handleDiscover/estimatedTotal), the model correctly
-                    # edited it, and this guard then silently discarded every
-                    # one of those edits every retry round — regression to
-                    # the original infinite-retry symptom via a different
-                    # mechanism. A qa_reference window is exactly as
-                    # legitimate an edit target as a literal QA line-number
-                    # match, so it now counts the same way.
+                    # Reference windows now derive only from explicit evidence.
                     _mw_fw["_has_error_line"] = _fw_has_error_line or _fw_is_qa_ref
                     if _fw_has_changes or _fw_is_qa_ref or _fw_has_error_line:
                         _mw_relevant_windows.append(_mw_fw)
@@ -12956,7 +12941,21 @@ async def run_natural_pipeline_stream(
 
                 # Process windows BOTTOM-TO-TOP — splicing later windows first
                 # keeps earlier window line numbers valid.
-                for _mw_wi in range(len(_mw_windows) - 1, -1, -1):
+                if _mw_budget is None:
+                    _mw_budget = HealBudget()
+                _mw_started = time.monotonic()
+                _mw_retry_reason = ""
+                _mw_queue = list(range(len(_mw_windows)))
+                while _mw_queue:
+                    _mw_wi = _mw_queue.pop()
+                    _mw_ordinal = len(_mw_windows) - _mw_wi
+                    def _mw_progress(detail, heartbeat=False):
+                        return sse(window_progress(
+                            _mw_cs, _mw_correction_model, _qa_retry_round + 1,
+                            _qa_auto_fix_rounds if _qa_diff_first else MAX_QA_RETRIES,
+                            _mw_wi, _mw_windows, detail, _mw_started, heartbeat,
+                        ))
+
                     _mw_winfo = _mw_windows[_mw_wi]
                     _mw_ws1 = _mw_winfo["window_start"] + 1   # 1-indexed for display
                     _mw_we1 = _mw_winfo["window_end"] + 1
@@ -13058,7 +13057,7 @@ async def run_natural_pipeline_stream(
                         f"{_mw_cross_edit}"
                         f"{_mw_history_block}\n\n"
                         f"Requirements:\n"
-                        f"1. Fix every issue listed above\n"
+                        f"1. Fix only issues in this window. Other regions are read-only.\n"
                         f"2. Still implement the original request: {_mw_cs['description']}\n"
                         f"3. Preserve everything you are not explicitly changing\n"
                         f"4. Use the exact symbol name: `{_mw_sym.name}`\n\n"
@@ -13066,6 +13065,9 @@ async def run_natural_pipeline_stream(
                         f"For JSX/TSX/HTML: verify balanced tags before returning."
                     )
 
+                    if _mw_retry_reason:
+                        _mw_prompt += (f"\nRejected previous response: {_mw_retry_reason}. "
+                                       f"Return exactly one complete block covering all {_mw_wl} lines.")
                     _dlog("correction_multi_window_call",
                           session_id=session_id, user_id=user_id,
                           retry_round=_qa_retry_round, idx=_mw_idx,
@@ -13083,15 +13085,18 @@ async def run_natural_pipeline_stream(
                     _dlog("mw_progress_window_start",
                           session_id=session_id, user_id=user_id,
                           symbol=_mw_sym.name,
-                          window_index=_mw_wi + 1,
+                          window_index=_mw_ordinal,
                           window_total=len(_mw_windows),
                           window_start_line=_mw_ws1,
                           window_end_line=_mw_we1,
                           model=_mw_correction_model)
+                    _mw_detail = ("Retrying rejected region: " + _mw_retry_reason
+                                  if _mw_retry_reason else "Repairing region · not written")
+                    yield _mw_progress(_mw_detail)
                     yield sse({"type": "progress",
-                               "content": f"🔁 {_mw_sym.name}: window {_mw_wi + 1}/"
-                                          f"{len(_mw_windows)} (lines {_mw_ws1}\u2013{_mw_we1}) "
-                                          f"\u2192 {_mw_correction_model}…"})
+                               "content": f"🔁 {_mw_sym.name}: window {_mw_ordinal}/"
+                                          f"{len(_mw_windows)} (lines {_mw_ws1}–{_mw_we1}) "
+                                          f"→ {_mw_correction_model}…"})
 
                     try:
                         # Thinking-config: explicit config for adaptive models
@@ -13109,6 +13114,12 @@ async def run_natural_pipeline_stream(
                         _mw_msgs = [{"role": "user", "content": _mw_prompt}]
                         _mw_text = ""
                         for _mw_react in range(2):
+                            if _mw_react:
+                                _mw_detail = "Checking requested context · not written"
+                                yield _mw_progress(_mw_detail)
+                            if _mw_budget.calls <= len(_mw_queue):
+                                raise TimeoutError("Insufficient calls to finish all remaining regions")
+                            _mw_budget.charge(PIPELINE_DEADLINE_S - _pipeline_elapsed())
                             _mw_task = asyncio.create_task(_qa_heal_correction_call(
                                 aclient, arch_model=arch_model, user_id=user_id,
                                 session_id=session_id, model=_mw_correction_model,
@@ -13117,27 +13128,13 @@ async def run_natural_pipeline_stream(
                                 **_mw_think_kw,
                                 **_mw_effort_kw,
                             ))
-                            while not _mw_task.done():
-                                try:
-                                    await asyncio.wait_for(asyncio.shield(_mw_task), timeout=20.0)
-                                except asyncio.TimeoutError:
-                                    # ── Pipeline deadline inside keepalive ─────
-                                    if _pipeline_over_budget():
-                                        _mw_task.cancel()
-                                        _dlog("pipeline_deadline_skip",
-                                              session_id=session_id, user_id=user_id,
-                                              phase="multi_window_call_keepalive",
-                                              retry_round=_qa_retry_round,
-                                              mw_idx=_mw_idx, window_idx=_mw_wi,
-                                              elapsed_s=round(time.time() - _pipeline_t0, 1),
-                                              deadline_s=PIPELINE_DEADLINE_S)
-                                        raise TimeoutError(
-                                            "pipeline deadline exceeded during multi-window correction"
-                                        )
-                                    yield sse({"type": "progress",
-                                               "content": f"Multi-window correction {_mw_sym.name} "
-                                                           f"window {_mw_wi + 1}/{len(_mw_windows)}…"})
-
+                            async with own_tasks([_mw_task]):
+                                while not _mw_task.done():
+                                    _left = _mw_budget.remaining(PIPELINE_DEADLINE_S - _pipeline_elapsed())
+                                    await asyncio.wait({_mw_task}, timeout=min(8.0, _left))
+                                    _mw_budget.remaining(PIPELINE_DEADLINE_S - _pipeline_elapsed())
+                                    if not _mw_task.done():
+                                        yield _mw_progress(_mw_detail, heartbeat=True)
                             _mw_resp = _mw_task.result()
                             _mw_text = "".join(
                                 b.text for b in _mw_resp.content if hasattr(b, "text")
@@ -13232,7 +13229,7 @@ async def run_natural_pipeline_stream(
                             _mw_msgs = _mw_msgs + [
                                 {"role": "assistant", "content": _mw_text},
                                 {"role": "user", "content": (
-                                    "\n\n".join(_mw_react_parts)
+                                    "\n\n".join(_mw_react_parts)[:16000]
                                     + "\n\nYou now have the context you asked for. "
                                     "Write your corrected <surgical_edit> block for THIS "
                                     "window exactly as instructed above — return ALL lines "
@@ -13244,22 +13241,9 @@ async def run_natural_pipeline_stream(
                         _mw_ei = _mw_text.find(EDIT_OPEN)
                         _mw_ec = _mw_text.find(EDIT_CLOSE, _mw_ei) if _mw_ei != -1 else -1
 
-                        if _mw_ei == -1 or _mw_ec == -1:
-                            # Bug 3 fix: no_edit = model consciously declined
-                            # (e.g. "this is architectural"). Don't break — let
-                            # other windows that DID produce fixes still apply.
-                            # (session d59e51e5: Window 2 succeeded with 188-line
-                            #  splice but was rolled back because Window 1 said
-                            #  "no_edit".)
-                            _dlog("correction_multi_window_no_edit",
-                                  session_id=session_id, user_id=user_id,
-                                  retry_round=_qa_retry_round, idx=_mw_idx,
-                                  symbol=_mw_sym.name, window_idx=_mw_wi,
-                                  response_len=len(_mw_text),
-                                  response_preview=_mw_text[:300],
-                                  action="continue_partial")
-                            _mw_all_ok = False
-                            continue  # was: break — now allows partial success
+                        if (_mw_ei == -1 or _mw_ec == -1 or _mw_text.count(EDIT_OPEN) != 1
+                                or _mw_text.count(EDIT_CLOSE) != 1):
+                            raise WindowRejected("expected exactly one complete surgical_edit")
 
                         _mw_raw = _mw_text[_mw_ei + len(EDIT_OPEN):_mw_ec]
                         _mw_edit = None
@@ -13285,9 +13269,12 @@ async def run_natural_pipeline_stream(
                                   retry_round=_qa_retry_round, idx=_mw_idx,
                                   symbol=_mw_sym.name, window_idx=_mw_wi,
                                   raw_preview=_mw_raw[:300])
-                            _mw_all_ok = False
-                            _mw_hard_fail = True  # Bug 3: parse failure = hard fail
-                            break
+                            raise WindowRejected("invalid edit JSON or missing new_code")
+                        if (not isinstance(_mw_edit["new_code"], str)
+                                or not _mw_edit["new_code"].strip()
+                                or _mw_edit.get("symbol", _mw_sym.name) != _mw_sym.name
+                                or _mw_edit.get("filename", _mw_cs["filename"]) != _mw_cs["filename"]):
+                            raise WindowRejected("empty code or wrong target")
 
                         _dlog("correction_multi_window_parsed",
                               session_id=session_id, user_id=user_id,
@@ -13380,7 +13367,8 @@ async def run_natural_pipeline_stream(
                                         "error line inside it, but model returned "
                                         "different content — rejected, not spliced"))
                             _mw_all_ok = False
-                            continue  # skip this window only, others still proceed
+                            _mw_hard_fail = True
+                            break
 
                         # ── Splice into running code ──
                         # (_mw_ws0/_mw_we0 assigned above, before boundary dedup)
@@ -13418,16 +13406,13 @@ async def run_natural_pipeline_stream(
                                   expected_lines=_mw_expected,
                                   line_delta=_mw_delta,
                                   note="window rejected — not spliced, will retry next round instead of shipping truncated content")
-                            _mw_all_ok = False
-                            _mw_hard_fail = True  # treat as hard fail: abandon this round's splice for this symbol, do not corrupt change_shells
-                            # ── Memory-parity fix: capture for history ──
                             _mw_last_reject_reason[_mw_idx] = (
                                 f"window {_mw_wi + 1}/{len(_mw_windows)} rejected — "
                                 f"content-loss guard: expected ~{_mw_expected} lines, "
                                 f"got {len(_mw_corrected)} (truncated content)"
                             )
                             _mw_last_reject_preview[_mw_idx] = "\n".join(_mw_corrected)[:300]
-                            break
+                            raise WindowRejected(_mw_last_reject_reason[_mw_idx])
 
                         # ── Content-duplication guard (proven live: session ──
                         # 29fba21b, Dashboard.jsx, window_idx=3, window
@@ -13470,21 +13455,12 @@ async def run_natural_pipeline_stream(
                                   line_delta=_mw_delta,
                                   reason=_mw_dup_reason,
                                   note="window rejected — not spliced, will retry next round instead of shipping duplicated content")
-                            _mw_all_ok = False
-                            _mw_hard_fail = True
-                            # ── Memory-parity fix: capture for history ──
-                            # This is the exact reason the model needs to see
-                            # next round — proven live (session 36118be1):
-                            # without this, the model produced the IDENTICAL
-                            # duplicate ("repeated 4-line block, first at
-                            # window line 32, repeated at window line 51")
-                            # in both retry_round 0 and retry_round 1.
                             _mw_last_reject_reason[_mw_idx] = (
                                 f"window {_mw_wi + 1}/{len(_mw_windows)} rejected — "
                                 f"duplication guard: {_mw_dup_reason}"
                             )
                             _mw_last_reject_preview[_mw_idx] = "\n".join(_mw_corrected)[:300]
-                            break
+                            raise WindowRejected(_mw_last_reject_reason[_mw_idx])
 
                         # ── Content-gain size guard (symmetric backstop) ──
                         # Coarse ratio backstop alongside the duplication
@@ -13500,19 +13476,18 @@ async def run_natural_pipeline_stream(
                                   expected_lines=_mw_expected,
                                   line_delta=_mw_delta,
                                   note="window rejected — not spliced, will retry next round instead of shipping over-length content")
-                            _mw_all_ok = False
-                            _mw_hard_fail = True
-                            # ── Memory-parity fix: capture for history ──
                             _mw_last_reject_reason[_mw_idx] = (
                                 f"window {_mw_wi + 1}/{len(_mw_windows)} rejected — "
                                 f"content-gain guard: expected ~{_mw_expected} lines, "
                                 f"got {len(_mw_corrected)} (over-length / hallucinated content)"
                             )
                             _mw_last_reject_preview[_mw_idx] = "\n".join(_mw_corrected)[:300]
-                            break
+                            raise WindowRejected(_mw_last_reject_reason[_mw_idx])
 
                         _mw_broken_lines[_mw_ws0:_mw_we0 + 1] = _mw_corrected
-                        _mw_running_code = "\n".join(_mw_broken_lines)
+                        _mw_running_code = "\n".join(_mw_broken_lines) + (
+                            "\n" if _mw_running_code.endswith("\n") else ""
+                        )
 
                         _mw_any_spliced = True  # Bug 3: at least one window succeeded
 
@@ -13527,7 +13502,21 @@ async def run_natural_pipeline_stream(
                               had_prefix=_mw_strip,
                               running_total_lines=len(_mw_broken_lines))
 
+                        _mw_retry_reason = ""
+                    except WindowRejected as _mw_exc:
+                        _mw_last_reject_reason[_mw_idx] = str(_mw_exc)
+                        if not _mw_retry_reason:
+                            # Keep earlier splices private; retry just this window.
+                            _mw_retry_reason = str(_mw_exc)
+                            _mw_queue.append(_mw_wi)
+                            continue
+                        _mw_all_ok = False
+                        _mw_hard_fail = True
+                        break
                     except Exception as _mw_exc:
+                        _mw_last_reject_reason[_mw_idx] = (
+                            str(_mw_exc) if isinstance(_mw_exc, TimeoutError) else "Repair call failed"
+                        )
                         _dlog("correction_multi_window_error",
                               session_id=session_id, user_id=user_id,
                               retry_round=_qa_retry_round, idx=_mw_idx,
@@ -13538,17 +13527,13 @@ async def run_natural_pipeline_stream(
                         break
 
                 # ── Final result for this multi-window idx ──
-                # Bug 3 fix: Accept partial success. If at least one window
-                # spliced successfully and there was no hard failure (parse
-                # error, bounds error, exception), apply the running code.
-                # Previously, a single "no_edit" window rolled back ALL
-                # successful splices. (session d59e51e5: Window 2 succeeded
-                # with 188-line splice, thrown away because Window 1 said
-                # "no_edit".)
-                _mw_should_apply = (
-                    _mw_all_ok                         # all windows succeeded
-                    or (_mw_any_spliced and not _mw_hard_fail)  # partial: ≥1 spliced, no hard fail
-                )
+                # Promote only a complete, changed, guard-checked proposal to re-QA.
+                _mw_should_apply = (_mw_all_ok and not _mw_hard_fail and _mw_any_spliced
+                                    and _mw_running_code != _mw_cs["new_code"])
+                if not _mw_should_apply:
+                    _mw_stopped.add(_mw_idx)
+                    _mw_reason = _mw_last_reject_reason.get(_mw_idx, "No usable improvement")
+                    yield _mw_progress(f"Held: {_mw_reason} · not written")
                 if _mw_should_apply:
                     _mw_frag = _fragment_reason(_mw_sym.code, _mw_running_code)
                     # Gap A fix, multi-window path (same class of bug fixed for
@@ -13624,16 +13609,15 @@ async def run_natural_pipeline_stream(
                           hard_fail=_mw_hard_fail,
                           note="no windows spliced or hard failure — no changes applied")
 
-                _dlog("mw_progress_symbol_done",
-                      session_id=session_id, user_id=user_id,
-                      symbol=_mw_sym.name,
-                      applied=bool(_mw_should_apply and _mw_frag is None))
+                _mw_ready = _mw_idx in fixed_indices
+                if _mw_should_apply:
+                    yield _mw_progress("Awaiting re-review · not written" if _mw_ready
+                                       else "Held by symbol guard · not written")
+                _dlog("mw_progress_symbol_done", session_id=session_id, user_id=user_id,
+                      symbol=_mw_sym.name, applied=_mw_ready)
                 yield sse({"type": "progress",
-                           "content": (
-                               f"✅ {_mw_sym.name} corrected"
-                               if _mw_should_apply and _mw_frag is None
-                               else f"⚠️ {_mw_sym.name} correction did not apply — will retry next round"
-                           )})
+                           "content": (f"{_mw_sym.name} awaiting re-review" if _mw_ready
+                                       else f"⚠️ {_mw_sym.name} correction held")})
 
                 # ── Record multi-window attempt in correction history (Bug 2 fix) ──
                 _mw_qa_for_hist = qa_results[_mw_idx] if _mw_idx < len(qa_results) else {}
@@ -13645,7 +13629,7 @@ async def run_natural_pipeline_stream(
                 # hard-fail guard involved) — additive only, no path removed.
                 _mw_reject_reason_this_round = _mw_last_reject_reason.get(_mw_idx, "")
                 _mw_qa_summary_text = (
-                    "; ".join(_mw_qa_for_hist.get("issues", [])[:3])
+                    "; ".join(map(str, _mw_qa_for_hist.get("issues", [])[:3]))
                     if _mw_qa_for_hist.get("issues")
                     else _mw_qa_for_hist.get("verdict", "no details")
                 )
@@ -13758,10 +13742,11 @@ async def run_natural_pipeline_stream(
             ]
 
             pending_reqa = {t for _, t in reqa_tasks}
-            while pending_reqa:
-                done_reqa, pending_reqa = await asyncio.wait(pending_reqa, timeout=20.0)
-                if pending_reqa:
-                    yield f"data: {json.dumps({'type': 'keepalive', 'content': ''})}\n\n"
+            async with own_tasks(pending_reqa):
+                while pending_reqa:
+                    done_reqa, pending_reqa = await asyncio.wait(pending_reqa, timeout=20.0)
+                    if pending_reqa:
+                        yield f"data: {json.dumps({'type': 'keepalive', 'content': ''})}\n\n"
 
             for idx, task in reqa_tasks:
                 try:
@@ -13963,7 +13948,7 @@ async def run_natural_pipeline_stream(
             for _pbi, _pbqd in enumerate(qa_results):
                 _pbv = _pbqd.get("verdict", "safe")
                 _pbs = _pbqd.get("qa_score") or 10
-                if _pbv == "blocked" or _pbs <= 7:
+                if _pbi in _mw_stopped or _pbv == "blocked" or _pbs <= 7:
                     _post_round_blocked.append(_pbi)
             _post_round_safe = [
                 _psi for _psi in range(len(change_shells)) if _psi not in _post_round_blocked

@@ -133,7 +133,9 @@ describe('todoSummary', () => {
       task({ id: '1', status: 'done', delivered: true }),
       task({ id: '2', status: 'pending' }),
     ]
-    assert.equal(todoSummary('complete', tasks), 'All done')
+    assert.equal(todoSummary('complete', tasks), '1 of 2 done')
+    assert.deepEqual(planTabBadge('complete', tasks), { kind: 'attention', count: 1 })
+    assert.equal(todoSummary('complete', tasks.slice(0, 1)), 'All done')
     assert.equal(todoSummary('implementing', tasks), 'Building 1 of 2')
     assert.equal(todoSummary('ready', [task({ id: '1', status: 'pending' })]), '1 to-do')
     assert.equal(

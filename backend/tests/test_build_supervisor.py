@@ -801,4 +801,5 @@ def test_safe_qa_adds_no_retry_and_still_shows_the_review(sup_env, monkeypatch):
     assert len(calls) == 1
     msgs = _saved_segment_messages(sid)
     assert len(msgs) == 1
-    assert "Checked 3 step(s) against the plan: 3 complete, 0 incomplete." in msgs[0]
+    assert "Checked 3 step(s) against the plan: 3 passed review, 0 incomplete." in msgs[0]
+    assert 'not test results' in msgs[0]
