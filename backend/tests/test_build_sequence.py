@@ -12,6 +12,26 @@ from test_build_apply import _change
 from tests.test_plan_build import plan_db  # noqa: F401
 
 
+def test_repeated_failures_change_strategy_without_mutating_review_or_plan():
+    import copy
+    plan = 'Original plan\n```mermaid\ngraph LR\nA-->B\n```'
+    history = [dict(filename='f.py', state='held', attempt=i, _held_creation='unsaved',
+                    pending=[dict(reason=str(i) * 500)]) for i in range(1, 6)]
+    original = copy.deepcopy(history)
+    def prompt(rows, name='f.py'):
+        return build_sequence.focused_request(plan, rows, name)
+    assert 'Change strategy:' not in prompt(history[:1])
+    assert 'Change strategy:' not in prompt(history, 'other.py')
+    assert 'Change strategy:' not in prompt(history + [dict(filename='f.py', state='checked')])
+    text = prompt(history)
+    assert text.startswith(plan) and '5 consecutive rejections' in text and 'unsaved' not in text
+    assert '1' * 500 not in text and '3' * 500 in text and '5' * 500 in text
+    review = build_sequence.model_history(history)
+    assert [row['pending'] for row in review] == [row['pending'] for row in original]
+    assert [row['attempt'] for row in review] == list(range(1, 6))
+    assert history == original and 'unsaved' not in str(review)
+
+
 def test_retry_evidence_is_scoped_and_bounded():
     from services.plan_build_qa import retry_evidence, QA_INCOMPLETE_PREFIX
     step = dict(filename='src/a.py', symbol='foo')
@@ -54,10 +74,11 @@ def test_identity_pairs_do_not_invalidate_or_authorize_other_repairs():
 async def test_creation_repair_uses_original_spans_and_preserves_other_text():
     from types import SimpleNamespace
     from services.gpt_correction import retry_truncated_newfile_gpt
-    def call(client, model, messages):
+    def call(client, model, messages, response_format):
+        assert response_format == {'type': 'json_object'}
         assert 'disjoint' in messages[0]['content']
         raw = json.dumps(dict(filename='f.py', edits=[dict(old='last', new='end'), dict(old='first', new='last longer')]))
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=f'<new_file>{raw}</new_file>'), finish_reason='stop')])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=raw), finish_reason='stop')])
     for filename in ('f.py', 'other.py'):
         raw = await retry_truncated_newfile_gpt(None, 'test', filename, 'fix', call, lambda *a, **k: None,
                                                repair_draft='first\r\n# keep 🦦\r\nlast')
@@ -65,6 +86,18 @@ async def test_creation_repair_uses_original_spans_and_preserves_other_text():
             assert json.loads(raw)['content'] == 'last longer\r\n# keep 🦦\r\nend'
         else:
             assert raw is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason,extra', [('length',''), ('content_filter',''), ('stop','.replace'), ('stop','{}')])
+async def test_partial_or_malformed_repairs_never_apply(reason, extra):
+    from services.gpt_correction import retry_truncated_newfile_gpt
+    from types import SimpleNamespace as S
+    raw = json.dumps(dict(filename='a', edits=[dict(old='before', new='after')]))
+    def call(*args, **kwargs):
+        return S(choices=[S(message=S(content=raw + extra), finish_reason=reason)])
+    assert await retry_truncated_newfile_gpt(None, 'test', 'a', 'fix', call, lambda *a, **k: None,
+                                             repair_draft='before') is None
 
 
 @pytest.mark.parametrize('shift', [1, 6, -1])
