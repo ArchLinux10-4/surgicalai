@@ -93,7 +93,7 @@ def assert_current(session_id, check):
             raise RuntimeError(f'Not written: {held[:300]}')
 
 
-def verify_segment(session_id: str, parsed: dict) -> Verification:
+def verify_segment(session_id: str, parsed: dict, *, prior=None) -> Verification:
     """Use the same surgical editor as apply, with file_content (no disk writes)."""
     from services.repositories import repository_for_session
 
@@ -137,11 +137,16 @@ def verify_segment(session_id: str, parsed: dict) -> Verification:
             if any(not f.get("already_applied") for f in applied.failed_changes or []):
                 raise RuntimeError(f"Cannot stage every edit in {fn}")
             result.candidates[fn] = applied.modified_content or row["content"] or ""
-        scripts = {fn: text for fn, text in result.candidates.items() if not fn.endswith('.py')}
-        if any(fn.lower().endswith(TS_EXTENSIONS) for fn in scripts):
+        # Manual Apply keeps earlier edits in the session, not the checkout.
+        # Include them in the compiler overlay, never in this attempt's write set.
+        combined = {fn: pair[1] for fn, pair in (prior or {}).items()
+                    if fn.endswith(TS_EXTENSIONS + ('.js', '.jsx', '.mjs', '.cjs', '.py'))}
+        combined.update(result.candidates)
+        scripts = {fn: text for fn, text in combined.items() if not fn.endswith('.py')}
+        if any(fn.lower().endswith(TS_EXTENSIONS) for fn in result.candidates):
             result.errors = check_project(repo['root_path'], scripts)
         if any(fn.endswith('.py') for fn in result.candidates):
-            result.errors.extend(check_contracts(repo['root_path'], result.candidates))
+            result.errors.extend(check_contracts(repo['root_path'], combined))
     except Exception as exc:
         # A missing compiler, timeout or failed composition is never a clean build.
         result.unavailable = str(exc)[:500] or type(exc).__name__

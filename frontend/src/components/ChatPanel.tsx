@@ -3428,7 +3428,7 @@ export function ChatPanel() {
       <PlanSplit active={view === 'plan'} planId={planTabs.activeId}>
       <div className="relative flex-1 min-h-0 flex flex-col">
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto" style={{ overflowAnchor: 'none' }}>
-        {(view === 'plan' || !isPlanRun) ? <BuildRunHeader sessionId={activeSessions} /> : null}
+        {(view === 'plan' || !isPlanRun || planRun?.fileProgress) ? <BuildRunHeader sessionId={activeSessions} /> : null}
         {messages.length === 0 && !isStreaming ? (
           <div className="min-h-full flex flex-col">
             <ChatEmptyState

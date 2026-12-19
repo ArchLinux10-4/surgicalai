@@ -129,10 +129,15 @@ def _uses(tree):
                 yield (table, name), arg
 
 
-def check_contracts(root: str, candidates: dict[str, str]) -> list[str]:
-    """Report new requirements only, with coordinates in the proposed files."""
+def check_contracts(root: str, candidates: dict[str, str], *,
+                    originals: dict[str, str | None] | None = None) -> list[str]:
+    """Report new requirements against disk, or the supplied pre-save Python files."""
     base = Path(root).resolve(strict=True)
     overlay = {Path(k): v for k, v in candidates.items() if k.endswith('.py')}
+    baseline = {Path(k): v for k, v in (originals or {}).items() if k.endswith('.py')}
+    if originals is not None and (baseline.keys() != overlay.keys() or any(
+            value is not None and not isinstance(value, str) for value in baseline.values())):
+        raise RuntimeError('Incomplete Python Build baseline')
 
     def local(path):
         resolved = (base / path).resolve()
@@ -142,6 +147,8 @@ def check_contracts(root: str, candidates: dict[str, str]) -> list[str]:
 
     def original(path):
         file = local(path)
+        if path in baseline:
+            return ast.parse(baseline[path] or '', str(path))
         return ast.parse(file.read_bytes() if file.is_file() else '', str(path))
 
     errors = []

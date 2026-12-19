@@ -3,8 +3,21 @@
 import asyncio
 import json
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
+from test_build_apply import _change
+
+
+def _source(updated=''):
+    return ''.join(f'export const {s} = {2 if s in updated else 1}\n' for s in 'ABC')
+
+
+def _readback(sid):
+    from database import get_db_ctx
+    with get_db_ctx() as conn:
+        return conn.execute('SELECT content FROM session_files WHERE session_id = ? AND filename = ?',
+                            (sid, 'a.ts')).fetchone()['content']
 
 
 @pytest.fixture()
@@ -25,7 +38,7 @@ def sup_env(monkeypatch, tmp_path):
         conn.execute(
             "INSERT INTO session_files (id, session_id, filename, content, language) "
             "VALUES (?, ?, ?, ?, ?)",
-            (str(uuid.uuid4()), sid, "a.ts", "export const A = 1\n", "ts"),
+            (str(uuid.uuid4()), sid, "a.ts", _source(), "ts"),
         )
         conn.commit()
     from services.task_planner import create_tasks
@@ -40,11 +53,11 @@ def sup_env(monkeypatch, tmp_path):
         return d if d is not None else ""
     monkeypatch.setattr("database.get_setting", _setting)
     monkeypatch.setattr("services.build_supervisor.segment_budget_s", lambda: 99999.0)
-    monkeypatch.setattr(
-        "services.build_apply.apply_segment_result",
-        lambda *a, **k: {"applied_ids": [], "failed": [], "created": []},
-    )
-    return {"sid": sid, "run_id": run_id}
+    final_review = AsyncMock(return_value=[])
+    monkeypatch.setattr('services.build_final_review.review_build', final_review)
+    yield {"sid": sid, "run_id": run_id, "final_review": final_review}
+    if db.get_setting('plan_build_qa') == '0':
+        final_review.assert_not_called()
 
 
 def _drain(run_id):
@@ -61,55 +74,10 @@ def _drain(run_id):
 
 def test_supervisor_completes_one_segment(sup_env, monkeypatch):
     from services import build_supervisor as bs
-    from services.plan_artifact import DEFER_REASON
 
     sid, run_id = sup_env["sid"], sup_env["run_id"]
-
-    async def _fake_pipeline(**kwargs):
-        payload = {
-            "intent": "edit",
-            "changes_by_file": {
-                "a.ts": {
-                    "filename": "a.ts",
-                    "changes": [{
-                        "id": "c1",
-                        "symbol": {"name": "A", "full_path": "A", "symbol_type": "variable",
-                                   "start_line": 1, "end_line": 1, "code": "export const A = 1\n"},
-                        "original_code": "export const A = 1\n",
-                        "new_code": "export const A = 2\n",
-                        "diff": "-export const A = 1\n+export const A = 2\n",
-                        "description": "x",
-                    }],
-                },
-            },
-            "skipped_changes": [
-                {"filename": "a.ts", "symbol": "B", "reason": DEFER_REASON},
-                {"filename": "a.ts", "symbol": "C", "reason": DEFER_REASON},
-            ],
-            "new_files": [],
-        }
-        # First call: finish A, defer B+C. Later calls: finish remaining.
-        steps = kwargs.get("forced_edit_plan") or []
-        if len(steps) == 1 and steps[0].get("symbol") == "B":
-            payload = {
-                "intent": "edit",
-                "changes_by_file": {},
-                "skipped_changes": [],
-                "new_files": [],
-                "plan_answered_steps": [{"filename": "a.ts", "symbol": "B"}],
-            }
-        elif len(steps) == 1 and steps[0].get("symbol") == "C":
-            payload = {
-                "intent": "edit",
-                "changes_by_file": {},
-                "skipped_changes": [],
-                "new_files": [],
-                "plan_answered_steps": [{"filename": "a.ts", "symbol": "C"}],
-            }
-        yield f'data: {json.dumps({"type": "smart_result", "content": json.dumps(payload)})}\n\n'
-        yield f'data: {json.dumps({"type": "done", "content": ""})}\n\n'
-
-    monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _fake_pipeline)
+    calls = []
+    monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _qa_fake_pipeline(calls))
 
     async def _run():
         started = await bs.start_build(sid, run_id, "u", user_request="build")
@@ -118,7 +86,9 @@ def test_supervisor_completes_one_segment(sup_env, monkeypatch):
 
     chunks = asyncio.run(_run())
     coverages = [c for c in chunks if '"plan_coverage"' in c]
-    assert len(coverages) == 1
+    assert len(coverages) == 1 and json.loads(coverages[0][6:])["coverage"]["ok"]
+    assert [[sym for sym, _ in c] for c in calls] == [list('ABC')]
+    assert _readback(sid) == _source('ABC')
     assert any('"bseq"' in c for c in chunks)
 
 
@@ -167,18 +137,13 @@ def test_every_segment_message_reaches_the_client(sup_env, monkeypatch):
     async def _fake(**kwargs):
         calls["n"] += 1
         steps = kwargs.get("forced_edit_plan") or []
-        deferred = [
-            {"filename": "a.ts", "symbol": s["symbol"], "reason": DEFER_REASON}
-            for s in steps[1:]
+        assert {step['filename'] for step in steps} == {'a.ts'}
+        assert _readback(sid) == _source('ABC'[:calls['n'] - 1])
+        payload = _edit_payload(steps[0]['symbol'])
+        payload['skipped_changes'] = [
+            {'filename': 'a.ts', 'symbol': step['symbol'], 'reason': DEFER_REASON}
+            for step in steps[1:]
         ]
-        sym = steps[0]["symbol"]
-        payload = {
-            "intent": "edit",
-            "changes_by_file": {},
-            "skipped_changes": deferred,
-            "new_files": [],
-            "plan_answered_steps": [{"filename": "a.ts", "symbol": sym}],
-        }
         yield f'data: {json.dumps({"type": "smart_result", "content": json.dumps(payload)})}\n\n'
         yield 'data: {"type": "done", "content": ""}\n\n'
 
@@ -194,9 +159,12 @@ def test_every_segment_message_reaches_the_client(sup_env, monkeypatch):
         return chunks
 
     chunks = asyncio.run(_run())
-    assert calls["n"] >= 2
+    assert calls["n"] == 3
+    assert _readback(sid) == _source("ABC")
     messages = [c for c in chunks if '"build_message"' in c]
-    assert len(messages) == calls["n"]
+    assert len(messages) == calls["n"] + 1  # Each write plus final verification.
+    assert len({json.loads(c[6:])['message_id'] for c in messages}) == len(messages)
+    assert 'AI review disabled' in _saved_segment_messages(sid)[-1]
     assert sum('"build_segment"' in c for c in chunks) == calls["n"] - 1
     # Clients end the stream on the first done: only one, and it comes last.
     dones = [i for i, c in enumerate(chunks) if '"type": "done"' in c]
@@ -351,20 +319,11 @@ def test_timeout_escalation_raw_keys_then_block(sup_env, monkeypatch):
     async def _fake(**kwargs):
         timeouts = kwargs.get("plan_step_timeouts") or {}
         seen_timeouts.append(dict(timeouts))
-        # Only keep retrying A; B/C not found once.
-        payload = {
-            "intent": "edit",
-            "changes_by_file": {},
-            "skipped_changes": [
-                {"filename": "a.ts", "symbol": "A", "reason": "timed out editing A in a.ts"},
-            ],
-            "new_files": [],
-        }
-        if not timeouts:
-            payload["skipped_changes"].extend([
-                {"filename": "a.ts", "symbol": "B", "reason": "Symbol not found"},
-                {"filename": "a.ts", "symbol": "C", "reason": "Symbol not found"},
-            ])
+        # Non-retryable failures halt the file, so complete B/C on the first pass.
+        payload = _edit_payload('BC') if not timeouts else {'changes_by_file': {}}
+        payload['skipped_changes'] = [
+            {'filename': 'a.ts', 'symbol': 'A', 'reason': 'timed out editing A in a.ts'},
+        ]
         yield f'data: {json.dumps({"type": "smart_result", "content": json.dumps(payload)})}\n\n'
         yield 'data: {"type": "done", "content": ""}\n\n'
 
@@ -378,7 +337,8 @@ def test_timeout_escalation_raw_keys_then_block(sup_env, monkeypatch):
 
     run = asyncio.run(_run())
     assert run is not None
-    assert run.attempts.get(_norm_key("a.ts", "A"), 0) >= 2
+    assert run.attempts.get(_norm_key("a.ts", "A"), 0) == bs.MAX_ATTEMPTS
+    assert _readback(sid) == _source('BC')
     # Pipeline must see raw (filename, symbol) keys, not casefolded tuples alone.
     raw_seen = [t for t in seen_timeouts if t]
     assert raw_seen, "expected at least one segment with plan_step_timeouts"
@@ -402,53 +362,14 @@ def test_deferred_steps_do_not_consume_attempts(sup_env, monkeypatch):
         calls["n"] += 1
         steps = kwargs.get("forced_edit_plan") or []
         if calls["n"] == 1:
-            payload = {
-                "intent": "edit",
-                "changes_by_file": {
-                    "a.ts": {
-                        "filename": "a.ts",
-                        "changes": [{
-                            "id": "c1",
-                            "symbol": {"name": "A", "full_path": "A", "symbol_type": "variable",
-                                       "start_line": 1, "end_line": 1, "code": "export const A = 1\n"},
-                            "original_code": "export const A = 1\n",
-                            "new_code": "export const A = 2\n",
-                            "diff": "",
-                            "description": "x",
-                        }],
-                    },
-                },
-                "skipped_changes": [
-                    {"filename": "a.ts", "symbol": "B", "reason": DEFER_REASON},
-                    {"filename": "a.ts", "symbol": "C", "reason": DEFER_REASON},
-                ],
-                "new_files": [],
-            }
+            payload = _edit_payload('A')
+            payload['skipped_changes'] = [
+                {'filename': 'a.ts', 'symbol': sym, 'reason': DEFER_REASON} for sym in 'BC'
+            ]
         else:
-            # Capture attempts right as follow-on starts — deferred must be 0.
-            run = bs.get_run(run_id)
-            if run and not after_first:
-                after_first.update(dict(run.attempts))
-            sym = steps[0].get("symbol") if steps else "?"
-            payload = {
-                "intent": "edit",
-                "changes_by_file": {
-                    "a.ts": {
-                        "filename": "a.ts",
-                        "changes": [{
-                            "id": f"c{sym}",
-                            "symbol": {"name": sym, "full_path": sym, "symbol_type": "variable",
-                                       "start_line": 1, "end_line": 1, "code": f"export const {sym} = 1\n"},
-                            "original_code": f"export const {sym} = 1\n",
-                            "new_code": f"export const {sym} = 2\n",
-                            "diff": "",
-                            "description": "x",
-                        }],
-                    },
-                },
-                "skipped_changes": [],
-                "new_files": [],
-            }
+            after_first.update(bs.get_run(run_id).attempts)
+            assert _readback(sid) == _source('A')
+            payload = _edit_payload(''.join(step['symbol'] for step in steps))
         yield f'data: {json.dumps({"type": "smart_result", "content": json.dumps(payload)})}\n\n'
         yield 'data: {"type": "done", "content": ""}\n\n'
 
@@ -460,6 +381,8 @@ def test_deferred_steps_do_not_consume_attempts(sup_env, monkeypatch):
         return bs.get_run(run_id)
 
     asyncio.run(_run())
+    assert calls["n"] == 2
+    assert _readback(sid) == _source("ABC")
     assert after_first.get(_norm_key("a.ts", "B"), 0) == 0
     assert after_first.get(_norm_key("a.ts", "C"), 0) == 0
 
@@ -495,7 +418,8 @@ def test_symbol_not_found_not_retried(sup_env, monkeypatch):
     asyncio.run(_run())
     assert calls["n"] == 1
     tasks = [t for t in list_tasks(sid, run_id) if t.get("source") == "plan"]
-    assert all(t.get("status") in ("blocked", "done", "pending") for t in tasks)
+    assert [t['status'] for t in tasks] == ['blocked'] * 3
+    assert _readback(sid) == _source()
 
 
 def test_stop_mid_segment_pending_ready(sup_env, monkeypatch):
@@ -558,27 +482,21 @@ def test_credit_pause_releases_no_forward(sup_env, monkeypatch):
     tasks = [t for t in list_tasks(sid, run_id) if t.get("source") == "plan"]
     assert not any(t.get("status") == "running" for t in tasks)
     assert ("p1", "superseded") in pause_updates
+    assert _readback(sid) == _source()
 
 
-def _edit_payload():
+def _edit_payload(symbols='A'):
+    changes = []
+    for sym in symbols:
+        change = _change(f'c{sym}', sym, f'export const {sym} = 1', f'export const {sym} = 2')
+        line = 'ABC'.index(sym) + 1
+        change['symbol'].update(start_line=line, end_line=line)
+        changes.append(change)
     return {
-        "intent": "edit",
-        "changes_by_file": {
-            "a.ts": {
-                "filename": "a.ts",
-                "changes": [{
-                    "id": "c1",
-                    "symbol": {"name": "A", "full_path": "A", "symbol_type": "variable",
-                               "start_line": 1, "end_line": 1, "code": "export const A = 1\n"},
-                    "original_code": "export const A = 1\n",
-                    "new_code": "export const A = 2\n",
-                    "diff": "-export const A = 1\n+export const A = 2\n",
-                    "description": "x",
-                }],
-            },
-        },
-        "skipped_changes": [],
-        "new_files": [],
+        'intent': 'edit',
+        'changes_by_file': {'a.ts': {'filename': 'a.ts', 'changes': changes}},
+        'skipped_changes': [],
+        'new_files': [],
     }
 
 
@@ -593,7 +511,7 @@ def _saved_segment_messages(sid):
     return [r["content"] for r in rows]
 
 
-def test_credit_pause_keeps_partial_edits_in_chat(sup_env, monkeypatch):
+def test_credit_pause_never_writes_or_publishes_partial_edits(sup_env, monkeypatch):
     from services import build_supervisor as bs
 
     sid, run_id = sup_env["sid"], sup_env["run_id"]
@@ -614,8 +532,10 @@ def test_credit_pause_keeps_partial_edits_in_chat(sup_env, monkeypatch):
 
     chunks = asyncio.run(_run())
     assert any('"build_paused"' in c for c in chunks)
-    assert any('"build_message"' in c for c in chunks)
-    assert len(_saved_segment_messages(sid)) == 1
+    assert _readback(sid) == _source()
+    assert not any('"plan_step_result"' in c for c in chunks)
+    assert _saved_segment_messages(sid) == []
+    assert not any('"build_message"' in c for c in chunks)
 
 
 def test_stop_without_result_saves_no_empty_message(sup_env, monkeypatch):
@@ -679,24 +599,8 @@ def _qa_fake_pipeline(calls):
     async def _fake(**kwargs):
         steps = kwargs.get("forced_edit_plan") or []
         calls.append([(s.get("symbol"), s.get("description")) for s in steps])
-        changes = []
-        for s in steps:
-            sym = s.get("symbol")
-            changes.append({
-                "id": f"c{len(calls)}{sym}",
-                "symbol": {"name": sym, "full_path": sym, "symbol_type": "variable",
-                           "start_line": 1, "end_line": 1, "code": f"export const {sym} = 1\n"},
-                "original_code": f"export const {sym} = 1\n",
-                "new_code": f"export const {sym} = 2\n",
-                "diff": "",
-                "description": "x",
-            })
-        payload = {
-            "intent": "edit",
-            "changes_by_file": {"a.ts": {"filename": "a.ts", "changes": changes}},
-            "skipped_changes": [],
-            "new_files": [],
-        }
+        assert {s['filename'] for s in steps} == {'a.ts'}
+        payload = _edit_payload(''.join(s['symbol'] for s in steps))
         yield f'data: {json.dumps({"type": "smart_result", "content": json.dumps(payload)})}\n\n'
         yield 'data: {"type": "done", "content": ""}\n\n'
     return _fake
@@ -737,6 +641,7 @@ def test_blocked_qa_step_is_retried_with_the_complaint_and_then_passes(sup_env, 
         return seen_a["n"] == 1  # blocked once, then safe
 
     monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _qa_fake_pipeline(calls))
+    monkeypatch.setattr('database.get_setting', lambda k, d=None: '1' if k == 'plan_build_qa' else d)
     monkeypatch.setattr("services.plan_build_qa.run_segment_qa", _scripted_qa(_verdict))
 
     async def _run():
@@ -745,6 +650,8 @@ def test_blocked_qa_step_is_retried_with_the_complaint_and_then_passes(sup_env, 
         return chunks, bs.get_run(run_id)
 
     chunks, run = asyncio.run(_run())
+    assert _readback(sid) == _source("ABC")
+    sup_env["final_review"].assert_awaited_once()
     assert len(calls) == 2, calls
     retried = dict(calls[1])
     assert set(retried) == {"A"}
@@ -753,7 +660,8 @@ def test_blocked_qa_step_is_retried_with_the_complaint_and_then_passes(sup_env, 
     assert run.attempts.get(_norm_key("a.ts", "A"), 0) == 1
 
     msgs = _saved_segment_messages(sid)
-    assert len(msgs) == 2
+    assert len(msgs) == 3
+    assert 'Combined review passed' in msgs[-1]
     assert "Step review" in msgs[0] and "incomplete" in msgs[0]
     assert "Step review" in msgs[1] and "complete after retry" in msgs[1]
 
@@ -762,7 +670,7 @@ def test_blocked_qa_step_is_retried_with_the_complaint_and_then_passes(sup_env, 
     assert any("0 incomplete" in r for r in rows), rows
 
     covs = [json.loads(c[6:]) for c in chunks if '"plan_coverage"' in c]
-    assert covs and covs[-1].get("ok", True) is not False
+    assert covs and covs[-1]['coverage']['ok']
 
 
 def test_blocked_qa_retry_is_capped_by_max_attempts(sup_env, monkeypatch):
@@ -771,6 +679,7 @@ def test_blocked_qa_retry_is_capped_by_max_attempts(sup_env, monkeypatch):
     sid, run_id = sup_env["sid"], sup_env["run_id"]
     calls: list = []
     monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _qa_fake_pipeline(calls))
+    monkeypatch.setattr('database.get_setting', lambda k, d=None: '1' if k == 'plan_build_qa' else d)
     monkeypatch.setattr("services.plan_build_qa.run_segment_qa", _scripted_qa(lambda sym: sym == "A"))
 
     async def _run():
@@ -781,6 +690,10 @@ def test_blocked_qa_retry_is_capped_by_max_attempts(sup_env, monkeypatch):
     asyncio.run(_run())
     a_calls = [c for c in calls if any(s == "A" for s, _ in c)]
     assert len(a_calls) == bs.MAX_ATTEMPTS, calls
+    sup_env["final_review"].assert_not_called()
+    assert _readback(sid) == _source('BC')
+    from services.task_planner import list_tasks
+    assert [t['status'] for t in list_tasks(sid, run_id)] == ['blocked', 'done', 'done']
     msgs = _saved_segment_messages(sid)
     assert any("still incomplete after" in m for m in msgs)
 
@@ -791,6 +704,7 @@ def test_safe_qa_adds_no_retry_and_still_shows_the_review(sup_env, monkeypatch):
     sid, run_id = sup_env["sid"], sup_env["run_id"]
     calls: list = []
     monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _qa_fake_pipeline(calls))
+    monkeypatch.setattr('database.get_setting', lambda k, d=None: '1' if k == 'plan_build_qa' else d)
     monkeypatch.setattr("services.plan_build_qa.run_segment_qa", _scripted_qa(lambda sym: False))
 
     async def _run():
@@ -799,7 +713,10 @@ def test_safe_qa_adds_no_retry_and_still_shows_the_review(sup_env, monkeypatch):
 
     asyncio.run(_run())
     assert len(calls) == 1
+    assert _readback(sid) == _source("ABC")
+    sup_env["final_review"].assert_awaited_once()
     msgs = _saved_segment_messages(sid)
-    assert len(msgs) == 1
+    assert len(msgs) == 2
+    assert 'Combined review passed' in msgs[-1]
     assert "Checked 3 step(s) against the plan: 3 passed review, 0 incomplete." in msgs[0]
     assert 'not test results' in msgs[0]

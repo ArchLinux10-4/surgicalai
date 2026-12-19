@@ -9,7 +9,8 @@ export function BuildLiveStack({ sessionId, isStreaming = false }: { sessionId: 
   const run = useBuildRun(sessionId)
   if (!run?.visible) return null
   const cards = run.cards.filter((card) => cardsVisible(run, card))
-  const showLine = (run.kind === 'plan' || run.hasBuildSteps) && !isTerminalStatus(run.status)
+  // The sticky header owns supervisor progress, even during final review.
+  const showLine = !run.fileProgress && (run.kind === 'plan' || run.hasBuildSteps) && !isTerminalStatus(run.status)
   if (cards.length === 0 && !showLine) return null
   const line = run.thinking ? 'Thinking' : (run.detail || (isStreaming ? 'Working' : 'Working'))
   return (

@@ -3,17 +3,19 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const ts = require(process.argv[2]);
-const { root, candidates } = JSON.parse(fs.readFileSync(0, "utf8"));
-const files = new Map(Object.entries(candidates).map(([name, text]) => [path.join(root, name), text]));
+const { root, candidates, originals } = JSON.parse(fs.readFileSync(0, "utf8"));
+const paths = entries => new Map(Object.entries(entries).map(([name, text]) => [path.join(root, name), text]));
+const files = paths(candidates);
 const relative = name => path.relative(root, name).split(path.sep).join("/");
 const message = d => ts.flattenDiagnosticMessageText(d.messageText, " ");
 const fail = reason => { throw new Error(reason); };
 
 // Config glob expansion and module resolution must see the same virtual tree,
 // including directories that do not yet exist. Never add excluded files as roots.
-function overlay() {
+function overlay(texts) {
   const dirs = new Map();
-  for (const file of files.keys()) {
+  for (const [file, text] of texts) {
+    if (text === null) continue; // Not present before Build, even if saved now.
     for (let child = file; child !== root; child = path.dirname(child)) {
       const parent = path.dirname(child);
       if (!dirs.has(parent)) dirs.set(parent, new Set());
@@ -37,8 +39,10 @@ function overlay() {
   const system = {
     ...sys,
     getCurrentDirectory: () => root,
-    fileExists: name => files.has(path.resolve(name)) || sys.fileExists(name),
-    readFile: (name, encoding) => files.get(path.resolve(name)) ?? sys.readFile(name, encoding),
+    fileExists: name => texts.has(path.resolve(name))
+      ? texts.get(path.resolve(name)) !== null : sys.fileExists(name),
+    readFile: (name, encoding) => texts.has(path.resolve(name))
+      ? texts.get(path.resolve(name)) ?? undefined : sys.readFile(name, encoding),
     directoryExists: dir => dirs.has(path.resolve(dir)) || sys.directoryExists(dir),
     getDirectories: dir => entries(dir).directories,
     readDirectory: (dir, extensions, excludes, includes, depth) =>
@@ -106,8 +110,8 @@ function diagnostics(config, system, required) {
 }
 
 function check() {
-  const after = overlay();
-  const before = { ...ts.sys, getCurrentDirectory: () => root };
+  const after = overlay(files);
+  const before = originals ? overlay(paths(originals)) : { ...ts.sys, getCurrentDirectory: () => root };
   const groups = new Map();
   for (const file of files.keys()) {
     const config = nearest(file);
@@ -120,11 +124,15 @@ function check() {
     for (const file of required) {
       if (!included.has(file)) fail(`${relative(file)} excluded from ${relative(config)}`);
     }
+    // No regression is possible if the complete candidate program has zero
+    // errors. Only build a second program to subtract existing diagnostics.
+    const proposed = diagnostics(config, after, required);
+    if (!proposed.length) continue;
     const counts = new Map();
     for (const { key } of diagnostics(config, before, [])) {
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
-    for (const { key, display, unresolved } of diagnostics(config, after, required)) {
+    for (const { key, display, unresolved } of proposed) {
       if (counts.get(key)) {
         if (unresolved) fail(`Unresolved dependency: ${display}`);
         counts.set(key, counts.get(key) - 1);

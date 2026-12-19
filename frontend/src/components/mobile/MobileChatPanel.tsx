@@ -2037,7 +2037,7 @@ export function MobileChatPanel() {
     <div className="flex flex-col h-full bg-base">
       <div className="relative flex-1 min-h-0 flex flex-col">
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto">
-        {!isPlanRun ? <BuildRunHeader sessionId={activeSessions} /> : null}
+        {(!isPlanRun || (!activePlanId && planRun?.fileProgress)) ? <BuildRunHeader sessionId={activeSessions} /> : null}
         {messages.length === 0 && !isStreaming ? (
           <EmptyHomeScreen />
         ) : (

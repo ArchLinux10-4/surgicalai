@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useAppStore } from '../../stores/appStore'
 import { PlanDocument } from './PlanDocument'
+import { BuildRunHeader } from '../../buildux'
 
 const WIDTH_KEY = 'surgicalai:planAgentWidth'
 const AGENT_MIN = 360
@@ -31,6 +32,7 @@ export function PlanSplit({
 
 export function PlanWorkspace({ planId, children }: { planId: string; children: ReactNode }) {
   const orphaned = useAppStore((s) => !!s.planMeta[planId]?.orphaned)
+  const sessionId = useAppStore(s => s.planMeta[planId]?.sessionId || null)
   const rootRef = useRef<HTMLDivElement>(null)
   const [stacked, setStacked] = useState(false)
   const [showDoc, setShowDoc] = useState(true)
@@ -103,6 +105,7 @@ export function PlanWorkspace({ planId, children }: { planId: string; children: 
               Agent
             </button>
           </div>
+          {showDoc && !orphaned && <BuildRunHeader sessionId={sessionId} fileOnly />}
           {showDoc ? <PlanDocument planId={planId} /> : agent}
         </div>
       ) : (

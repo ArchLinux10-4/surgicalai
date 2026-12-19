@@ -1,4 +1,4 @@
-"""Supervisor scale: many plan steps across segments, and the MAX_SEGMENTS stop."""
+"""Supervisor scale: many steps across attempts and protection against false completion."""
 from __future__ import annotations
 
 import asyncio
@@ -6,6 +6,7 @@ import json
 import uuid
 
 import pytest
+from test_build_apply import _change
 
 
 @pytest.fixture()
@@ -26,15 +27,11 @@ def scale_env(monkeypatch, tmp_path):
         conn.execute(
             "INSERT INTO session_files (id, session_id, filename, content, language) "
             "VALUES (?, ?, ?, ?, ?)",
-            (str(uuid.uuid4()), sid, "a.ts", "export const A = 1\n", "ts"),
+            (str(uuid.uuid4()), sid, "a.ts", ''.join(f'export const S{i} = 1\n' for i in range(60)), "ts"),
         )
         conn.commit()
-    monkeypatch.setattr("database.get_setting", lambda k, d=None: d if d is not None else "")
+    monkeypatch.setattr("database.get_setting", lambda k, d=None: '0' if k == 'plan_build_qa' else d)
     monkeypatch.setattr("services.build_supervisor.segment_budget_s", lambda: 99999.0)
-    monkeypatch.setattr(
-        "services.build_apply.apply_segment_result",
-        lambda *a, **k: {"applied_ids": [], "failed": [], "created": []},
-    )
     return {"sid": sid, "run_id": run_id}
 
 
@@ -76,17 +73,10 @@ def test_sixty_steps_twelve_segments(scale_env, monkeypatch):
         steps = kwargs.get("forced_edit_plan") or []
         done = steps[:5]
         deferred = steps[5:]
-        payload = {
-            "intent": "edit",
-            "changes_by_file": {},
-            "skipped_changes": (
-                [{"filename": s["filename"], "symbol": s["symbol"], "reason": "already done"}
-                 for s in done]
-                + [{"filename": s["filename"], "symbol": s["symbol"], "reason": DEFER_REASON}
-                   for s in deferred]
-            ),
-            "new_files": [],
-        }
+        changes = [_change(s['symbol'], s['symbol'], 'export const '+s['symbol']+' = 1',
+                           'export const '+s['symbol']+' = 2') for s in done]
+        payload = {'changes_by_file': {'a.ts': {'changes': changes}}, 'new_files': [],
+                   'skipped_changes': [{**s, 'reason': DEFER_REASON} for s in deferred]}
         yield f'data: {json.dumps({"type": "smart_result", "content": json.dumps(payload)})}\n\n'
         yield 'data: {"type": "done", "content": ""}\n\n'
 
@@ -106,10 +96,14 @@ def test_sixty_steps_twelve_segments(scale_env, monkeypatch):
     coverages = [c for c in chunks if '"plan_coverage"' in c]
     assert len(coverages) == 1
     assert len(chunks) < bs.MAX_BUFFERED_EVENTS
+    from database import get_db_ctx
+    with get_db_ctx() as db:
+        text = db.execute('SELECT content FROM session_files WHERE session_id = ?', (sid,)).fetchone()['content']
+    assert text == ''.join(f'export const S{i} = 2\n' for i in range(60))
 
 
-def test_max_segments_leaves_pending(scale_env, monkeypatch):
-    """1 completed per segment with 60 steps stops at MAX_SEGMENTS; 10 stay pending."""
+def test_unproven_skips_never_advance(scale_env, monkeypatch):
+    """A claim without any saved change cannot move the cursor."""
     from services import build_supervisor as bs
     from services.plan_artifact import DEFER_REASON, plan_run_phase
     from services.task_planner import list_tasks
@@ -143,10 +137,7 @@ def test_max_segments_leaves_pending(scale_env, monkeypatch):
         return await _collect(run_id)
 
     asyncio.run(_run())
-    assert calls["n"] == bs.MAX_SEGMENTS
-    tasks = [t for t in list_tasks(sid, run_id) if (t.get("source") or "") == "plan"]
-    pending = [t for t in tasks if t.get("status") == "pending"]
-    done = [t for t in tasks if t.get("status") == "done"]
-    assert len(done) == bs.MAX_SEGMENTS
-    assert len(pending) == 10
-    assert plan_run_phase(tasks) == "ready"
+    assert calls['n'] == bs.MAX_ZERO_PROGRESS
+    tasks = list_tasks(sid, run_id)
+    assert len(tasks) == 60 and not any(t['status'] == 'done' for t in tasks)
+    assert plan_run_phase(tasks) != 'complete'

@@ -41,15 +41,21 @@ def _runtime(root: Path) -> tuple[Path, Path]:
     raise RuntimeError("Trusted TypeScript compiler unavailable")
 
 
-def check_project(root: str, candidates: dict[str, str]) -> list[str]:
+def check_project(root: str, candidates: dict[str, str], *,
+                  originals: dict[str, str | None] | None = None) -> list[str]:
     """Return new project errors, or raise RuntimeError if coverage is uncertain.
 
     Keys are workspace-relative TypeScript paths; values are the proposed text.
+    After saving, supply the same keys with their original text (None for a
+    creation) so regressions already on disk are not mistaken for the baseline.
     """
     try:
         base = Path(root).resolve(strict=True)
         if not root or not base.is_dir() or not candidates:
             raise RuntimeError("Expected a local project and TypeScript candidates")
+        if originals is not None and (originals.keys() != candidates.keys() or any(
+                value is not None and not isinstance(value, str) for value in originals.values())):
+            raise RuntimeError('Incomplete TypeScript Build baseline')
         for name, text in candidates.items():
             path = base / name
             if (not isinstance(text, str) or Path(name).is_absolute() or "\\" in name
@@ -63,7 +69,7 @@ def check_project(root: str, candidates: dict[str, str]) -> list[str]:
             env["ELECTRON_RUN_AS_NODE"] = "1"
         result = subprocess.run(
             [str(node), str(_HELPER), str(compiler)],
-            input=json.dumps({"root": str(base), "candidates": candidates}),
+            input=json.dumps({"root": str(base), "candidates": candidates, "originals": originals}),
             encoding="utf-8", capture_output=True, timeout=_TIMEOUT,
             cwd=_HELPER.parent, env=env,
         )

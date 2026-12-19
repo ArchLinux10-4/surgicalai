@@ -3,7 +3,7 @@ import { api } from '../api/client'
 import { toast } from './toast'
 import { handleBuildEvent } from './planBuildAttach'
 import { canStartBuild } from './planBuildGate'
-import { buildCoverage } from './buildCoverage'
+import { BUILD_STOP_REQUESTED, buildCoverage } from './buildCoverage'
 import { continueNote, continueTarget } from './planContinueTarget'
 import { useAppStore } from '../stores/appStore'
 
@@ -63,7 +63,7 @@ export function usePlanBuild(sessionId?: string | null) {
     useAppStore.getState().setSteerPaused(sid, true)
     // A background supervisor outlives its SSE reader. Keep observing its
     // final coverage, including any writes that preceded the stop request.
-    setPlanBuildError(sid, 'Stop requested. Waiting for the build to finish…')
+    setPlanBuildError(sid, BUILD_STOP_REQUESTED)
     try {
       await api.stream.stopBuild(planRunId)
     } catch {

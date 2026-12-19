@@ -6,6 +6,8 @@ import ExpandMore from '@mui/icons-material/ExpandMore'
 import { stepCursor } from './buildReducer.ts'
 import { nextInPlan } from '../lib/workNotes.ts'
 import { useBuildStore } from './buildStore.ts'
+import { useAppStore } from '../stores/appStore.ts'
+import { BUILD_STOP_REQUESTED } from '../lib/buildCoverage.ts'
 import { BuildStepList } from './BuildStepList.tsx'
 import { useBuildRun } from './useBuildRun.ts'
 import { isTerminalStatus } from './types.ts'
@@ -36,16 +38,19 @@ function useElapsed(startedAt: number, running: boolean): number {
   return Math.max(0, (running ? now : (frozen ?? now)) - startedAt)
 }
 
-function statusSentence(run: { status: string; error: string; files: string[]; added: number; removed: number }, elapsed: string): string {
+function statusSentence(run: { kind: string; status: string; error: string; files: string[]; added: number; removed: number }, elapsed: string): string {
   if (run.status === 'failed') return run.error || 'Build failed'
   if (run.status === 'stopped') return 'Stopped'
   if (run.status === 'partial') return `Incomplete · ${elapsed}`
+  // Preview counts include rejected attempts and are not saved-file totals.
+  if (run.kind === 'plan') return `Build complete · ${elapsed}`
   const files = run.files.length
   return `Built ${files} file${files === 1 ? '' : 's'} · +${run.added} −${run.removed} · ${elapsed}`
 }
 
-export function BuildRunHeader({ sessionId }: { sessionId: string | null }) {
+export function BuildRunHeader({ sessionId, fileOnly = false }: { sessionId: string | null; fileOnly?: boolean }) {
   const run = useBuildRun(sessionId)
+  const stopping = useAppStore(s => !!sessionId && s.planBuildErrorBySession[sessionId] === BUILD_STOP_REQUESTED)
   const dismiss = useBuildStore((state) => state.dismiss)
   const [open, setOpen] = useState(false)
   const [flash, setFlash] = useState(false)
@@ -60,15 +65,16 @@ export function BuildRunHeader({ sessionId }: { sessionId: string | null }) {
     return () => window.clearTimeout(id)
   }, [run?.status, run?.startedAt])
 
-  if (!run?.visible || !sessionId) return null
+  if (!run?.visible || !sessionId || (fileOnly && !run.fileProgress)) return null
+  const progress = !terminal && run.fileProgress ? (stopping ? BUILD_STOP_REQUESTED : run.fileProgress) : ''
   const cursor = stepCursor(run)
-  const next = !open && nextInPlan(run)
+  const next = !progress && !open && nextInPlan(run)
   const working = !terminal
   // A terminal cursor points at the last attempted step, not the number
   // completed. In particular, never paint 100% on an incomplete segment.
   const incomplete = terminal && run.status !== 'done'
   const count = incomplete ? run.steps.filter(step => step.status === 'done').length : cursor.n
-  const hideMeter = incomplete && count === cursor.total
+  const hideMeter = !!progress || (incomplete && count === cursor.total)
   const width = hideMeter ? 0 : cursor.total > 0 ? Math.round((count / cursor.total) * 100) : (working ? 12 : 100)
   const rowLabel = terminal ? statusSentence(run, elapsed) : (cursor.total > 0 ? `Step ${cursor.n}: ${cursor.label}` : (run.detail || 'Working'))
   const tone = run.status === 'failed' ? 'border-danger/50' : run.status === 'partial' ? 'border-warning/50' : flash ? 'bld-flash' : ''
@@ -115,8 +121,8 @@ export function BuildRunHeader({ sessionId }: { sessionId: string | null }) {
             <span className={`h-2 w-2 rounded-full ${run.status === 'failed' ? 'bg-danger' : run.status === 'partial' ? 'bg-warning' : run.status === 'stopped' ? 'bg-muted' : 'animate-pulse bg-accent'}`} />
           )}
         </span>
-        <span key={terminal ? run.status : cursor.label} className="bld-label min-w-0 flex-1 truncate text-[13px] text-ink" role="status" aria-live="polite">
-          {rowLabel}
+        <span key={progress ? 'file' : terminal ? run.status : cursor.label} className={`bld-label min-w-0 flex-1 text-[13px] text-ink ${progress ? '[overflow-wrap:anywhere]' : 'truncate'}`} role="status" aria-live="polite" aria-atomic="true">
+          {progress || rowLabel}
           {next && <span className="mt-0.5 block truncate text-[12px] text-muted" title={next}>Next in plan: {next}</span>}
         </span>
         {cursor.total > 0 && !hideMeter ? (

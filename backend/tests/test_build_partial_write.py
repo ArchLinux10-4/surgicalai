@@ -16,7 +16,7 @@ from test_plan_project_gate import project  # noqa: F401
 def _proposal(*, panel_field):
     code = "import { poll } from './poll'\nexport const panel = poll({ " + panel_field + ": 1 })"
     return {
-        "summary": "Built 2 of 2 steps across 2 files",
+        "summary": "Built one file",
         "changes_by_file": {"panel.ts": {"filename": "panel.ts", "changes": [
             _change("c1", "panel", "export const panel = 1", code)]}},
         "new_files": [{"filename": "poll.ts", "language": "ts",
@@ -30,6 +30,7 @@ def _events(sid, rid, monkeypatch, segments):
 
     async def generate(**kwargs):
         calls.append([s["filename"] for s in kwargs["forced_edit_plan"]])
+        assert len(calls[-1]) == 1
         spec = segments[min(len(calls), len(segments)) - 1]
         for event in spec.get("before", []):
             yield "data: " + json.dumps(event)
@@ -52,19 +53,25 @@ def _events(sid, rid, monkeypatch, segments):
 
 def test_bad_file_does_not_discard_the_clean_file(project, monkeypatch):
     folder, sid, rid = project
-    calls, events = _events(sid, rid, monkeypatch, [{"result": _proposal(panel_field="readProjects")}] * 3)
+    calls, events = _events(sid, rid, monkeypatch, [{"result": _proposal(panel_field="readProjects")}])
     # Segment 1 wrote the file that compiles; the consumer the compiler named stays unwritten.
-    assert (folder / "poll.ts").exists()
+    assert (folder / "poll.ts").read_text() == "export const poll = (options: {read: number}) => options.read\n"
     assert (folder / "panel.ts").read_text() == "export const panel = 1\n"
-    assert calls[0] == ["panel.ts", "poll.ts"] and set(calls[1]) == {"panel.ts"}
+    assert calls == [["poll.ts"]] + [["panel.ts"]] * sup.MAX_ATTEMPTS
     by_file = {t["filename"]: t["status"] for t in list_tasks(sid, rid)}
-    assert by_file["poll.ts"] == "done" and by_file["panel.ts"] != "done"
+    assert by_file == {"poll.ts": "done", "panel.ts": "blocked"}
     from database import get_db_ctx
     with get_db_ctx() as db:
-        saved = " ".join(r["content"] for r in db.execute(
-            "SELECT content FROM chat_messages WHERE session_id = ? AND role = 'assistant'", (sid,)))
-    assert "Verified 1 file(s)" in saved and "Held 1 for repair" in saved
-    assert "panel.ts: 1 error(s)" in saved
+        saved = " ".join(json.loads(r["content"].removeprefix('__NATURAL_AND_RESULT__:'))['text']
+                         for r in db.execute(
+                             "SELECT content FROM chat_messages WHERE session_id = ? AND role = 'assistant'", (sid,))
+                         if r['content'].startswith('__NATURAL_AND_RESULT__:'))
+    assert saved.count("**Verified write** · poll.ts · disk") == 1
+    assert "**Verified write** · panel.ts" not in saved
+    assert saved.count("**Build verification**") == sup.MAX_ATTEMPTS
+    assert "Not written: project verification found 1 new error(s)" in saved
+    assert "TS2353" in saved and "panel.ts" in saved and "readProjects" in saved
+    assert not next(e for e in events if e['type'] == 'plan_coverage')['coverage']['ok']
 
 
 def test_credit_pause_keeps_what_was_already_verified_and_written(project, monkeypatch):
@@ -74,11 +81,13 @@ def test_credit_pause_keeps_what_was_already_verified_and_written(project, monke
         {"result": _proposal(panel_field="readProjects")},
         {"before": [pause], "result": _proposal(panel_field="read")},
     ])
-    assert len(calls) == 2
+    assert calls == [["poll.ts"], ["panel.ts"]]
     # The credit pause in segment 2 cannot take segment 1's verified write back.
     assert (folder / "poll.ts").exists()
     assert (folder / "panel.ts").read_text() == "export const panel = 1\n"
     assert any(e.get("type") == "build_paused" for e in events)
+    assert [t['status'] for t in list_tasks(sid, rid)] == ['done', 'pending']
+    assert len([e for e in events if e['type'] == 'plan_step_result']) == 1
 
 
 def _check(errors, candidates=None):
