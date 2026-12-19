@@ -710,6 +710,7 @@ async def run_chat_stream(
     client_inbox=None,
     steer_inbox=None,
     session_summary: str = "",
+    research_budget=None,
 ):
     """
     Streaming version of run_chat. Yields SSE chunks.
@@ -953,27 +954,18 @@ async def run_chat_stream(
           model=chat_model, has_files=_ask_plan_has_files,
           github_enabled=_gh_nat_enabled, is_ollama=_ask_plan_is_ollama,
           tools_enabled=_ask_plan_tools_enabled, repo_enabled=_repo_tools)
-    # Same knob Edit mode's agent_loop reads (services/pipeline.py ~14904),
-    # so Ask/Plan and Edit share one source of truth instead of two
-    # independently-hardcoded budgets.
-    # UPDATED (2026-08-06): raised 24->60 for ALL models (Grok, Claude, GPT,
-    # Gemini) per explicit user direction, while PR #134's search_code
-    # zero-hit fallback root cause on new/private un-indexed repos is still
-    # being investigated. This was previously Grok-only via a separate
-    # AGENT_MAX_TURNS_GROK env var; now every model reads the same
-    # AGENT_MAX_TURNS knob (default 60) so Ask/Plan and Edit stay in sync
-    # across all providers. Explicitly logged below so future sessions can
-    # see which model + round cap was actually in effect.
-    _ASK_PLAN_MAX_ROUNDS = int(_os.getenv("AGENT_MAX_TURNS", "60"))
-    _dlog("ask_plan_max_rounds_configured", session_id=session_id, user_id=user_id,
-          model=chat_model, max_rounds=_ASK_PLAN_MAX_ROUNDS,
-          note="universal_60_cap_all_models_pending_pr134_root_cause_fix")
+    from services.lookup_budget import max_lookups, boundary, instruction, INCOMPLETE, budget_note, with_budget
+    _research = research_budget if research_budget is not None else {}
+    _ASK_PLAN_MAX_ROUNDS = _research.setdefault('limit', max_lookups())
+    _lookup_state = {}
+    _dlog('ask_plan_max_rounds_configured', session_id=session_id, user_id=user_id,
+          model=chat_model, max_rounds=_ASK_PLAN_MAX_ROUNDS, synthesis_reserved=True)
     # Wall-clock backstop, same purpose/value as Edit mode's
     # STREAMING_PHASE_DEADLINE_S (services/pipeline.py ~14430/14898). Separate
     # local constant — does NOT touch or share state with Edit mode's
     # PIPELINE_DEADLINE_S / STREAMING_PHASE_DEADLINE_S governors.
-    _ASK_PLAN_DEADLINE_S = 480  # 8 min max for the whole search/file/github loop
-    _ask_plan_t0 = time.time()
+    from services.lookup_budget import DEADLINE_S as _ASK_PLAN_DEADLINE_S
+    _ask_plan_t0 = _research.setdefault('started', time.time())
 
     # Shared Ask/Plan system+message assembly (also used by the context-usage meter).
     from services.context_usage.compose_ask_plan import build_ask_plan_system_and_messages
@@ -1110,7 +1102,8 @@ async def run_chat_stream(
                 chat_create_fn=_plan_chat_create,
                 iter_chunks_fn=_iter_openai_stream_chunks,
                 max_rounds=_ASK_PLAN_MAX_ROUNDS,
-                deadline_s=_ASK_PLAN_DEADLINE_S,
+                deadline_s=_ASK_PLAN_DEADLINE_S, lookup_state=_lookup_state,
+                research_budget=_research,
                 session_id=session_id, user_id=user_id, dlog=_dlog,
             ):
                 yield _gchunk
@@ -1125,7 +1118,7 @@ async def run_chat_stream(
             _oai_client = _get_client_for_model(chat_model, user_id, session_id=session_id)
             _oai_msgs = list(all_messages)
             _cg_base_len = len(_oai_msgs)
-            _tool_round = 0
+            _tool_round = _research.get('used', 0)
             _ask_plan_malformed_retries = 0
             _aws_calls = 0
             _git_calls = 0
@@ -1152,10 +1145,25 @@ async def run_chat_stream(
                         _oai_msgs, steer_inbox, session_id or "")
                     for _sev in _steer_evs:
                         yield sse(_sev)
+                _elapsed = time.time() - _ask_plan_t0 - _approval_wait_s(client_inbox)
+                _closing = boundary(_tool_round, _ASK_PLAN_MAX_ROUNDS, _elapsed, _ASK_PLAN_DEADLINE_S)
+                if _closing == 'expired':
+                    _lookup_state['lookup_end'] = 'incomplete'
+                    yield sse({'type': 'token', 'content': INCOMPLETE})
+                    break
+                if _closing:
+                    _lookup_state['lookup_end'] = _closing
+                    _oai_msgs.append({'role': 'user', 'content': instruction(mode)})
+                    _dlog('ask_plan_synthesis', session_id=session_id, user_id=user_id,
+                          tool_round=_tool_round, reason=_closing, elapsed_s=round(_elapsed, 1))
+                    yield sse({'type': 'progress', 'content':
+                               f'Finishing from {_tool_round} lookup rounds · checking evidence and gaps…'})
                 from services.context_guard import fit_messages as _cg_fit
+                _note = budget_note(_tool_round, _ASK_PLAN_MAX_ROUNDS, _elapsed,
+                                    _ASK_PLAN_DEADLINE_S, _closing)
                 _cg = _cg_fit(
                     _oai_msgs, model=chat_model, base_len=_cg_base_len,
-                    extra_chars=0, max_output=_max_output_tokens(chat_model),
+                    extra_chars=len(_note) + 32, max_output=_max_output_tokens(chat_model),
                     result_marker=None, stub_suffix="",
                     where="ask_plan_openai", dlog=_dlog,
                     session_id=session_id or "", user_id=user_id or "")
@@ -1164,6 +1172,7 @@ async def run_chat_stream(
                     yield sse({"type": "progress",
                                "content": f"Freed ~{max(1, _cg.freed_tokens // 1000)}k tokens of old tool output to stay within the context window"})
                 if _cg.hard_stop:
+                    _lookup_state["lookup_end"] = "incomplete"
                     _dlog("context_guard_hard_stop", session_id=session_id, user_id=user_id,
                           where="ask_plan_openai", est_tokens=_cg.est_after, hard=_cg.hard)
                     yield sse({"type": "token", "content":
@@ -1173,7 +1182,8 @@ async def run_chat_stream(
                       session_id=session_id, tool_round=_tool_round,
                       tools_enabled=_ask_plan_tools_enabled)
                 _oai_stream = _chat_create(
-                    _oai_client, model=chat_model, messages=_oai_msgs,
+                    _oai_client, model=chat_model, messages=with_budget(
+                        _oai_msgs, _note, nudge=_ASK_PLAN_MALFORMED_NUDGE),
                     temperature=float(get_setting("temperature_architect", "0.0")),
                     stream=True,
                     session_id=session_id or "",
@@ -1263,8 +1273,14 @@ async def run_chat_stream(
                     and not _mcp_match and not _sheet_match and not _plans_match and not _browser_match
                     and not _screenshot_match and not _deploy_match
                 )
-                _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
+                _ask_plan_round_cap_hit = bool(_closing)
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
+                if ((_closing or _ask_plan_deadline_hit) and
+                        (not _ask_plan_no_more_tools or not _round_text.strip()
+                         or has_malformed_tool_markup(_round_text))):
+                    _lookup_state['lookup_end'] = 'incomplete'
+                    yield sse({'type': 'token', 'content': INCOMPLETE})
+                    break
                 if (_ask_plan_no_more_tools
                         and not _ask_plan_round_cap_hit
                         and not _ask_plan_deadline_hit
@@ -1635,6 +1651,7 @@ async def run_chat_stream(
                 else:
                     _oai_msgs.append({"role": "user", "content": _tool_text})
                 _tool_round += 1
+                _research['used'] = _tool_round
             for _ev in _ask_tracker.close_all():
                 yield sse(_ev)
             if steer_inbox is not None:
@@ -1782,7 +1799,7 @@ async def run_chat_stream(
                          and k not in ("max_rounds", "gh_known_repos", "gh_session_target")},
                   max_rounds=_ASK_PLAN_MAX_ROUNDS)
 
-            _tool_round = 0
+            _tool_round = _research.get('used', 0)
             _aws_calls = 0
             _git_calls = 0
             _local_calls = 0
@@ -1808,10 +1825,25 @@ async def run_chat_stream(
                         _claude_msgs, steer_inbox, session_id or "")
                     for _sev in _steer_evs:
                         yield sse(_sev)
+                _elapsed = time.time() - _ask_plan_t0 - _approval_wait_s(client_inbox)
+                _closing = boundary(_tool_round, _ASK_PLAN_MAX_ROUNDS, _elapsed, _ASK_PLAN_DEADLINE_S)
+                if _closing == 'expired':
+                    _lookup_state['lookup_end'] = 'incomplete'
+                    yield sse({'type': 'token', 'content': INCOMPLETE})
+                    break
+                if _closing:
+                    _lookup_state['lookup_end'] = _closing
+                    _claude_msgs.append({'role': 'user', 'content': instruction(mode)})
+                    _dlog('ask_plan_synthesis', session_id=session_id, user_id=user_id,
+                          tool_round=_tool_round, reason=_closing, elapsed_s=round(_elapsed, 1))
+                    yield sse({'type': 'progress', 'content':
+                               f'Finishing from {_tool_round} lookup rounds · checking evidence and gaps…'})
                 from services.context_guard import fit_messages as _cg_fit
+                _note = budget_note(_tool_round, _ASK_PLAN_MAX_ROUNDS, _elapsed,
+                                    _ASK_PLAN_DEADLINE_S, _closing) if (_ask_plan_tools_enabled or _web_search_enabled) else ""
                 _cg = _cg_fit(
                     _claude_msgs, model=chat_model, base_len=_cg_base_len,
-                    extra_chars=len(_sys_text or ""), max_output=_max_output_tokens(chat_model),
+                    extra_chars=len(_sys_text or "") + len(_note), max_output=_max_output_tokens(chat_model),
                     result_marker=None, stub_suffix="",
                     where="ask_plan_claude", dlog=_dlog,
                     session_id=session_id or "", user_id=user_id or "")
@@ -1820,25 +1852,31 @@ async def run_chat_stream(
                     yield sse({"type": "progress",
                                "content": f"Freed ~{max(1, _cg.freed_tokens // 1000)}k tokens of old tool output to stay within the context window"})
                 if _cg.hard_stop:
+                    _lookup_state["lookup_end"] = "incomplete"
                     _dlog("context_guard_hard_stop", session_id=session_id, user_id=user_id,
                           where="ask_plan_claude", est_tokens=_cg.est_after, hard=_cg.hard)
                     yield sse({"type": "token", "content":
                                "I gathered a lot of material and reached the model's context limit before finishing. Ask about one specific part and I'll go deeper."})
                     break
+                # A paused server tool must resume with its exact assistant tail.
+                _paused = bool(_claude_msgs and _claude_msgs[-1].get("role") == "assistant")
                 _claude_kwargs = {
                     "model": chat_model,
                     "max_tokens": _max_output_tokens(chat_model),
                     "system": claude_system_blocks(
                         _sys_text or "You are a helpful assistant."
                     ),
-                    "messages": _claude_msgs,
+                    "messages": _claude_msgs if _paused else with_budget(
+                        _claude_msgs, _note, nudge=_ASK_PLAN_MALFORMED_NUDGE),
                     "cache_control": claude_cache_control(),
                 }
+                if _paused and _note:
+                    _claude_kwargs["system"].append({"type": "text", "text": _note})
                 _claude_kwargs.update(_get_thinking_kwargs(chat_model, 8000))
                 _claude_kwargs.update(_get_effort_kwargs(chat_model))
                 if _ask_plan_low_effort and "output_config" in _claude_kwargs:
                     _claude_kwargs["output_config"] = {"effort": "low"}
-                if _web_search_enabled:
+                if _web_search_enabled and not _closing:
                     _claude_kwargs["tools"] = [_build_claude_web_search_tool()]
                 _tail = _claude_msgs[-1] if _claude_msgs else {}
                 _tail_c = _tail.get("content")
@@ -2017,7 +2055,11 @@ async def run_chat_stream(
                     if (_stop_reason == "tool_use" and not _round_text.strip()
                         and _final_msg is not None) else []
                 )
-                if _undeclared_results and _ask_plan_undeclared_replies < 3:
+                if _stop_reason in ('refusal', 'max_tokens') and _round_text.strip():
+                    _lookup_state['lookup_end'] = 'incomplete'
+                    yield sse({'type': 'token', 'content': _ask_plan_strip_tool_tags(_round_text)})
+                    break
+                if not _closing and _undeclared_results and _ask_plan_undeclared_replies < 3:
                     # Claude called tools by name that were never declared. Answer
                     # each one with an error that points to the tag form, so the
                     # next round differs from the last instead of repeating it.
@@ -2030,12 +2072,13 @@ async def run_chat_stream(
                           names=[getattr(b, "name", "?") for b in _final_msg.content
                                  if getattr(b, "type", "") == "tool_use"])
                     continue
-                if not _round_text.strip() and _stop_reason != "refusal":
+                if not _closing and not _round_text.strip() and _stop_reason != "refusal":
                     if _stop_reason == "pause_turn" and _final_msg is not None:
                         _claude_msgs.append({"role": "assistant", "content": _final_msg.content})
                         _dlog("ask_plan_claude_pause_turn_resumed", session_id=session_id,
                               user_id=user_id, tool_round=_tool_round)
                         _tool_round += 1
+                        _research['used'] = _tool_round
                         if (_tool_round <= _ASK_PLAN_MAX_ROUNDS
                                 and time.time() - _ask_plan_t0 - _approval_wait_s(client_inbox) < _ASK_PLAN_DEADLINE_S):
                             continue
@@ -2059,8 +2102,14 @@ async def run_chat_stream(
                     and not _mcp_match and not _sheet_match and not _plans_match and not _browser_match
                     and not _screenshot_match and not _deploy_match
                 )
-                _ask_plan_round_cap_hit = _tool_round >= _ASK_PLAN_MAX_ROUNDS
+                _ask_plan_round_cap_hit = bool(_closing)
                 _ask_plan_deadline_hit = _ask_plan_elapsed >= _ASK_PLAN_DEADLINE_S
+                if ((_closing or _ask_plan_deadline_hit) and
+                        (not _ask_plan_no_more_tools or not _round_text.strip()
+                         or has_malformed_tool_markup(_round_text))):
+                    _lookup_state['lookup_end'] = 'incomplete'
+                    yield sse({'type': 'token', 'content': INCOMPLETE})
+                    break
                 if (_ask_plan_no_more_tools
                         and not _ask_plan_round_cap_hit
                         and not _ask_plan_deadline_hit
@@ -2372,6 +2421,7 @@ async def run_chat_stream(
                 else:
                     _claude_msgs.append({"role": "user", "content": _tool_text})
                 _tool_round += 1
+                _research['used'] = _tool_round
             for _ev in _ask_tracker.close_all():
                 yield sse(_ev)
             if steer_inbox is not None:
@@ -2419,6 +2469,7 @@ async def run_chat_stream(
         yield sse({"type": "error", "content": _friendly_error(e)})
 
     _done_payload = {"type": "done", "content": "", "model": _model_used}
+    _done_payload.update(_lookup_state)
     if _web_search_sources_final:
         # Claude-only (Ask/Plan mode with the setting on) — empty list for
         # every other provider/path, so this key is simply absent-in-effect

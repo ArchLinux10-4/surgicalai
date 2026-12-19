@@ -1814,7 +1814,8 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
     )
     if scope:
         lines.append(scope)
-    lines.append(_limits_block("function"))
+    from services.lookup_budget import max_lookups
+    lines.append(_limits_block("function", max_lookups() if m in ('ask', 'plan') else None))
     if m in _EDIT_MODES and wants_edit:
         from services.agent_tool_spec import start_text as _start_text
         lines.append(_start_text(

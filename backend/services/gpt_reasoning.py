@@ -371,6 +371,8 @@ def _build_responses_kwargs(model: str, messages: list, kwargs: dict, dlog):
         if converted is None:
             return None
         rk["tools"] = converted
+    if 'parallel_tool_calls' in kwargs:
+        rk['parallel_tool_calls'] = kwargs['parallel_tool_calls']
     if "tool_choice" in kwargs:
         tc = kwargs["tool_choice"]
         if tc in ("auto", "required", "none"):
@@ -384,7 +386,7 @@ def _build_responses_kwargs(model: str, messages: list, kwargs: dict, dlog):
 
     # Any kwargs we don't explicitly map → fall back rather than guess.
     _handled = {"max_completion_tokens", "reasoning_effort", "response_format",
-                "tools", "tool_choice", "stream", "prompt_cache_key"}
+                "tools", "tool_choice", "parallel_tool_calls", "stream", "prompt_cache_key"}
     _unmapped = [k for k in kwargs if k not in _handled]
     if _unmapped:
         dlog("gpt_responses_unmapped_kwargs", unmapped=_unmapped)

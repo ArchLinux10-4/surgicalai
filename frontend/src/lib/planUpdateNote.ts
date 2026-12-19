@@ -35,6 +35,7 @@ export interface PlanChange {
 }
 
 export interface PlanUpdateNote {
+  lookup_end?: 'rounds' | 'time' | 'incomplete'
   kind: PlanUpdateKind
   version?: number | null
   title?: string
@@ -62,10 +63,12 @@ export function asPlanUpdateNote(value: unknown): PlanUpdateNote | null {
   return v as PlanUpdateNote
 }
 
-/** The note a `plan_*` stream event carries. plan_missing has no server note. */
+/** Older plan_missing events have no server note. */
 export function noteFromPlanEvent(event: any): PlanUpdateNote | null {
   if (!event || typeof event !== 'object') return null
   if (event.type === 'plan_missing') {
+    const server = asPlanUpdateNote(event.note)
+    if (server?.kind === 'missing') return server
     return { kind: 'missing', text: 'The model did not return a plan, so nothing was saved.' }
   }
   return asPlanUpdateNote(event.note)
@@ -99,7 +102,7 @@ export function noteHeadline(note: PlanUpdateNote): string {
   switch (note.kind) {
     case 'created': return `Plan created${v}`
     case 'updated': return `Plan updated${v}`
-    case 'unchanged': return 'No changes needed'
+    case 'unchanged': return note.lookup_end ? 'Plan unchanged' : 'No changes needed'
     case 'kept': return 'Plan not updated'
     case 'locked': return 'Plan is locked'
     case 'missing': return 'No plan saved'
@@ -112,6 +115,9 @@ function plural(n: number, word: string): string {
 
 /** One calm line under the headline. */
 export function noteDetail(note: PlanUpdateNote): string {
+  if (note.lookup_end && isSuccessKind(note.kind)) {
+    return 'Research reached its limit. Review the assumptions and unverified steps before building.'
+  }
   const c = note.change
   if (note.kind === 'created') {
     const n = c?.steps_after ?? 0

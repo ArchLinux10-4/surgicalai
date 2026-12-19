@@ -2359,6 +2359,22 @@ async def smart_stream(req: dict, request: Request):
                   user_id=current_user_id, mode=_eff_mode,
                   web_search_enabled=_ask_plan_web_search_enabled)
 
+            _research = {}  # One message, including any plan-format recovery.
+            _lookup_end = None
+
+            def _review_note(note):
+                if note and _lookup_end:
+                    note['lookup_end'] = _lookup_end
+                    if note.get('kind') == 'missing':
+                        note['text'] = 'Review incomplete. No plan changes were saved.'
+                return note
+
+            def _missing_frame():
+                event = {'type': 'plan_missing'}
+                if _lookup_end:
+                    event['note'] = _review_note({'kind': 'missing'})
+                return 'data: ' + _json.dumps(event) + '\n\n'
+
             def _persist_plan_event(text: str):
                 try:
                     from services.plan_artifact import persist_plan_from_assistant_text
@@ -2373,7 +2389,7 @@ async def smart_stream(req: dict, request: Request):
                         # One user-facing record of what this turn did. The same
                         # dict is saved on the message, so a reload matches.
                         from services.plan_artifact import plan_update_note
-                        event["note"] = plan_update_note(event)
+                        event["note"] = _review_note(plan_update_note(event))
                     return event
                 except Exception as _pe:
                     _dlog("sse_plan_persist_error", session_id=session_id,
@@ -2419,6 +2435,7 @@ async def smart_stream(req: dict, request: Request):
                     session_id=session_id,
                     session_files=session_files,
                     mode=_eff_mode,
+                    research_budget=_research,
                     web_search_enabled=_ask_plan_web_search_enabled,
                     client_inbox=getattr(request.state, "client_inbox", None),
                     steer_inbox=getattr(request.state, "steer_inbox", None),
@@ -2471,7 +2488,11 @@ async def smart_stream(req: dict, request: Request):
                                     )
                                     _early = "".join(_mode_collected)
                                     _latest = latest_plan_run(session_id)
-                                    if _latest and _latest.get("phase") == "implementing":
+                                    _lookup_end = _md.get('lookup_end')
+                                    if _lookup_end == 'incomplete':
+                                        _plan_missing_sent = True
+                                        yield _missing_frame()
+                                    elif _latest and _latest.get("phase") == "implementing":
                                         _plan_event = _persist_plan_event(_early)
                                         if _plan_event:
                                             yield "data: " + _json.dumps(_plan_event) + "\n\n"
@@ -2512,14 +2533,14 @@ async def smart_stream(req: dict, request: Request):
                                                           user_id=current_user_id,
                                                           reason=("not_allowed" if _pq else "invalid"))
                                                 from services.ask_plan_empty import is_empty_answer
-                                                if is_empty_answer(_early):
+                                                if _lookup_end or is_empty_answer(_early):
                                                     # Nothing to reformat: a second full stream
                                                     # would only repeat the empty answer.
-                                                    _dlog("plan_fence_retry_skipped_empty",
+                                                    _dlog("plan_fence_retry_skipped_lookup" if _lookup_end else "plan_fence_retry_skipped_empty",
                                                           session_id=session_id,
                                                           user_id=current_user_id)
                                                     _plan_missing_sent = True
-                                                    yield "data: " + _json.dumps({"type": "plan_missing"}) + "\n\n"
+                                                    yield _missing_frame()
                                                 else:
                                                     _plan_retry_full = not plan_body_present(
                                                         strip_dangling_markup(_early))
@@ -2557,6 +2578,7 @@ async def smart_stream(req: dict, request: Request):
                             session_id=session_id,
                             session_files=session_files,
                             mode=_eff_mode,
+                            research_budget=_research,
                             web_search_enabled=_ask_plan_web_search_enabled,
                             client_inbox=getattr(request.state, "client_inbox", None),
                             steer_inbox=getattr(request.state, "steer_inbox", None),
@@ -2577,6 +2599,7 @@ async def smart_stream(req: dict, request: Request):
                                         _mode_error = True
                                     elif _rt == "done":
                                         _repair_done = True
+                                        _lookup_end = _rd.get('lookup_end')
                                         if _rd.get("model"):
                                             _mode_model = _rd.get("model")
                                         if _rd.get("web_search_sources"):
@@ -2586,14 +2609,14 @@ async def smart_stream(req: dict, request: Request):
                                             else "".join(_mode_collected)
                                         )
                                         yield _plan_stage("saving", "Saving the plan...")
-                                        _plan_event = _persist_plan_event(_plan_text)
+                                        _plan_event = None
+                                        if not _mode_error and _rd.get('lookup_end') != 'incomplete':
+                                            _plan_event = _persist_plan_event(_plan_text)
                                         if _plan_event:
                                             yield "data: " + _json.dumps(_plan_event) + "\n\n"
                                         else:
                                             _plan_missing_sent = True
-                                            yield "data: " + _json.dumps({
-                                                "type": "plan_missing",
-                                            }) + "\n\n"
+                                            yield _missing_frame()
                                 except Exception:
                                     pass
                             if _repair_done:
@@ -2645,7 +2668,7 @@ async def smart_stream(req: dict, request: Request):
                                 _mode_metadata["plan_questions"] = _plan_questions
                             try:
                                 from services.plan_artifact import plan_update_note as _pun
-                                _note = _pun(_plan_event, missing=_plan_missing_sent)
+                                _note = _review_note(_pun(_plan_event, missing=_plan_missing_sent))
                                 if _note:
                                     _mode_metadata["plan_update"] = _note
                             except Exception:
