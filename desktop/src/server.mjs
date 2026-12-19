@@ -108,6 +108,10 @@ export function startBackend({ resourcesPath, stateDir, logFile, bridgeTokenFile
     ollamaApp: fs.existsSync(ollamaApp) ? ollamaApp : '',
     ripgrep: fs.existsSync(ripgrep) ? ripgrep : '',
   })
+  // The packaged verifier uses Electron's Node runtime, not a project's binaries.
+  if (fs.existsSync(path.join(resourcesPath, 'backend/vendor/typescript/lib/typescript.js'))) {
+    env.SURGICALAI_COMPILER_ELECTRON = process.execPath
+  }
   child = spawn(cmd, args, {
     cwd,
     env,

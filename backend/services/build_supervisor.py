@@ -38,11 +38,11 @@ def _drop_held_changes(parsed: dict, apply_out: dict) -> None:
     failed = apply_out.get("failed") or []
     held_ids = {
         f.get("change_id") for f in failed
-        if f.get("code") == "syntax_check_failed" and f.get("change_id")
+        if f.get("change_id")
     }
     held_files = {
         f.get("filename") for f in failed
-        if f.get("code") == "syntax_check_failed" and not f.get("change_id")
+        if not f.get("change_id")
     }
     if held_ids:
         by_file = parsed.get("changes_by_file") or {}
@@ -58,6 +58,8 @@ def _drop_held_changes(parsed: dict, apply_out: dict) -> None:
             nf for nf in parsed["new_files"]
             if not (isinstance(nf, dict) and nf.get("filename") in held_files)
         ]
+    if failed:
+        parsed["summary"] = f"Not written: {len(failed)} change(s) failed the write check."
 
 
 def build_continuation_enabled() -> bool:
@@ -266,6 +268,9 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
         _norm_key,
     )
     from services.build_apply import apply_segment_result
+    from services.build_verification import (
+        COMPILER, hold_unverified, remove_blocked, verify_segment,
+    )
     from services.build_plan_context import load_plan_context
     from services.task_planner import cancel_requested_for_run
     from routers.chat import (
@@ -327,6 +332,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 })
 
             collected: list[str] = []
+            generated = []
+            execution = {}
             result_content = None
             checkpoint_content = None
             error_message = None
@@ -386,7 +393,11 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                         continue
                     elif ctype == "edit_live":
                         await _emit_async(run, data, buffer=False)
+                    elif ctype == "build_step" and data.get("status") == "done":
+                        generated.append(data)
                     else:
+                        if ctype == "build_steps":
+                            execution = {s["id"]: s for s in data.get("steps") or []}
                         await _emit_async(run, data)
 
             parsed: dict = {}
@@ -408,10 +419,26 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     parsed = recovered
                     result_content = json.dumps(recovered)
 
+            async def verify_proposal():
+                check = await asyncio.to_thread(verify_segment, session_id, parsed)
+                note = hold_unverified(parsed, steps, check)
+                if check.session_only:
+                    collected.append("\n\nProject type check unavailable: no local project attached.")
+                if note:
+                    collected.append("\n\n**Build verification**\n" + note)
+                if note or check.candidates or check.session_only:
+                    _dlog("plan_project_verification", session_id=session_id, run_id=run_id,
+                          segment=run.segment, files=list(check.candidates),
+                          errors=len(check.errors), unavailable=bool(check.unavailable),
+                          session_only=check.session_only, held=bool(note))
+                return check
+
+            verification = await verify_proposal()
             if saw_credit_paused:
                 if parsed:
                     apply_out = apply_segment_result(
                         session_id, parsed, label="Build segment (credit pause)",
+                        verified=verification.candidates,
                     )
                     _drop_held_changes(parsed, apply_out)
                     for fail in apply_out.get("failed") or []:
@@ -424,7 +451,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                         parsed["skipped_changes"] = skips
                     cov = compute_plan_coverage(steps, parsed)
                     apply_segment_coverage(session_id, run_id, cov, segment_keys)
-                    await _publish_segment(run, parsed, collected, only_if_content=True)
+                    await _publish_segment(run, parsed, collected,
+                                           only_if_content=not parsed.get("failed_steps"))
                 release_unshipped_plan_steps(
                     session_id, run_id, "Paused: Anthropic credits ran out",
                 )
@@ -454,9 +482,6 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 failed = True
                 break
 
-            apply_out = apply_segment_result(
-                session_id, parsed, label=f"Build segment {run.segment}",
-            )
             try:
                 from services.build_syntax_check import _filenames_from_parsed, syntax_notes
                 touched.update(_filenames_from_parsed(parsed))
@@ -482,16 +507,6 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     )
             except Exception:
                 pass
-            _drop_held_changes(parsed, apply_out)
-            for fail in apply_out.get("failed") or []:
-                skips = list(parsed.get("skipped_changes") or [])
-                skips.append({
-                    "filename": fail.get("filename") or "",
-                    "symbol": fail.get("symbol") or "",
-                    "reason": _fail_reason(fail),
-                })
-                parsed["skipped_changes"] = skips
-
             from services.tool_activity import ToolTracker
             _qa_trail = ToolTracker(agent="plan_build", dlog=_dlog)
             _qa_start = _qa_trail.phase(
@@ -515,8 +530,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 )
                 await run_segment_qa(session_id, user_id, parsed, steps=steps)
                 _qa_added = apply_blocked_qa_skips(parsed)
-            except Exception:
-                _qa_added = []
+            except Exception as exc:
+                raise RuntimeError("Step review failed before application") from exc
             try:
                 _review = step_review_section(
                     parsed, attempts=run.attempts, max_attempts=MAX_ATTEMPTS,
@@ -542,8 +557,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     for fd in (parsed.get("changes_by_file") or {}).values()
                     if isinstance(fd, dict)
                     for ch in (fd.get("changes") or [])
-                    if isinstance(ch, dict) and isinstance(ch.get("qa_result"), dict)
-                )
+                    if isinstance(ch, dict) and (ch.get("qa_result") or {}).get("verdict") in ("safe", "warning", "blocked")
+                ) + sum(1 for f in parsed.get("new_files") or [] if f.get("qa_result"))
                 _ok_n = max(0, _checked_n - _blocked_n)
                 if _blocked_n:
                     _names = ", ".join(
@@ -559,9 +574,27 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     _qa_summary = "No step review this segment"
             except Exception:
                 _qa_summary = "Step review finished"
-            _qa_end = _qa_trail.end(_qa_summary, ok=True)
+            _qa_end = _qa_trail.end(_qa_summary, ok=not _qa_added)
             if _qa_end:
                 await _emit_async(run, _qa_end)
+
+            if _qa_added:
+                remove_blocked(parsed, _qa_added)
+                # Removing a provider can invalidate a previously clean consumer.
+                if verification.candidates:
+                    verification = await verify_proposal()
+            if parsed.get("changes_by_file") or parsed.get("new_files"):
+                apply_out = apply_segment_result(
+                    session_id, parsed, label=f"Build segment {run.segment}",
+                    verified=verification.candidates,
+                )
+                _drop_held_changes(parsed, apply_out)
+                for fail in apply_out.get("failed") or []:
+                    parsed.setdefault("skipped_changes", []).append({
+                        "filename": fail.get("filename") or "",
+                        "symbol": fail.get("symbol") or "",
+                        "reason": _fail_reason(fail),
+                    })
 
             if run.stop:
                 cov = coverage_after_crash(steps, parsed, "Stopped by you")
@@ -569,7 +602,16 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 cov = coverage_after_crash(steps, parsed, error_message[:220])
             else:
                 cov = compute_plan_coverage(steps, parsed)
-            apply_segment_coverage(session_id, run_id, cov, segment_keys)
+            updated = apply_segment_coverage(session_id, run_id, cov, segment_keys)
+            outcomes = {_norm_key(t["filename"], t["symbol"]): t for t in updated}
+            for event in generated:
+                item = execution.get(event.get("id"))
+                if not item:
+                    continue
+                task = outcomes.get(_norm_key(item["filename"], item["symbol"])) or {}
+                if task.get("status") != "done":
+                    event.update(status="blocked", reason=task.get("result_summary") or "Not verified")
+                await _emit_async(run, event)
 
             if run.stop:
                 # Edits applied before the stop still get a message and diffs.
@@ -585,7 +627,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             made_progress = progress_after > progress_before or bool(
                 parsed.get("changes_by_file") or parsed.get("new_files")
             )
-            if made_progress:
+            # A rejected proposal gets the same bounded repair budget as QA.
+            if made_progress or verification.errors or _qa_added:
                 zero_progress_streak = 0
             else:
                 zero_progress_streak += 1
@@ -603,9 +646,10 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             # rebuilds from the saved plan detail only).
             _qa_reasons = {
                 _norm_key(s.get("filename") or "", s.get("symbol") or ""): s.get("reason") or ""
-                for s in (parsed.get("skipped_changes") or [])
-                if isinstance(s, dict) and "qa found the step incomplete" in (
-                    (s.get("reason") or "").lower()
+                for s in (cov.get("pending") or [])
+                if isinstance(s, dict) and (
+                    "qa found the step incomplete" in (s.get("reason") or "").lower()
+                    or (s.get("reason") or "").startswith(COMPILER)
                 )
             }
             steps = follow_on_steps(session_id, run_id, eligible_keys=eligible)
@@ -621,6 +665,14 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 if _idx >= 0:
                     _detail = _why[_idx + len("qa found the step incomplete"):].lstrip(" :")
                 _prev = str(_s.get("description") or "").rstrip()
+                if _why.startswith(COMPILER):
+                    _s["description"] = (
+                        _why + verification.rejected_lines(_s["filename"])
+                        + "\nThe previous proposal was NOT written. These diagnostics "
+                        "refer to the rejected batch. Correct the errors and deliver the "
+                        "original step against the current files:\n" + _prev
+                    )
+                    continue
                 _s["description"] = (
                     _prev
                     + ("\n\n" if _prev else "")
@@ -765,8 +817,11 @@ def _bump_attempts(
 
 
 def _produced_keys(parsed: dict, key: tuple[str, str]) -> bool:
-    from services.plan_artifact import _keys_compatible
+    from services.plan_artifact import _files_compatible, _keys_compatible
     fn, sym = key
+    if any(_files_compatible(fn, item.get("filename") or "")
+           for item in parsed.get("new_files") or [] if isinstance(item, dict)):
+        return True
     cbf = parsed.get("changes_by_file") or {}
     if isinstance(cbf, dict):
         for fname, fd in cbf.items():

@@ -426,7 +426,20 @@ function applyChunk(run: BuildRun, chunk: Chunk, streamSeq: number, now: number)
     return
   }
   if (type === 'plan_coverage') {
-    finalize(run, 'done', now)
+    // A completed stream can contain rejected proposals, including from
+    // earlier segments no longer present in this segment's execution list.
+    const incomplete = chunk.coverage?.ok === false
+    if (incomplete) {
+      const pending = [...(chunk.coverage.pending || []), ...(chunk.coverage.missing || [])]
+      for (const step of run.steps) {
+        const held = pending.find(item => item.filename === step.filename && item.symbol === step.symbol)
+        if (held) {
+          step.status = 'blocked'
+          step.reason = held.reason || 'Not verified'
+        }
+      }
+    }
+    finalize(run, incomplete ? 'partial' : 'done', now)
     return
   }
   if (type === 'plan_failed') {

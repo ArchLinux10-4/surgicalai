@@ -198,11 +198,12 @@ mkdir -p "$BUILD"
 
 stage "Frontend"
 FE_KEY="$( { node -v; env | grep '^VITE_' | sort || true; cd "$T/repo" && find frontend -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256; } | hash_stdin )"
+# Package the pinned TypeScript compiler even on a frontend dist hit.
+install_node_modules "$T/repo/frontend" frontend-nm
 if cache_hit frontend-dist "$FE_KEY"; then
   cache_restore frontend-dist "$FE_KEY" "$T/repo/frontend/dist"
-  note "frontend hit" "$FE_KEY (no npm ci, no vite build)"
+  note "frontend hit" "$FE_KEY (no vite build)"
 else
-  install_node_modules "$T/repo/frontend" frontend-nm
   (cd "$T/repo/frontend" && npm run build)
   cache_put frontend-dist "$FE_KEY" "$T/repo/frontend/dist"
   note "frontend MISS" "$FE_KEY"
@@ -256,6 +257,11 @@ test -x "$BUILD/bin/rg"
 stage "Assemble app resources"
 rsync -a --exclude tests --exclude __pycache__ --exclude .venv --exclude '.env*' --exclude '*.db' \
   "$T/repo/backend/" "$BUILD/backend/"
+TS="$T/repo/frontend/node_modules/typescript"
+mkdir -p "$BUILD/backend/vendor/typescript/lib"
+cp "$TS/lib/typescript.js" "$TS/lib/"lib*.d.ts "$BUILD/backend/vendor/typescript/lib/"
+cp "$TS/LICENSE.txt" "$TS/ThirdPartyNoticeText.txt" "$BUILD/backend/vendor/typescript/"
+test -s "$BUILD/backend/vendor/typescript/lib/typescript.js"
 rm -rf "$BUILD/helper"
 mkdir -p "$BUILD/helper"
 cp "$T/repo/scripts/macos-folder-helper.py" "$T/repo/scripts/local_agent_core.py" "$BUILD/helper/"

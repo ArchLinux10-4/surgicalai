@@ -116,6 +116,7 @@ from .model_caps import (
 from .plan_window import (
     PLAN_EXECUTE_MAX_WINDOW,
     apply_plan_edit_to_content,
+    compiler_context,
     compute_plan_execute_window,
     expand_plan_execute_window_for_declarations,
     parse_plan_followup_verdict,
@@ -574,6 +575,18 @@ async def _execute_single_edit(
     from services.agent_tool_spec import plan_step_lead as _plan_step_lead
     _step_lead = _plan_step_lead(symbol_name, filename, _symbol_in_index)
 
+    file_lines = file_content.splitlines()
+    file_line_count = len(file_lines)
+    diagnostic_view = compiler_context(
+        filename, window_description or change_description, file_lines,
+    )
+    if diagnostic_view:
+        anchored_only = True
+        _step_lead += (
+            "\nFix the compiler errors using the current source. Copy a contiguous "
+            "old_code anchor without line numbers. Never span omitted lines."
+        )
+
     if anchored_only:
         _edit_form_rules = (
             "- Use old_code and new_code. Copy old_code exactly from the file shown, without the "
@@ -610,9 +623,6 @@ async def _execute_single_edit(
 
     # For large files, show a focused window around the target symbol
     # instead of the full file content (prevents output truncation).
-    file_lines = file_content.splitlines()
-    file_line_count = len(file_lines)
-
     if file_line_count > LARGE_FILE_WINDOW and symbol_map and hasattr(symbol_map, 'symbols'):
         # Find target symbol to center the window
         target_sym = None
@@ -621,7 +631,9 @@ async def _execute_single_edit(
                 target_sym = s
                 break
 
-        if target_sym:
+        if target_sym and diagnostic_view:
+            file_display = diagnostic_view
+        elif target_sym:
             # Session 3a6150e9: full-symbol dump of FilterSidebar (689L) /
             # MongoRecordManager (819L) caused truncated/duplicated bodies.
             # Cap mega-symbols to PLAN_EXECUTE_MAX_WINDOW, centered on the
@@ -753,6 +765,8 @@ async def _execute_single_edit(
                       window_start=_anchor["start"], window_end=_anchor["end"],
                       other_lines=_anchor["other_lines"])
 
+        if diagnostic_view and not target_sym:
+            file_display += "\n\nCompiler locations:\n" + diagnostic_view
         focused_user = (
             f"{_step_lead}\n\n"
             f"Change: {change_description}\n\n"
@@ -770,7 +784,7 @@ async def _execute_single_edit(
             "Produce exactly ONE <surgical_edit> block now."
         )
     else:
-        _small_body = file_content
+        _small_body = diagnostic_view or file_content
         _text_hint = ""
         if not _symbol_in_index:
             from services.plan_artifact import module_assignment_window, text_anchor_window
@@ -800,6 +814,8 @@ async def _execute_single_edit(
                       anchor=_anchor["anchor"],
                       window_start=_anchor["start"], window_end=_anchor["end"],
                       other_lines=_anchor["other_lines"])
+            if diagnostic_view:
+                _small_body += "\n\nCompiler locations:\n" + diagnostic_view
         focused_user = (
             f"{_step_lead}\n\n"
             f"Change: {change_description}\n\n"
@@ -864,7 +880,7 @@ async def _execute_single_edit(
                     aclient, _fb, filename, symbol_name, change_description, file_content,
                     symbol_map, user_request, session_id, user_id,
                     max_wait_s=max_wait_s, on_text=on_text, hard_ceiling_s=hard_ceiling_s,
-                    anchored_only=anchored_only)
+                    window_description=window_description, anchored_only=anchored_only)
 
         text = "".join(_chunks)
 
@@ -879,7 +895,7 @@ async def _execute_single_edit(
             # output often contains unescaped quotes that break JSON.
             # The downstream edit parse chain has 4 fallbacks including
             # regex extraction that handles these cases.
-            _dlog("plan_execute_success",
+            _dlog("plan_execute_block_received",
                   session_id=session_id, user_id=user_id,
                   filename=filename, symbol=symbol_name,
                   raw_len=len(raw),
@@ -934,7 +950,7 @@ _PLAN_FOLLOWUP_SYSTEM = (
 
 
 def _followup_raw_to_json(raw) -> str | None:
-    """One follow-up block as strict JSON text, or None if no edit can be read.
+    """One plan or follow-up block as strict JSON, or None if unreadable.
 
     A follow-up pass answers in whatever form an edit block takes: strict JSON,
     JSON that needs repair, or the ``<filename>``/``<old_code>``/``<new_code>``
@@ -966,7 +982,12 @@ def _followup_raw_to_json(raw) -> str | None:
             data = attempt()
         except Exception:
             continue
-        if isinstance(data, dict) and data:
+        # The JSON extractor can return a JS object literal from inside XML
+        # (bed240bc: `.catch(() => {})`). That is not an edit.
+        if isinstance(data, dict) and data.get("filename") and (
+            isinstance(data.get("new_code"), str)
+            or (data.get("file_level_anchor") and data.get("file_level_insert"))
+        ):
             data.pop("_extraction_format", None)
             return _j.dumps(data)
     return None
@@ -6549,6 +6570,9 @@ async def run_natural_pipeline_stream(
             def _plan_step_event(filename: str, symbol: str, status: str, reason: str = ""):
                 if not plan_run_id or not filename or not symbol:
                     return None
+                if status == "done" and segment_budget_s is not None:
+                    # A supervised proposal is not done until verification and write.
+                    return None
                 from services.plan_artifact import note_plan_step
                 task = note_plan_step(session_id, plan_run_id, filename, symbol, status, reason)
                 if not task:
@@ -6866,7 +6890,10 @@ async def run_natural_pipeline_stream(
                     if _created:
                         new_file_blocks_raw.append(normalize_plan_new_file(_created, p_filename))
                         _plan_created_steps.append({"filename": p_filename, "symbol": p_symbol})
-                        yield sse({"type": "progress", "content": f"✅ {p_filename} created"})
+                        yield sse({"type": "progress", "content": (
+                            f"Prepared {p_filename}" if segment_budget_s is not None
+                            else f"✅ {p_filename} created"
+                        )})
                         try:
                             if _step_stream:
                                 for _lev in _step_stream.drain():
@@ -7070,6 +7097,15 @@ async def run_natural_pipeline_stream(
                     except Exception:
                         _step_stream = None
                         _on_text = None
+                    if aclient is None and "Compiler diagnostics:" in p_description:
+                        # GPT/Grok build their own symbol windows; include the
+                        # numbered diagnostic excerpts in the change request.
+                        _view = compiler_context(p_filename, p_description, p_content.splitlines())
+                        if _view:
+                            p_description += (
+                                "\n\nCompiler locations (use exact old_code/new_code "
+                                "without numbers; never span omitted lines):\n" + _view
+                            )
                     if aclient is not None:
                         _edit_coro = _execute_single_edit(
                             aclient, model_for("plan_step"),  # R25: corrections always Claude
@@ -7140,13 +7176,33 @@ async def run_natural_pipeline_stream(
                             _elapsed = int(_hb_at - _edit_start)
                             yield sse({"type": "progress",
                                        "content": f"⏳ Still editing {p_symbol}... ({_elapsed}s)"})
-                    result_raw = _edit_task.result()
+                    # Normalize before live completion, checkpoints, chaining and
+                    # QA. An explicit no-op is not a completed plan step.
+                    result_raw = _followup_raw_to_json(_edit_task.result())
+                    _blocked_reason = "QA found the step incomplete: Focused edit call produced no valid edit block"
+                    _parsed = json.loads(result_raw) if result_raw else None
+                    if (_parsed and isinstance(_parsed.get("old_code"), str)
+                            and _parsed["old_code"] == _parsed.get("new_code")
+                            and not (_parsed.get("file_level_anchor") and _parsed.get("file_level_insert"))):
+                        from services.plan_build_qa import QA_INCOMPLETE_PREFIX
+                        _detail = str(_parsed.get("description") or "").strip()
+                        _blocked_reason = (
+                            f"{QA_INCOMPLETE_PREFIX}: The edit returned identical old_code and new_code."
+                            + (f" {_detail[:500]}" if _detail else "")
+                        )
+                        result_raw = None
+                        _dlog("plan_execute_noop", session_id=session_id, user_id=user_id,
+                              filename=p_filename, symbol=p_symbol, reason=_blocked_reason)
 
                     if result_raw:
+                        _dlog("plan_execute_success", session_id=session_id, user_id=user_id,
+                              filename=p_filename, symbol=p_symbol, raw_len=len(result_raw),
+                              elapsed_s=round(time.monotonic() - _edit_start, 1))
                         edit_blocks_raw.append(result_raw)
                         _plan_answered_steps.append({"filename": p_filename, "symbol": p_symbol})
                         yield sse({"type": "progress",
-                                   "content": f"✅ {p_symbol} complete"})
+                                   "content": (f"Prepared {p_symbol}" if segment_budget_s is not None
+                                               else f"✅ {p_symbol} complete")})
                         try:
                             if _step_stream:
                                 for _lev in _step_stream.drain():
@@ -7197,14 +7253,6 @@ async def run_natural_pipeline_stream(
                         # behavior is unchanged (current baseline).
                         try:
                             import json as _cj
-                            import re as _cre
-                            _parsed = None
-                            try:
-                                _parsed = _cj.loads(result_raw)
-                            except Exception:
-                                # Fallback: extract fields via regex for
-                                # JSON with unescaped quotes in JSX/CSS.
-                                pass
                             if _parsed and isinstance(_parsed, dict):
                                 _c_esl = _parsed.get("edit_start_line")
                                 _c_eel = _parsed.get("edit_end_line")
@@ -7375,7 +7423,7 @@ async def run_natural_pipeline_stream(
                     else:
                         try:
                             for _x in _step_discard(
-                                "Focused edit call produced no valid edit block",
+                                _blocked_reason,
                                 _step_stream, plan_idx,
                             ):
                                 yield _x
@@ -7384,20 +7432,20 @@ async def run_natural_pipeline_stream(
                         skipped_changes_struct.append({
                             "filename": p_filename,
                             "symbol": p_symbol,
-                            "reason": "Focused edit call produced no valid edit block",
+                            "reason": _blocked_reason,
                         })
                         yield sse({"type": "progress",
-                                   "content": f"⚠️ {p_symbol} — no edit produced"})
+                                   "content": f"⚠️ {p_symbol} — {_blocked_reason}"})
                         _ev = _plan_step_event(
                             p_filename, p_symbol, "blocked",
-                            "Focused edit call produced no valid edit block",
+                            _blocked_reason,
                         )
                         if _ev:
                             yield _ev
                         try:
                             _bs = _build_step(
                                 plan_idx, "blocked", "edit",
-                                "Focused edit call produced no valid edit block",
+                                _blocked_reason,
                             )
                             if _bs:
                                 yield _bs
@@ -7854,6 +7902,8 @@ async def run_natural_pipeline_stream(
                         try:
                             _cleaned = _extract_json_from_text(edit_raw)
                             edit_data = json.loads(_repair_json(_cleaned.strip() if isinstance(_cleaned, str) else json.dumps(_cleaned)))
+                            if not isinstance(edit_data, dict) or not edit_data.get("filename"):
+                                raise ValueError("Embedded JSON is not an edit")
                             _dlog("edit_parse_recovered",
                                   session_id=session_id,
                                   method="extract_json_from_text+repair",
@@ -14571,10 +14621,10 @@ async def run_natural_pipeline_stream(
                       error=str(_lint_err)[:200])
         _file_n = len(changes_by_file) + len(new_files)
         _step_done = sum(len(v.get("changes") or []) for v in changes_by_file.values()) + len(new_files)
+        from services.plan_artifact import _skip_is_already_done
         _still = [
             s for s in (skipped_changes_struct or [])
-            if not any(mark in str(s.get("reason") or "").lower()
-                       for mark in ("already", "no-op", "noop", "no change", "unchanged"))
+            if not _skip_is_already_done(str(s.get("reason") or ""))
         ]
         result = {
             "intent": intent,

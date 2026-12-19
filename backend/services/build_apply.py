@@ -50,7 +50,8 @@ def _account_result(result, surgical, filename: str) -> tuple[list[str], list[di
     return ok, failed
 
 
-def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segment applied") -> dict:
+def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segment applied",
+                         *, verified: dict[str, str] | None = None) -> dict:
     """Apply edits and new files from one smart_result. Never raises."""
     from routers.session_files import _update_session_file_impl, _upload_session_file_impl
 
@@ -122,6 +123,11 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
             failed.extend(file_failed)
             modified = result.modified_content or file_content
 
+            if verified and fn in verified and verified[fn] != modified:
+                for ch in surgical:
+                    failed.append({"change_id": ch.id, "filename": fn, "symbol": _sym_name(ch),
+                                   "code": "verification_stale"})
+                continue
             if result.applied_count > 0:
                 from services.write_gate import check_write
                 held = check_write(fn, file_content, modified)
@@ -141,7 +147,7 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
                     applied_ids.extend(file_ok)
                 except HTTPException as he:
                     # Do not silently rebase an old proposal onto a reloaded folder file.
-                    if he.status_code == 409 and not row.get("repo_path"):
+                    if he.status_code == 409 and not row.get("repo_path") and not (verified and fn in verified):
                         row2 = _find_file_row(session_id, fn, file_id)
                         if row2:
                             try:
@@ -225,6 +231,10 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
         fn = str(item.get("filename") or "").strip()
         content = str(item.get("content") or "")
         if not fn:
+            continue
+        if verified and fn in verified and verified[fn] != content:
+            failed.append({"change_id": "", "filename": fn, "symbol": fn,
+                           "code": "verification_stale"})
             continue
         lang = str(item.get("language") or "")
         existing = _find_file_row(session_id, fn, "")
