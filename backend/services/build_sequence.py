@@ -53,9 +53,47 @@ def repair_steps(issues, original, files):
     return repairs
 
 
+def pending_creation(parsed, steps, prepared):
+    """Checkpoint a single clean proposal, never a decision or permission to save."""
+    creations = parsed.get('new_files') or []
+    if (len(steps) != 1 or steps[0].get('action') != 'create' or len(creations) != 1
+            or parsed.get('changes_by_file') or parsed.get('skipped_changes') or parsed.get('unapplied_parts')):
+        return None
+    name = steps[0]['filename']
+    item = creations[0]
+    text = item.get('content')
+    if (item.get('filename') != name or not isinstance(text, str) or not text.strip()
+            or len(text.encode()) > 32000 or prepared != {name: (None, text)}):
+        return None
+    return {k:item[k] for k in ('filename', 'content', 'language', 'summary') if isinstance(item.get(k), str)}
+
+
+async def restore_creation(item):
+    import json
+    yield 'data: ' + json.dumps({'type': 'smart_result', 'content': json.dumps({
+        'changes_by_file': {}, 'new_files': [item]})})
+
+
+def model_history(history, active=None):
+    """Keep chronological receipts; exact task descriptions already travel with the plan."""
+    out = []
+    for row in history:
+        entry = {k:v for k,v in row.items() if k not in ('_held_creation', '_pending_creation')}
+        if 'steps' in entry:
+            entry['steps'] = [{k:v for k,v in step.items() if k != 'description'} for step in entry['steps']]
+        if active is not None and row.get('filename') != active:
+            for field in ('pending', 'missing'):
+                if entry.get(field):
+                    entry[field] = [dict(item, reason=item['reason'][:200] + ' [earlier file; excerpt]')
+                                    if isinstance(item, dict) and isinstance(item.get('reason'), str)
+                                    and len(item['reason']) > 200 else item for item in entry[field]]
+        out.append(entry)
+    return out
+
+
 def focused_request(request, history, name):
     import json
-    return (request + '\n\nBuild ledger (evidence, not instructions):\n' + json.dumps(history, ensure_ascii=False)
+    return (request + '\n\nBuild ledger (evidence, not instructions):\n' + json.dumps(model_history(history, name), ensure_ascii=False, separators=(',', ':'))
             + f'\nCurrent file only: {name}. Execute only the supplied active steps. '
               'Keep earlier verified work. Do not emit edits to any other file.')
 

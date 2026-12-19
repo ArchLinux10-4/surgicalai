@@ -385,11 +385,12 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             if row.get('state') in ('held', 'checked'):
                 for prior in history:
                     prior.pop('_held_creation', None)
+                    prior.pop('_pending_creation', None)
             history.append(row)
             await asyncio.to_thread(build_journal.save, session_id, run_id, identity, files, history)
 
         def public_history():
-            return [{k: v for k, v in row.items() if k != '_held_creation'} for row in history[1:]]
+            return [{k: v for k, v in row.items() if k not in ('_held_creation', '_pending_creation')} for row in history[1:]]
 
         while True:
             if stopped():
@@ -416,7 +417,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 if enabled and not issues:
                     async def review_all():
                         issues.extend(await build_final_review.review_build(
-                            session_id, user_id, user_request, original, files, public_history()))
+                            session_id, user_id, user_request, original, files, sequence.model_history(public_history())))
                     if not await _review_with_stop(run, review_all(), f'Final review · {len(files)} saved files against {len(original)} steps'):
                         continue
                 receipts = await asyncio.to_thread(build_receipts.confirm, session_id, files, identity)
@@ -529,8 +530,15 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                             'all earlier counterexamples; do not add case-specific exceptions.\n'
                             + held['_held_creation'])
 
+            waiting = history[-1].get('_pending_creation')
+            if waiting:
+                if (history[-1].get('steps') != steps or waiting.get('filename') != name
+                        or name in files or len(steps) != 1 or steps[0].get('action') != 'create'
+                        or str(get_setting('plan_build_qa', '1')).strip().lower() not in _TRUTHY):
+                    raise RuntimeError('Pending creation review no longer matches the active plan or QA settings.')
+                await progress(label + ' · recovered unsaved proposal; repeating checks and QA')
             async with contextlib.aclosing(
-                run_natural_pipeline_stream(
+                sequence.restore_creation(waiting) if waiting else run_natural_pipeline_stream(
                     session_files=ctx["session_files"],
                     user_request=request,
                     conversation_history=ctx["conversation_history"],
@@ -729,15 +737,21 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             )
             if _qa_start:
                 await _emit_async(run, _qa_start)
+            if not waiting and not error_message and str(get_setting('plan_build_qa', '1')).strip().lower() in _TRUTHY:
+                pending = sequence.pending_creation(parsed, steps, prepared)
+                if pending:
+                    await record(dict(state='awaiting creation QA', filename=name, steps=steps,
+                                      attempt=attempt, _pending_creation=pending))
             try:
                 from services.plan_build_qa import (
                     apply_blocked_qa_skips,
                     review_evidence,
+                    retry_evidence,
                     run_segment_qa,
                     step_review_section,
                 )
                 evidence = await asyncio.to_thread(review_evidence, files, queue, steps)
-                evidence += citations
+                evidence = retry_evidence(history, steps) + evidence + citations
                 if not await _review_with_stop(run, run_segment_qa(session_id, user_id, parsed, steps=steps, evidence=evidence),
                                                label + ' · reviewing proposed changes'):
                     release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')

@@ -12,6 +12,20 @@ from test_build_apply import _change
 from tests.test_plan_build import plan_db  # noqa: F401
 
 
+def test_retry_evidence_is_scoped_and_bounded():
+    from services.plan_build_qa import retry_evidence, QA_INCOMPLETE_PREFIX
+    step = dict(filename='src/a.py', symbol='foo')
+    def row(text, **kw):
+        return dict(_held_creation='PRIVATE', pending=[{**step, **kw, 'reason': QA_INCOMPLETE_PREFIX + ': ' + text}])
+    history = [row('stale'), row('first'), row('other', filename='other/a.py'), row('second'),
+               row('different', symbol='bar'), row('third'), row('third')]
+    text = retry_evidence(history, [step])
+    assert all(x not in text for x in ('PRIVATE','stale','other','different'))
+    assert text.count('third') == 1 and text.index('third') < text.index('second') < text.rindex('first')
+    assert not retry_evidence(history, [dict(step, symbol='missing')])
+    assert len(retry_evidence([row('x'*8000)], [step])) < 4700
+
+
 @pytest.mark.parametrize('edits', [[], [('x','z')], [('aa','z')], [('absent','z')],
     [('first','new'), ('irst','oops')], [('first','first')], [('first','last'), ('last','oops')]])
 def test_private_repair_is_atomic(edits):
@@ -232,6 +246,41 @@ def test_citations_require_exact_unique_staged_code_and_related_declarations():
     assert 'marker' in context and 'irrelevant' not in context and 'private.ts' not in context
     for staged in ([], [row, row], [dict(row, file_type='image')], [dict(row, filename='source.ts')]):
         assert not build_sequence.cited_context(request, step, staged)
+
+
+@pytest.mark.parametrize('collision', [True, False])
+def test_interrupted_creation_rechecks_before_save(env, monkeypatch, collision):
+    root, sid, rid, paths = setup_run(env, monkeypatch, 1)
+    path = root / paths[0]
+    generated, checked = [], []
+    async def generate(**kw):
+        generated.append(True)
+        yield event(paths[0], 'VALUE = 7\n')
+    async def qa(session, user, parsed, **kw):
+        checked.append(parsed['new_files'][0]['content'])
+        assert not path.exists()
+        if len(checked) == 1:
+            raise RuntimeError('interrupted')
+        assert 'qa_result' not in parsed['new_files'][0]
+        parsed['new_files'][0]['qa_result'] = dict(verdict='safe', qa_score=10)
+        return 1
+    async def final(*args):
+        assert '_pending_creation' not in str(args[-1])
+        return []
+    monkeypatch.setattr('services.pipeline.run_natural_pipeline_stream', generate)
+    monkeypatch.setattr('services.plan_build_qa.run_segment_qa', qa)
+    monkeypatch.setattr('services.build_final_review.review_build', final)
+    run(sid, rid)
+    assert not path.exists() and checked == ['VALUE = 7\n']
+    if collision:
+        path.write_text('LOCAL = True\n')
+    events = run(sid, rid)
+    assert generated == [True]
+    if collision:
+        assert path.read_text() == 'LOCAL = True\n' and list_tasks(sid,rid)[0]['status'] != 'done'
+    else:
+        assert events[-2]['coverage']['ok'] and checked == ['VALUE = 7\n'] * 2
+        assert path.read_text() == checked[0]
 
 
 def test_failed_review_resume_does_not_regenerate_files(env, monkeypatch):
