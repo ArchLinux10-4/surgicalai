@@ -14,6 +14,16 @@ import {
 } from './planUpdateNote.ts'
 import { applyPlanEventToSlice, emptyPlanSlice, planMatchesServer } from './planSlices.ts'
 
+test('limited review is not a full confirmation, even with a saved or unchanged plan', () => {
+  for (const kind of ['created', 'updated', 'unchanged'] as const) {
+    const note = { kind, lookup_end: 'rounds' as const }
+    assert.match(noteDetail(note), /unverified/)
+    assert.notEqual(noteHeadline(note), 'No changes needed')
+  }
+  const note = { kind: 'missing', lookup_end: 'incomplete', text: 'No changes saved.' }
+  assert.deepEqual(noteFromPlanEvent({ type: 'plan_missing', note }), note)
+})
+
 const updated = {
   kind: 'updated' as const,
   version: 3,

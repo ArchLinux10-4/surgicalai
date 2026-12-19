@@ -2366,7 +2366,8 @@ export function ChatPanel() {
           toast.error('Plan not updated', 'The model returned a checklist without the plan document. Previous plan kept.')
         }
         if (event?.type === 'plan_missing') {
-          toast.error('No plan checklist', 'The model did not emit a valid implementation_plan. Stay in Plan and ask again.')
+          if (event.note?.lookup_end) toast.error('Review incomplete', 'No plan changes were saved.')
+          else toast.error('No plan checklist', 'The model did not emit a valid implementation_plan. Stay in Plan and ask again.')
         }
       },
       (event) => {

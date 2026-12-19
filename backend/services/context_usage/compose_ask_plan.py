@@ -7,9 +7,9 @@ share one implementation. Lazy-imports pipeline helpers.
 
 from __future__ import annotations
 
-import os
 import time
 from typing import Any
+from services.lookup_budget import max_lookups
 
 
 def evaluate_ask_plan_gates(
@@ -209,7 +209,7 @@ def evaluate_ask_plan_gates(
         "is_claude": _is_claude_model(chat_model),
         "is_gpt": _is_gpt_model(chat_model),
         "is_grok": _is_grok_model(chat_model),
-        "max_rounds": int(os.getenv("AGENT_MAX_TURNS", "60")),
+        "max_rounds": max_lookups(),
     }
 
 

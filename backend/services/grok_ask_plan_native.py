@@ -246,6 +246,7 @@ async def run_grok_ask_plan_native_stream(
     iter_chunks_fn: Callable,
     max_rounds: int,
     deadline_s: float,
+    lookup_state=None,
     session_id: str,
     user_id: str,
     dlog: Optional[Callable] = None,
@@ -401,21 +402,19 @@ async def run_grok_ask_plan_native_stream(
     _tracker = _ToolTracker(agent=chat_model, dlog=dlog)
     _end_reason = "incomplete"
     _stream_retries = 0
+    from services.lookup_budget import boundary, instruction, INCOMPLETE
+    state = lookup_state if lookup_state is not None else {}
+    closing = ''
     try:
         while True:
             if tool_round > 0 and _prose_needs_break:
                 _prose_break_pending = True
             elapsed = time.time() - t0 - _approval_wait_s(client_inbox)
-            if elapsed >= deadline_s or tool_round >= max_rounds:
-                reason = "budget_exhausted_deadline" if elapsed >= deadline_s else "budget_exhausted_rounds"
-                dlog("grok_ask_plan_native_budget_exhausted", session_id=session_id,
-                     user_id=user_id, tool_round=tool_round, elapsed_s=round(elapsed, 1),
-                     reason=reason)
-                yield _sse({"type": "token", "content": _emit_prose(
-                    "I looked at the available code but couldn't fully answer within "
-                    "my lookup budget — try asking about a more specific file or function."
-                )})
-                _end_reason = "budget"
+            edge = boundary(tool_round, max_rounds, elapsed, deadline_s)
+            if edge == 'expired':
+                state['lookup_end'] = 'incomplete'
+                _end_reason = 'deadline'
+                yield _sse({'type': 'token', 'content': _emit_prose(INCOMPLETE)})
                 break
 
             if tool_round > 0 and steer_inbox is not None:
@@ -424,6 +423,14 @@ async def run_grok_ask_plan_native_stream(
                 for _sev in _steer_evs:
                     yield _sse(_sev)
 
+            if edge and not closing:
+                closing = edge
+                state['lookup_end'] = closing
+                messages.append({'role': 'user', 'content': instruction(mode)})
+                dlog('ask_plan_synthesis', session_id=session_id, user_id=user_id,
+                     tool_round=tool_round, reason=closing, elapsed_s=round(elapsed, 1))
+                yield _sse({'type': 'progress', 'content':
+                            f'Finishing from {tool_round} lookup rounds · checking evidence and gaps…'})
             from services.context_guard import fit_messages as _cg_fit
             _cg = _cg_fit(
                 messages, model=chat_model, base_len=_cg_base_len,
@@ -436,6 +443,7 @@ async def run_grok_ask_plan_native_stream(
                 yield _sse({"type": "progress",
                             "content": f"Freed ~{max(1, _cg.freed_tokens // 1000)}k tokens of old tool output to stay within the context window"})
             if _cg.hard_stop:
+                state['lookup_end'] = 'incomplete'
                 dlog("context_guard_hard_stop", session_id=session_id, user_id=user_id,
                      where="ask_plan_native", est_tokens=_cg.est_after, hard=_cg.hard)
                 yield _sse({"type": "token", "content": _emit_prose(
@@ -448,9 +456,9 @@ async def run_grok_ask_plan_native_stream(
             dlog("grok_ask_plan_native_round_start", session_id=session_id,
                  user_id=user_id, model=chat_model, mode=mode, tool_round=tool_round)
 
-            if tool_round > 0:
+            if tool_round > 0 and not closing:
                 yield _sse({"type": "progress",
-                            "content": f"Continuing… round {tool_round + 1}"})
+                            "content": f"Research · lookup round {tool_round + 1} of {max_rounds} · {int(elapsed)}s"})
 
             from services.grok_retry import (
                 grok_api_error_fields as _err_fields,
@@ -459,6 +467,12 @@ async def run_grok_ask_plan_native_stream(
             )
             call_kwargs = _ask_plan_call_kwargs(
                 chat_model, tools, dlog, session_id, user_id)
+            if closing:
+                # Retain schemas for Responses API routing and historical tool pairs.
+                call_kwargs['tool_choice'] = 'none'
+            elif chat_model.startswith('gpt-'):
+                # The dispatcher executes one context request, not a batch.
+                call_kwargs['parallel_tool_calls'] = False
             dlog("grok_request_built", session_id=session_id, user_id=user_id,
                  **_req_fields(messages, call_kwargs, model=chat_model,
                                mode=mode, turn=tool_round))
@@ -578,6 +592,17 @@ async def run_grok_ask_plan_native_stream(
                      model=chat_model, mode=mode, turn=tool_round,
                      chars=len(reasoning_text), preview=reasoning_text[:400])
 
+            if (finish_reason in ('length', 'content_filter', 'max_tokens') or
+                    (not acc.has_calls() and not round_text.strip() and tool_round > 0) or
+                    (closing and (acc.has_calls() or not round_text.strip()
+                                  or is_lookup_promise(round_text.strip())))):
+                state['lookup_end'] = 'incomplete'
+                _end_reason = 'incomplete'
+                if round_text.strip() and not (_live and _live.emitted):
+                    yield _sse({'type': 'token', 'content': _emit_prose(round_text)})
+                notice = INCOMPLETE if closing else 'The response ended before verification was complete.'
+                yield _sse({'type': 'token', 'content': _emit_prose('\n\n' + notice)})
+                break
             if not acc.has_calls():
                 # Plain-text answer, no tool calls this round — done, unless the
                 # model only promised to look. Session dff697c8: gpt-6-luna said
@@ -585,7 +610,7 @@ async def run_grok_ask_plan_native_stream(
                 final_text = round_text.strip() or (
                     "I don't have anything more to add — try rephrasing your question."
                 )
-                if (not _promise_nudged and (gh_nat_enabled or repo_enabled)
+                if (not closing and not _promise_nudged and (gh_nat_enabled or repo_enabled)
                         and is_lookup_promise(final_text)):
                     _promise_nudged = True
                     from services.github_natural_tag import LOOKUP_BEFORE_ANSWER
@@ -640,6 +665,7 @@ async def run_grok_ask_plan_native_stream(
                 yield _sse({"type": "token", "content": _emit_prose("\n\n" + _df + "\n\n")})
 
             if translated.blocked_reason:
+                state['lookup_end'] = 'incomplete'
                 dlog("grok_ask_plan_native_blocked", session_id=session_id,
                      user_id=user_id, tool_round=tool_round,
                      reason=translated.blocked_reason[:200])
@@ -768,6 +794,7 @@ async def run_grok_ask_plan_native_stream(
                         if _git_block:
                             yield _sse({"type": "token", "content": _emit_prose("\n\n" + _git_block)})
                         _end_reason = "git_stop"
+                        state['lookup_end'] = 'incomplete'
                         break
                 elif tag_kind == "aws":
                     from services.aws_cli import resolve_aws_call, split_intent
