@@ -134,6 +134,10 @@ def check_repeated_calls(
     """
     try:
         sig = signature_for_calls(calls)
+        if any("--watch" in args for _name, args in sig):
+            # A wait for running checks takes real time and is meant to be repeated.
+            history.clear()
+            return None
         history.append(sig)
         # Cap history length — only the last max_repeats entries are ever
         # needed to detect a repeat, so trim eagerly to avoid unbounded growth.

@@ -314,8 +314,18 @@ _CONTINUE_RE = re.compile(
     r"^(?:(?:ok|okay|yes|yep|yeah|sure|well|so|and|now)[,.!\s]*)*"
     r"(?:proceed|continue|go on|go ahead|keep going|keep at it|finish(?: it| up| this)?|"
     r"do it|status|any update|any news|done|you stopped|why did you stop|"
-    r"why (?:have|did) you stop(?:ped)?|still waiting|stuck|hello|hi|\?+)?"
+    r"why (?:have|did) you stop(?:ped)?|still waiting|stuck|hello|hi|"
+    r"what(?:'s|\u2019s| is)? next|what now|next(?: step)?|\?+)?"
     r"[\s.!?]*$",
+    re.IGNORECASE,
+)
+# A question about the code or a file is a code question, even when it names a
+# release function. Live test 2026-12-18: "what does release_followup do?"
+# in the middle of a release ran publish and merge.
+_CODEISH_RE = re.compile(
+    r"`|\w+\.(?:py|tsx?|jsx?|mjs|json|md|ya?ml|sh|html|css)\b|\w_\w|"
+    r"\b(?:function|class|method|code|source|file|regex|variable|module|endpoint|"
+    r"prompt|logic|test|tests|implement\w*|explain|how does|what does)\b",
     re.IGNORECASE,
 )
 _RELEASE_LOOKBACK = 3
@@ -358,6 +368,8 @@ def release_followup(text, history, *, is_agent_task=False, has_saved_plan=False
     recent = any(_RELEASE_WORD_RE.search(t[:600]) for t in earlier)
     if _CONTINUE_RE.match(body):
         return recent
+    if _CODEISH_RE.search(body):
+        return False
     return bool(_RELEASE_WORD_RE.search(body)) and (
         _is_question(body) or command_is_the_whole_task(body)
     )
@@ -391,8 +403,18 @@ def announces_unfinished_step(text) -> bool:
 RELEASE_FOLLOWUP_NOTE = (
     "\nThis is part of the release the user asked for. If a step is still needed "
     "and you may run it, run it now (one command per turn). Do not end by "
-    "describing the next step. Report only when every requested step is verified, "
-    "or you are blocked, waiting for the user's approval, or the result is unclear. "
+    "describing the next step. If checks are still running, wait with "
+    "gh pr checks NUMBER --watch instead of stopping. Report only when every requested step "
+    "is verified, or you are blocked, waiting for the user's approval, or the result is unclear. "
+    "Then name the exact stage."
+)
+RELEASE_START_NOTE = (
+    "The user is continuing a release they already asked for. Check the real state first "
+    "(git status, then the pull request) and carry the release forward with the git tools. "
+    "A status question gets answered from that state, then run any step still needed. "
+    "Stop only when every requested step is verified, you are blocked, you are waiting for the "
+    "user's approval, or checks have failed. If checks are still running, wait with "
+    "gh pr checks NUMBER --watch and call it again until they finish; do not stop for them. "
     "Then name the exact stage."
 )
 RELEASE_NUDGE = (

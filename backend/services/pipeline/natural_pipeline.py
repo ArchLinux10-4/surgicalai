@@ -2599,6 +2599,10 @@ async def run_natural_pipeline_stream(
         if _ws_on_block:
             _active_agent_instruction = _active_agent_instruction + "\n\n" + _ws_on_block
 
+        if _release_followup:
+            from services.edit_intent import RELEASE_START_NOTE as _rf_start
+            _active_agent_instruction = _active_agent_instruction + "\n\n" + _rf_start
+
         current_messages = list(messages)
         _last_cm = current_messages[-1] if current_messages else None
         if _last_cm and isinstance(_last_cm.get("content"), str):

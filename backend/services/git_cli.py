@@ -306,6 +306,8 @@ def _classify_gh(command: str, argv: list[str]) -> dict:
     pos, flags, err = _gh_flags(argv[3:])
     if err:
         return _blank(command, err, argv)
+    if flags.get("--watch") and action != "checks":
+        return _blank(command, "--watch only works with gh pr checks NUMBER.", argv)
     if action == "create":
         if not (flags.get("--title") or "").strip():
             return _blank(command, "gh pr create needs --title.", argv)
@@ -376,7 +378,7 @@ def _classify_gh_release(command: str, argv: list[str]) -> dict:
 
 
 def _gh_flags(argv: list[str]) -> tuple[list[str], dict, str]:
-    bools = {"--draft", "--merge", "--squash", "--rebase"}
+    bools = {"--draft", "--merge", "--squash", "--rebase", "--watch"}
     values = {"--title", "--body", "--base", "--head", "--state", "--limit"}
     positionals: list[str] = []
     flags: dict = {}
@@ -2573,7 +2575,8 @@ def _run_gh(classified: dict, root: str, user_id: str, repo: dict | None, head: 
         elif action == "pr_view":
             text = _gh_view(gh_repo, pos[0] if pos else "", head)
         elif action == "pr_checks":
-            text = _gh_checks(gh_repo, int(pos[0]))
+            text = (_gh_checks_watch(gh_repo, int(pos[0])) if flags.get("--watch")
+                    else _gh_checks(gh_repo, int(pos[0])))
         elif action == "pr_ready":
             text = _gh_ready(gh_repo, int(pos[0]))
         elif action == "pr_merge":
@@ -2654,6 +2657,38 @@ def _pr_for_branch(gh_repo, head: str):
 def _gh_checks(gh_repo, number: int) -> str:
     pr = gh_repo.get_pull(number)
     return _check_line(gh_repo, pr)
+
+
+# `gh pr checks N --watch`: wait for running checks instead of making the model poll.
+# One call waits at most about 110 s, then returns the state so the model can call it again.
+_CHECKS_WATCH_MAX_S = 110
+_CHECKS_WATCH_EVERY_S = 10
+_CHECKS_WATCH_REGISTER_S = 30  # GitHub needs a moment to register checks after a push.
+
+
+def _gh_checks_watch(gh_repo, number: int, *, sleep=time.sleep, clock=time.monotonic) -> str:
+    start = clock()
+    failures = 0
+    polled = False
+    while True:
+        try:
+            line = _check_line(gh_repo, gh_repo.get_pull(number))
+            failures = 0
+            polled = True
+        except Exception:
+            failures += 1
+            if not polled or failures > 2:
+                raise
+            line = "Checks still running: (GitHub read failed, retrying)"
+        waited = int(clock() - start)
+        suffix = f" Waited {waited}s." if waited else ""
+        registering = line.endswith("has no checks.") and waited < _CHECKS_WATCH_REGISTER_S
+        if not line.startswith("Checks still running") and not registering:
+            return line + suffix
+        if waited + _CHECKS_WATCH_EVERY_S > _CHECKS_WATCH_MAX_S:
+            return (f"{line} Still not finished after waiting {waited}s. "
+                    f"Run gh pr checks {number} --watch again to keep waiting. Do not merge until checks pass.")
+        sleep(_CHECKS_WATCH_EVERY_S)
 
 
 def _check_line(gh_repo, pr) -> str:
@@ -2769,6 +2804,8 @@ def _gh_merge(gh_repo, number: int, flags: dict, reviewed_pr=None) -> str:
         raise RuntimeError(f"Pull request #{number} is not mergeable ({state or 'unknown'}).")
     checks = _check_line(gh_repo, pr)
     if checks.startswith(("Checks failing", "Checks still running", "Could not read checks", "No head commit")):
+        if checks.startswith("Checks still running"):
+            checks += f" Wait with gh pr checks {number} --watch, then merge."
         raise RuntimeError(checks)
     head_sha = getattr(getattr(pr, "head", None), "sha", "")
     base = getattr(getattr(pr, "base", None), "ref", "")
