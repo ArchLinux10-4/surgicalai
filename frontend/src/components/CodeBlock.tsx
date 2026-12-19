@@ -5,6 +5,7 @@ import { oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { useThemeStore } from '../stores/themeStore'
 import { MermaidDiagram, MermaidPendingPlaceholder } from './MermaidDiagram'
 import { PENDING_LANG } from '../lib/mermaidFence'
+import { markdownCodeKind } from '../lib/markdownCodeKind'
 import { saveBlob } from '../lib/saveBlob'
 import { Check, ContentCopy, FileDownload, KeyboardArrowDown, KeyboardArrowUp } from '@mui/icons-material';
 
@@ -188,53 +189,47 @@ export function CodeBlock({ code, language = 'text', filename }: CodeBlockProps)
 
 /** Drop-in renderer for react-markdown's `code` prop.
  *
- * react-markdown v9 removed the `inline` prop. Detection is now based on
- * whether the element has a language class (fenced block) or not (inline).
- *
- * Rules:
- *   - Has language class OR multiple lines → full CodeBlock (traffic lights, copy, etc.)
- *   - No language class AND single short line → inline pill
- *     This catches both real inline backticks and single-word unlabelled fences
- *     that Claude sometimes emits for bare identifiers like `App` or `useStore()`.
- *
- * Colours: use CSS-variable-based Tailwind aliases (bg-surface, text-ink, border-border)
- * so the pill adapts to both themes via [data-theme] in index.css — no dark: prefix needed.
+ * react-markdown v9 removed the `inline` prop and wraps every fenced or
+ * indented block in `pre`. `MarkdownPre` below tells this renderer when it is
+ * inside one; backtick code anywhere else is always an inline pill that wraps
+ * inside its paragraph or table cell. See `markdownCodeKind`.
  */
 export function MarkdownCode({
   className,
   children,
+  fenced = false,
   ...props
 }: {
   className?: string
   children?: React.ReactNode
+  fenced?: boolean
 }) {
   const match = /language-(\w+)/.exec(className || '')
   const lang = match ? match[1] : ''
   const code = String(children).replace(/\n$/, '')
-  const lines = code.split('\n')
+  const kind = markdownCodeKind({ fenced, lang, code, pendingLang: PENDING_LANG })
 
-  if (lang === 'mermaid') {
-    return <MermaidDiagram code={code} />
-  }
-  if (lang === PENDING_LANG) {
-    return <MermaidPendingPlaceholder />
-  }
+  if (kind === 'mermaid') return <MermaidDiagram code={code} />
+  if (kind === 'pending') return <MermaidPendingPlaceholder />
+  if (kind === 'block') return <CodeBlock code={code} language={lang} />
 
-  // Inline pill: no language tag + fits on one short line
-  const isInlinePill = !lang && lines.length === 1 && code.length < 80
+  return (
+    <code
+      className="px-1.5 py-0.5 rounded-md font-mono border
+        text-[12.5px] leading-[1.5] align-baseline whitespace-normal
+        break-words [overflow-wrap:anywhere] [box-decoration-break:clone]
+        bg-surface text-ink border-border/60"
+      {...props}
+    >
+      {code}
+    </code>
+  )
+}
 
-  if (isInlinePill) {
-    return (
-      <code
-        className="px-1.5 py-0.5 rounded-md font-mono border
-          text-[12.5px] leading-none align-middle
-          bg-surface text-ink border-border/60"
-        {...props}
-      >
-        {code}
-      </code>
-    )
-  }
-
-  return <CodeBlock code={code} language={lang} />
+/** react-markdown `pre` renderer: draws its single `code` child as a fenced block. */
+export function MarkdownPre({ children }: { children?: React.ReactNode }) {
+  const child = React.Children.toArray(children)[0]
+  if (!React.isValidElement(child)) return <>{children}</>
+  const { className, children: inner } = child.props as { className?: string; children?: React.ReactNode }
+  return <MarkdownCode className={className} fenced>{inner}</MarkdownCode>
 }
