@@ -313,10 +313,11 @@ def create_session(req: NewSessionRequest, request: Request):
         repo = get_owned(user_id, repo_id)
         if not repo:
             raise HTTPException(status_code=404, detail="Repository not found")
+    auto_title_pending = int("title" not in req.model_fields_set)
     with get_db_ctx() as conn:
         conn.execute(
-            "INSERT INTO chat_sessions (id, title, file_path, model, user_id, repository_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (session_id, req.title, req.file_path, req.model or get_setting("architect_model", "gpt-4.1"), user_id, repo_id)
+            "INSERT INTO chat_sessions (id, title, file_path, model, user_id, repository_id, auto_title_pending) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (session_id, req.title, req.file_path, req.model or get_setting("architect_model", "gpt-4.1"), user_id, repo_id, auto_title_pending)
         )
         conn.commit()
     if repo and repo.get("github_owner") and repo.get("github_repo") and repo.get("default_branch"):
@@ -1324,7 +1325,10 @@ def rename_session(session_id: str, body: dict, request: Request):
     if not title:
         raise HTTPException(status_code=400, detail="Title required")
     with get_db_ctx() as conn:
-        conn.execute("UPDATE chat_sessions SET title = ? WHERE id = ?", (title, session_id))
+        conn.execute(
+            "UPDATE chat_sessions SET title = ?, auto_title_pending = 0 WHERE id = ?",
+            (title, session_id),
+        )
         conn.commit()
     return {"ok": True}
 
@@ -2130,6 +2134,29 @@ async def smart_stream(req: dict, request: Request):
                 (msg_id, session_id, "user", message)
             )
             _mark("after_insert")
+
+            # Auto-title: name a still-pending placeholder chat from the first
+            # qualifying persisted prompt. Runs on the raw prompt (before file
+            # context is prepended) in the same transaction as the insert, so a
+            # stopped answer cannot undo it. The UPDATE re-checks owner,
+            # placeholder and eligibility so a concurrent rename or another
+            # account's chat is never overwritten.
+            if current_user_id:
+                _title_pending = conn.execute(
+                    "SELECT 1 FROM chat_sessions WHERE id = ? AND user_id = ? "
+                    "AND title = 'New Chat' AND auto_title_pending = 1",
+                    (session_id, current_user_id),
+                ).fetchone()
+                if _title_pending:
+                    from services.chat_titles import title_from_prompt
+                    _auto_title = title_from_prompt(message)
+                    if _auto_title:
+                        conn.execute(
+                            "UPDATE chat_sessions SET title = ?, auto_title_pending = 0 "
+                            "WHERE id = ? AND user_id = ? "
+                            "AND title = 'New Chat' AND auto_title_pending = 1",
+                            (_auto_title, session_id, current_user_id),
+                        )
 
             # Load session_summary
             sess_row = conn.execute(

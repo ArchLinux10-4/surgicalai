@@ -905,6 +905,7 @@ def _init_postgres():
         # chat_sessions
         conn.execute("""
             CREATE TABLE IF NOT EXISTS chat_sessions (
+                auto_title_pending INTEGER NOT NULL DEFAULT 0,
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL DEFAULT 'New Chat',
                 file_path TEXT,
@@ -1089,6 +1090,10 @@ def _init_postgres():
         """)
         conn.execute("""
             ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS session_summary TEXT DEFAULT ''
+        """)
+        conn.execute("""
+            ALTER TABLE chat_sessions
+            ADD COLUMN IF NOT EXISTS auto_title_pending INTEGER NOT NULL DEFAULT 0
         """)
         conn.execute("""
             ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS github_owner TEXT

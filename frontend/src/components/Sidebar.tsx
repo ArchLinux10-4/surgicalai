@@ -462,7 +462,7 @@ function SessionList() {
           setMessages([])
           return
         }
-        const s = await api.chat.createSession({ title: 'New Chat' })
+        const s = await api.chat.createSession({})
         setActiveSession(s.id)
         setMessages([])
         await loadSessions()
@@ -481,7 +481,7 @@ function SessionList() {
       const inherited = explicit
         ? repositoryId
         : sessions.find(s => s.id === activeSessions)?.repository_id
-      const s = await api.chat.createSession({ title: 'New Chat', repository_id: inherited || undefined })
+      const s = await api.chat.createSession({ repository_id: inherited || undefined })
       await loadSessions()
       setActiveSession(s.id)
       setMessages([])

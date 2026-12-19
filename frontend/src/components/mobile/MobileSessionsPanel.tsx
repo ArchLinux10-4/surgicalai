@@ -48,7 +48,7 @@ export function MobileSessionsPanel({ onSelectSession }: Props) {
     setLoading(true)
     try {
       const inherited = sessions.find(s => s.id === activeSessions)?.repository_id
-      const s = await api.chat.createSession({ title: 'New Chat', repository_id: inherited || undefined })
+      const s = await api.chat.createSession({ repository_id: inherited || undefined })
       const updated = await api.chat.getSessions()
       setSessions(updated)
       setActiveSession(s.id)

@@ -30,7 +30,6 @@ export async function openFolderChat(path: string) {
   store.setSessions(sessions)
   const existing = pickFolderChat(sessions, repo.id)
   const chat = existing ?? await api.chat.createSession({
-    title: 'New Chat',
     repository_id: repo.id,
   })
   if (!existing) {
