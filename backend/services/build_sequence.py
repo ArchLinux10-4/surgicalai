@@ -88,7 +88,17 @@ def model_history(history, active=None):
               if row.get('filename') == active and row.get('pending')}
     recent = set(sorted(recent)[-3:])
     for index, row in enumerate(history):
-        entry = {k:v for k,v in row.items() if k not in ('_held_creation', '_pending_creation')}
+        entry = {k:v for k,v in row.items() if k not in ('_held_creation', '_pending_creation', '_comparison')}
+        # A long-running repair can eclipse its own source. Keep the chronological
+        # attempt trail but don't repeat obsolete diagnostics and task descriptions
+        # indefinitely. The journal and final review retain the full evidence.
+        if (active is not None and row.get('filename') == active and len(history) > 12
+                and index < len(history) - 6 and index not in recent
+                and row.get('state') in ('held', 'awaiting creation QA')):
+            receipt = {k:entry[k] for k in ('filename','state','attempt','repair_mode') if k in entry}
+            receipt['earlier_findings'] = len(row.get('pending') or []) + len(row.get('missing') or [])
+            out.append(receipt)
+            continue
         if 'steps' in entry:
             entry['steps'] = [{k:v for k,v in step.items() if k != 'description'} for step in entry['steps']]
         if active is not None and (row.get('filename') != active or

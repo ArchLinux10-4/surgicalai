@@ -12,6 +12,84 @@ from test_build_apply import _change
 from tests.test_plan_build import plan_db  # noqa: F401
 
 
+def test_component_repair_preserves_exact_surroundings_and_signature():
+    from services.component_repair import compose, available
+    draft = 'A = 1\r\n# keep 🦦\r\ndef target(x: int) -> int:\r\n    return x\r\n# EOF'
+    assert available('f.py', draft) and not available('f.ts', draft)
+    assert not available('f.py', 'def broken(')
+    raw = json.dumps(dict(filename='f.py', summary='two definitions', components=[
+        dict(name='target', source='def target(x: int) -> int:\n    y = x + A\n    return y'),
+        dict(name='A', source='A = 2')]))
+    assert json.loads(compose(raw, 'f.py', draft))['content'] == draft.replace('A = 1', 'A = 2').replace(
+        'return x', 'y = x + A\r\n    return y')
+
+
+@pytest.mark.parametrize('draft,source', [
+    ('x = 1', 'x = 2\ny = 3'), ('x = 1', 'y = 2'),
+    ('x = 1\nx = 2', 'x = 3'), ('x = 1; y = 3', 'x = 3'), ('x = 1 # keep', 'x = 3'),
+    ('x = 1', 'x = "' + '界' * 22000 + '"'), ('x = 1', 'x = ('),
+    ('def x(a): pass', 'def x(b): return b'), ('def x(): pass', 'async def x(): pass'),
+    ('def x(): pass', '@other\ndef x(): pass'), ('def x(): pass', 'def x():\n    break'),
+    ('x = 1\nimport x', 'x = 2'), ('@d\ndef x(): pass', 'def x(): return 0'),
+], ids=lambda v: v[:32])
+def test_component_repair_fails_atomically(draft, source):
+    from services.component_repair import compose
+    raw = json.dumps(dict(filename='f.py', summary='no partial edits', components=[
+        dict(name='other', source='other = 2'), dict(name='x', source=source)]))
+    with pytest.raises((ValueError, SyntaxError)):
+        compose(raw, 'f.py', 'other = 1\n' + draft)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('finish,target,count', [('stop','f.py',1), ('length','f.py',1),
+                                                ('stop','g.py',1), ('stop','f.py',2)])
+async def test_component_transport_does_not_fall_back_to_literal_edits(finish, target, count):
+    from types import SimpleNamespace as S
+    from services.gpt_correction import retry_truncated_newfile_gpt
+    def call(client, model, messages, response_format):
+        assert 'components' in messages[0]['content'] and 'original diagram' in messages[1]['content']
+        raw = json.dumps(dict(filename=target, summary='repair', components=[dict(name='x', source='x = 2')]*count))
+        return S(choices=[S(message=S(content=raw), finish_reason=finish)])
+    result = await retry_truncated_newfile_gpt(None, 'test', 'f.py', 'original diagram', call,
+        lambda *a, **k: None, repair_draft='x = 1', component_mode=True)
+    if (finish, target, count) == ('stop','f.py',1):
+        assert json.loads(result)['content'] == 'x = 2'
+    else:
+        assert result is None
+
+
+def test_long_repair_context_keeps_receipts_latest_diagnostics_and_full_final_history():
+    rows = [dict(filename='f.py', state='held', attempt=i, _held_creation='private',
+                 pending=[dict(reason=f'finding {i}: ' + 'a'*500)]) for i in range(36)]
+    live = build_sequence.model_history(rows,'f.py')
+    final = build_sequence.model_history(rows)
+    assert [x['attempt'] for x in live] == list(range(36))
+    assert live[0]['earlier_findings'] == 1 and live[-3:] == final[-3:]
+    assert [x['pending'] for x in final] == [x['pending'] for x in rows]
+    assert 'private' not in str((live, final))
+    assert len(json.dumps(live)) < len(json.dumps(final)) / 2
+
+
+def test_comparison_is_bounded_exact_and_private():
+    from services.component_repair import comparison, comparison_prompt
+    old = 'x = 1\ny = 2\nz = "' + '界'*6000 + '"\n'
+    new = 'x = 3\ny = 2\nz = "ok"\n'
+    evidence = comparison(old, new)
+    assert evidence['prior'] == {'x':'x = 1'} and evidence['omitted'] == 1
+    assert not comparison_prompt(evidence,old) and not comparison(new,new)
+    assert 'x = 1' in comparison_prompt(evidence,new)
+    assert not comparison('bad (',new)
+    for target in (None,'f.py','g.py'):
+        assert 'x = 1' not in str(build_sequence.model_history([dict(filename='f.py',_comparison=evidence)],target))
+
+
+def test_component_identity_only_is_not_progress():
+    from services.component_repair import compose
+    raw = json.dumps(dict(filename='f.py', summary='noop', components=[dict(name='x',source='x=1')]))
+    with pytest.raises(ValueError, match='No substantive change'):
+        compose(raw, 'f.py', 'x = 1')
+
+
 def test_repeated_failures_change_strategy_without_mutating_review_or_plan():
     import copy
     plan = 'Original plan\n```mermaid\ngraph LR\nA-->B\n```'
@@ -272,6 +350,54 @@ def test_rejected_creation_only_reaches_its_own_repair(env, monkeypatch):
     events = run(sid, rid)
     assert calls == paths[:1] + paths and reviews == [True], events[-3:]
     assert events[-2]['coverage']['ok']
+
+
+def test_component_pause_persists_across_restart_then_allows_explicit_recovery(env, monkeypatch):
+    from services import build_journal, component_repair
+    from services.build_verification import project_identity
+    root, sid, rid, paths = setup_run(env, monkeypatch, 2)
+    monkeypatch.setattr('database.get_setting', lambda k,d=None: 'gpt-test' if k=='architect_model' else
+                        ('1' if k in ('plan_build_qa','qa_enabled') else d))
+    calls = []
+    async def generate(**kw):
+        name = kw['forced_edit_plan'][0]['filename']
+        repair = kw.get('creation_repair') or ()
+        calls.append((name, len(repair)))
+        if len(repair) == 3:
+            assert repair == (paths[0], f'VALUE = {len(calls)-1}\n', True)
+        if len(calls) in (4,5):
+            assert f'VALUE = {len(calls)-2}' in kw['user_request']
+        if name == paths[1]:
+            assert 'Earlier definitions' not in kw['user_request']
+        yield event(name, f'VALUE = {len(calls)}\n')
+    async def qa(s, u, parsed, **kw):
+        if len(calls) <= 4:
+            parsed['new_files'][0]['qa_result'] = dict(verdict='blocked', qa_score=2, summary='Wrong value')
+        return 1
+    async def review(*args):
+        assert '_held_creation' not in str(args[-1]) and '_comparison' not in str(args[-1])
+        return []
+    monkeypatch.setattr('services.plan_build_qa.run_segment_qa', qa)
+    monkeypatch.setattr('services.pipeline.run_natural_pipeline_stream', generate)
+    monkeypatch.setattr('services.build_final_review.review_build', review)
+    for _ in range(4):
+        events = run(sid, rid)
+        assert not any(e['type']=='error' for e in events), events[-3:]
+        if len(calls) >= 4:
+            break
+    assert calls == [(paths[0], n) for n in (0,2,3,3)]
+    assert not any((root / p).exists() for p in paths)
+    assert [t['status'] for t in list_tasks(sid, rid)] == ['blocked','pending']
+    _, history = build_journal.load(sid, rid, project_identity(sid))
+    assert component_repair.streak(history, paths[0], paths[0]) == (4,4,2)
+    assert component_repair.streak(history, paths[0], 'other') == (0,0,0)
+    assert [r['attempt'] for r in history if r['state']=='held'] == [1,2,3,4]
+    assert history[-1]['_held_creation'] == 'VALUE = 4\n'
+    assert history[-1]['_comparison']['prior'] == {'VALUE':'VALUE = 3'}
+    assert not any('_comparison' in row for row in history[:-1])
+    assert run(sid, rid)[-2]['coverage']['ok']
+    assert calls[-2:] == [(paths[0],3), (paths[1],0)]
+    assert [(root / p).read_text() for p in paths] == ['VALUE = 5\n','VALUE = 6\n']
 
 
 def test_qa_context_separates_migrations_from_future_obligations(monkeypatch):

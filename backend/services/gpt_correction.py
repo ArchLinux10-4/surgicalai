@@ -384,7 +384,7 @@ async def retry_truncated_newfile_gpt(
     get_setting=None,
     session_id: str = "",
     user_id: str = "",
-    *, repair_draft: str | None = None,
+    *, repair_draft: str | None = None, component_mode: bool = False,
 ) -> str | None:
     """GPT analogue of pipeline.py's `_retry_truncated_newfile`. Same
     contract: returns the raw `<new_file>` JSON body, or None on failure."""
@@ -422,6 +422,12 @@ async def retry_truncated_newfile_gpt(
             'Do not reformat unrelated code. JSON-escape backslashes and newlines. Check all prior cases.'
         )
         focused_user = f'{user_request}\nReturn targeted repairs for {filename} only as JSON.'
+    if component_mode:
+        from services import component_repair
+        if not repair_draft or not component_repair.available(filename, repair_draft):
+            return None
+        focused_system = component_repair.instruction(repair_draft)
+        focused_user = f'{user_request}\nReturn only component replacements for {filename} as JSON.'
 
     dlog("gpt_retry_truncated_newfile_entry",
          session_id=session_id, user_id=user_id, filename=filename, model=model)
@@ -462,8 +468,10 @@ async def retry_truncated_newfile_gpt(
             dlog('gpt_creation_repair_incomplete', session_id=session_id, filename=filename)
             return None
         try:
+            if component_mode:
+                return component_repair.compose(text, filename, repair_draft)
             return _repair_creation(text, filename, repair_draft)
-        except (ValueError, TypeError, RecursionError) as exc:
+        except (ValueError, TypeError, RecursionError, SyntaxError, OverflowError) as exc:
             dlog('gpt_creation_repair_invalid', session_id=session_id, filename=filename,
                  error=type(exc).__name__)
             return None
