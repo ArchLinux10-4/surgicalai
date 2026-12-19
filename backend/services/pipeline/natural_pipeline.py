@@ -1210,6 +1210,7 @@ async def run_natural_pipeline_stream(
     segment_budget_s: float | None = None,
     plan_step_timeouts: dict | None = None,
     allow_build_handoff: bool = False,
+    creation_repair: tuple[str, str] | None = None,
 ):
     """
     Natural conversation pipeline — Claude talks like Claude.
@@ -6976,6 +6977,9 @@ async def run_natural_pipeline_stream(
                                     f"{user_request}\n\nCurrent step: {p_description}",
                                     _chat_create, _dlog, get_setting=get_setting,
                                     session_id=session_id, user_id=user_id,
+                                    **({'repair_draft': creation_repair[1]} if creation_repair
+                                       and creation_repair[0] == p_filename and _is_gpt_model(arch_model)
+                                       and not _is_grok_model(arch_model) and plan_run_id else {}),
                                 )
                         elif aclient is None:
                             _create_reason = (

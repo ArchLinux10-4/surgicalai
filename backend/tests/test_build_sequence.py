@@ -12,6 +12,32 @@ from test_build_apply import _change
 from tests.test_plan_build import plan_db  # noqa: F401
 
 
+@pytest.mark.parametrize('edits', [[], [('x','z')], [('aa','z')], [('absent','z')],
+    [('first','new'), ('irst','oops')], [('first','first')], [('first','last'), ('last','oops')]])
+def test_private_repair_is_atomic(edits):
+    from services.gpt_correction import _repair_creation
+    raw = json.dumps(dict(filename='f.py', edits=[dict(old=a, new=b) for a,b in edits]))
+    with pytest.raises(ValueError):
+        _repair_creation(raw, 'f.py', 'first x aaa x end')
+
+
+@pytest.mark.asyncio
+async def test_creation_repair_uses_original_spans_and_preserves_other_text():
+    from types import SimpleNamespace
+    from services.gpt_correction import retry_truncated_newfile_gpt
+    def call(client, model, messages):
+        assert 'disjoint' in messages[0]['content']
+        raw = json.dumps(dict(filename='f.py', edits=[dict(old='last', new='end'), dict(old='first', new='last longer')]))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=f'<new_file>{raw}</new_file>'), finish_reason='stop')])
+    for filename in ('f.py', 'other.py'):
+        raw = await retry_truncated_newfile_gpt(None, 'test', filename, 'fix', call, lambda *a, **k: None,
+                                               repair_draft='first\r\n# keep 🦦\r\nlast')
+        if filename == 'f.py':
+            assert json.loads(raw)['content'] == 'last longer\r\n# keep 🦦\r\nend'
+        else:
+            assert raw is None
+
+
 @pytest.mark.parametrize('shift', [1, 6, -1])
 def test_chained_line_edits_use_current_coordinates(env, monkeypatch, shift):
     from services import pipeline
