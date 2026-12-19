@@ -27,6 +27,13 @@ function handlers(calls: string[]): StreamHandlers {
 }
 
 describe('dispatchStreamChunk', () => {
+  it('passes structured repair heartbeats through without requiring smart_result', () => {
+    const frame = { type: 'qa_progress' as const, change_id: 'c', phase: 'fixing', window: 2, windows: 13, heartbeat: true }
+    const seen: unknown[] = []
+    dispatchStreamChunk(frame, { ...handlers([]), onQaProgress: event => seen.push(event) })
+    assert.deepEqual(seen, [frame])
+  })
+
   it('keeps the order of a recorded turn', () => {
     const calls: string[] = []
     const h = handlers(calls)

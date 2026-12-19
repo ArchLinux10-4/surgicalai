@@ -3,12 +3,24 @@
 import { api } from '../api/client'
 import { toast } from './toast'
 import { sliceFromPayload } from './planSlices'
+import { buildCoverage } from './buildCoverage'
 import { useAppStore } from '../stores/appStore'
 
 const attachInFlight = new Set<string>()
 
 export function handleBuildEvent(sessionId: string, event: any) {
   if (!event || typeof event !== 'object') return
+  if (event.type === 'plan_coverage') {
+    const { complete, message } = buildCoverage(event)
+    const state = useAppStore.getState()
+    if (complete) state.clearPlanBuildError(sessionId)
+    else state.setPlanBuildError(sessionId, `Build incomplete · ${message}`)
+    return
+  }
+  if (event.type === 'plan_failed') {
+    useAppStore.getState().setPlanBuildError(sessionId, String(event.reason || event.content || 'Build failed'))
+    return
+  }
   if (event.type === 'build_message') {
     api.chat.getMessages(sessionId).then((saved: any[]) => {
       if (useAppStore.getState().activeSessions === sessionId && saved?.length) {

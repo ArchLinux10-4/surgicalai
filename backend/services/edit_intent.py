@@ -118,6 +118,17 @@ def _instruction_verb(text: str) -> bool:
 _ANY_CHANGE_VERB_RE = re.compile(rf"\b(?:{_VERB_ALT})\b", re.IGNORECASE)
 
 
+def package_only(text: str) -> bool:
+    """Opening a PR for existing work is not a request to generate code."""
+    body = strip_attachment_hint(text or '')
+    match = re.search(r'\b(?:create|open|make|submit|raise|prepare|push)\s+(?:(?:me|a|an|the|this|new|draft)\s+)*(?:pr|pull request)\b', body, re.I)
+    if not match:
+        return False
+    remaining = body[:match.start()] + ' ' + body[match.end():]
+    remaining = re.sub(r"\b(?:don['’]t|do not|not|no|without)\s+(?:merge|merging|edit|editing|fix|fixing|change|changing|modify|modifying)\b", '', remaining, flags=re.I)
+    return not re.search(rf'\b(?:{_VERB_ALT}|bump|repair|resolve|heal)\b', remaining, re.I)
+
+
 def command_is_the_whole_task(text: str) -> bool:
     """True when a finished command is the whole request.
 

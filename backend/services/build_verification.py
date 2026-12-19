@@ -14,6 +14,8 @@ TS_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts")
 
 @dataclass
 class Verification:
+    identity: tuple = ()
+    sources: dict = field(default_factory=dict)
     candidates: dict[str, str] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     unavailable: str = ""
@@ -44,35 +46,83 @@ def _files(parsed):
         yield item["filename"], item, True
 
 
+def project_identity(session_id):
+    from services.repositories import repository_for_session, _git
+    repo = repository_for_session(session_id)
+    if not repo:
+        return ()
+    root = repo.get('root_path')
+    if not root or repo.get('missing'):
+        raise RuntimeError('Project folder unavailable')
+    branch = _git(root, ['symbolic-ref', '-q', 'HEAD'])
+    head = _git(root, ['rev-parse', '--verify', 'HEAD'])
+    return repo['id'], root, branch[:2], head[:2]
+
+
+def assert_current(session_id, check):
+    from services.folder_write import folder_path
+    from services.repo_apply import disk_state_for
+    from services.write_gate import check_write
+    from database import get_db_ctx
+    if not check.identity:
+        return
+    if check.identity != project_identity(session_id):
+        raise RuntimeError('Project or branch changed during Build. Nothing written by this segment.')
+    for fn, source in check.sources.items():
+        row = _find_file_row(session_id, fn)
+        if ((row['id'], row['content']) if row else None) != source:
+            raise RuntimeError(f'{fn} changed during review. Reload before building.')
+        root = check.identity[1]
+        if not row and folder_path(root, fn).exists():
+            raise RuntimeError(f'{fn} already exists on disk. Reload before creating.')
+        if row and row.get('repo_path'):
+            with get_db_ctx() as db:
+                base = db.execute('SELECT base_sha FROM session_files WHERE session_id = ? AND id = ?',
+                                  (session_id, row['id'])).fetchone()
+            if not base or disk_state_for(fn, root, row['content'], base['base_sha']) not in ('applied', 'pending'):
+                raise RuntimeError(f'{fn} changed on disk. Reload before building.')
+        held = check_write(fn, source[1] if source else None, check.candidates[fn])
+        if held:
+            raise RuntimeError(f'Not written: {held[:300]}')
+
+
 def verify_segment(session_id: str, parsed: dict) -> Verification:
     """Use the same surgical editor as apply, with file_content (no disk writes)."""
     from services.repositories import repository_for_session
 
     result = Verification()
     files = list(_files(parsed))
-    if not any(fn.lower().endswith(TS_EXTENSIONS) for fn, _, _ in files):
+    if not any(fn.lower().endswith(TS_EXTENSIONS + ('.py',)) for fn, _, _ in files):
         return result
     repo = repository_for_session(session_id)
     if not repo:
         # Uploaded snippets don't have an installed project or a local write target.
-        result.session_only = True
+        result.session_only = any(fn.lower().endswith(TS_EXTENSIONS) for fn, _, _ in files)
         return result
     try:
         from services.project_typecheck import check_project
+        from services.build_contracts import check_contracts
+        result.identity = project_identity(session_id)
+        if not result.identity or result.identity[:2] != (repo['id'], repo['root_path']):
+            raise RuntimeError('Project changed during verification')
 
         if repo.get("missing") or not repo.get("root_path"):
             raise RuntimeError("Project folder unavailable")
         for fn, fd, created in files:
-            if not fn.lower().endswith(TS_EXTENSIONS + (".js", ".jsx", ".mjs", ".cjs")):
+            if not fn.lower().endswith(TS_EXTENSIONS + (".js", ".jsx", ".mjs", ".cjs", ".py")):
                 continue
             if fn in result.candidates:
                 raise RuntimeError(f"Duplicate candidate for {fn}")
             if created:
+                if _find_file_row(session_id, fn):
+                    raise RuntimeError(f'{fn} already exists; reload before creating')
+                result.sources[fn] = None
                 result.candidates[fn] = fd.get("content") or ""
                 continue
             row = _find_file_row(session_id, fn, fd.get("file_id") or "")
             if not row:
                 raise RuntimeError(f"Reload {fn} before building")
+            result.sources[fn] = (row['id'], row['content'])
             applied = apply_changes_to_file(
                 file_path=fn, file_content=row["content"] or "",
                 changes=[SurgicalChange(**ch) for ch in fd["changes"]],
@@ -80,7 +130,11 @@ def verify_segment(session_id: str, parsed: dict) -> Verification:
             if any(not f.get("already_applied") for f in applied.failed_changes or []):
                 raise RuntimeError(f"Cannot stage every edit in {fn}")
             result.candidates[fn] = applied.modified_content or row["content"] or ""
-        result.errors = check_project(repo["root_path"], result.candidates)
+        scripts = {fn: text for fn, text in result.candidates.items() if not fn.endswith('.py')}
+        if any(fn.lower().endswith(TS_EXTENSIONS) for fn in scripts):
+            result.errors = check_project(repo['root_path'], scripts)
+        if any(fn.endswith('.py') for fn in result.candidates):
+            result.errors.extend(check_contracts(repo['root_path'], result.candidates))
     except Exception as exc:
         # A missing compiler, timeout or failed composition is never a clean build.
         result.unavailable = str(exc)[:500] or type(exc).__name__
@@ -96,7 +150,7 @@ def hold_unverified(parsed: dict, steps: list[dict], check: Verification) -> str
     if check.unavailable:
         summary = f"Not written: project verification unavailable. {check.unavailable}"
     else:
-        summary = f"Not written: TypeScript reported {len(check.errors)} new error(s)."
+        summary = f"Not written: project verification found {len(check.errors)} new error(s)."
     skips = list(parsed.get("skipped_changes") or [])
     for fn, fd, created in _files(parsed):
         # Keep diagnostics for this file first, including when a consumer outside

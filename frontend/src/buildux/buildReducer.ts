@@ -5,6 +5,7 @@
  */
 import type { TapEndReason, TapMeta } from './streamTap.ts'
 import { buildTitle } from './title.ts'
+import { buildCoverage } from '../lib/buildCoverage.ts'
 import { countHunkRows, hunkFromEvent, liveCardToHunks } from './hunks.ts'
 import {
   isTerminalStatus,
@@ -117,6 +118,9 @@ function finishSteps(run: BuildRun, hint: 'done' | 'partial' | 'failed' | 'stopp
   }
   return run.steps.map((step) => {
     if (step.status === 'pending') return { ...step, status: 'skipped' as const }
+    if (step.status === 'running' && hint === 'partial' && run.kind === 'plan') {
+      return { ...step, status: 'skipped' as const }
+    }
     if (step.status === 'running' && (hint === 'failed' || hint === 'stopped')) {
       return { ...step, status: (hint === 'failed' ? 'blocked' : 'skipped') as StepStatus }
     }
@@ -428,9 +432,9 @@ function applyChunk(run: BuildRun, chunk: Chunk, streamSeq: number, now: number)
   if (type === 'plan_coverage') {
     // A completed stream can contain rejected proposals, including from
     // earlier segments no longer present in this segment's execution list.
-    const incomplete = chunk.coverage?.ok === false
-    if (incomplete) {
-      const pending = [...(chunk.coverage.pending || []), ...(chunk.coverage.missing || [])]
+    const { complete, held: pending, message } = buildCoverage(chunk)
+    if (!complete) {
+      run.detail = message
       for (const step of run.steps) {
         const held = pending.find(item => item.filename === step.filename && item.symbol === step.symbol)
         if (held) {
@@ -439,7 +443,7 @@ function applyChunk(run: BuildRun, chunk: Chunk, streamSeq: number, now: number)
         }
       }
     }
-    finalize(run, incomplete ? 'partial' : 'done', now)
+    finalize(run, complete ? 'done' : 'partial', now)
     return
   }
   if (type === 'plan_failed') {
@@ -552,13 +556,15 @@ function onEnd(run: BuildRun, reason: TapEndReason, streamSeq: number, now: numb
     if (!run.hasTaskPlan && run.openStreams.length === 0) finalize(run, reason === 'error' ? 'failed' : 'done', now)
     return
   }
-  if (run.openStreams.length === 0) finalize(run, reason === 'error' ? 'failed' : 'done', now)
+  // Closing a plan segment is not evidence that all steps shipped.
+  if (run.openStreams.length === 0) finalize(run, reason === 'error' ? 'failed' : run.kind === 'plan' ? 'partial' : 'done', now)
 }
 
 export function reduceOne(prev: BuildRun | null, event: RunEvent): BuildRun | null {
   if (event.type === 'dismiss') return null
   if (event.type === 'start') return onStart(prev, event)
   if (!prev) return prev
+  if (event.type === 'end' && !prev.openStreams.includes(event.streamSeq ?? 0)) return prev
   if (event.type === 'chunk' && prev.accepted.length > 0 && !prev.accepted.includes(event.streamSeq ?? 0)) {
     return prev
   }

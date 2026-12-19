@@ -146,7 +146,8 @@ def step_review_section(
         return ""
     head = (
         f"Checked {checked} step(s) against the plan: "
-        f"{complete} complete, {incomplete} incomplete."
+        f"{complete} passed review, {incomplete} incomplete. "
+        "Scores are AI judgments, not test results or confirmation of writes."
     )
     return "**Step review**\n" + head + ("\n" + "\n".join(rows) if rows else "")
 
@@ -223,9 +224,9 @@ async def run_segment_qa(
             )
 
     tasks = [asyncio.create_task(_one(item)) for item in items]
-    done, pending = await asyncio.wait(tasks, timeout=timeout_s)
-    for t in pending:
-        t.cancel()
+    from services.heal_windows import own_tasks
+    async with own_tasks(tasks):
+        done, pending = await asyncio.wait(tasks, timeout=timeout_s)
     ran = 0
     for item, t in zip(items, tasks):
         ch = item.row

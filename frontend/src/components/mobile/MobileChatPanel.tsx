@@ -11,6 +11,7 @@ import { toast } from '../../lib/toast'
 import { attachPlanBuild, handleBuildEvent } from '../../lib/planBuildAttach'
 import { CollapseHint, ComposerPastedTray, UserMessageBody } from '../PastedBlocks'
 import { QueuedMessagesTray } from '../QueuedMessagesTray'
+import { RepairProgress } from '../RepairProgress'
 import { messageTitle, newPastedId, parsePastedBlocks, serializePastedBlocks, shouldPillPaste, pastedTotalChars, PASTE_WARN_CHARS, type PastedBlock } from '../../lib/pastedBlocks'
 import type { SteerQueueItem } from '../../stores/appStore'
 
@@ -748,9 +749,6 @@ export function MobileChatPanel() {
   const accumulatedRef      = useRef('')
   const gotResultRef        = useRef(false)
   const streamingSessionIdRef = useRef<string | null>(null)
-  // v1.4: holds the planned run while the planning stream closes, so the
-  // per-task execution queue can start once /smart-stream returns.
-  const pendingRunRef      = useRef<{ runId: string; tasks: any[] } | null>(null)
   const bottomRef          = useRef<HTMLDivElement>(null)
   const { scrollRef, contentRef, showJump, repin } = useStickToBottom()
   const tokenRafRef        = useRef(0)
@@ -921,6 +919,7 @@ export function MobileChatPanel() {
   }, [creditPause?.pauseId, creditPause?.creditsOk, creditPause?.sid])
 
   const stopStream = useCallback(() => {
+    if (streamingSessionIdRef.current) useAppStore.getState().clearQaProgress(streamingSessionIdRef.current)
     ctrlRef.current?.abort()
     ctrlRef.current = null
     if (tokenRafRef.current) {
@@ -940,6 +939,7 @@ export function MobileChatPanel() {
   // instead of discarding it. Long-term fix: nothing streamed is ever silently
   // dropped on user-initiated stop.
   const handleStopClick = useCallback(() => {
+    pendingImmediateRef.current = null
     const sid = streamingSessionIdRef.current || activeSessions
     if (sid) {
       streamOutcomeRef.current = 'stopped'
@@ -1007,10 +1007,8 @@ export function MobileChatPanel() {
         useAppStore.getState().removeMessage(id)
       }
       if (mode === 'now' && !canSteer) {
-        pendingImmediateRef.current = payload
-        streamOutcomeRef.current = 'stopped'
-        useAppStore.getState().setSteerPaused(sid, true)
         handleStopClick()
+        pendingImmediateRef.current = payload
         if (overrideText === undefined) {
           setInput('')
           useAppStore.getState().clearPastedBlocks(draftKey)
@@ -1089,6 +1087,8 @@ export function MobileChatPanel() {
 
     let accumulated  = ''
     let gotResult    = false
+    let sawPendingFrame = false
+    let pendingRun: { runId: string; tasks: any[] } | null = null
     const planUpdate: { current: PlanUpdateNote | null } = { current: null }
 
     // ── v1.4 per-task execution ───────────────────────────────────────────
@@ -1268,6 +1268,8 @@ export function MobileChatPanel() {
         }
       },
       (result) => {
+        // Diff-first is not a final result. Aborting here drops every QA frame.
+        if (result?.qa_status === 'pending') { sawPendingFrame = true; return }
         gotResult = true
         gotResultRef.current = true
         const _steps = [...progressHistoryRef.current]
@@ -1300,14 +1302,40 @@ export function MobileChatPanel() {
       (fullText) => {
         // Planning stream closed — if a task run was planned, execute tasks
         // one at a time (each its own SSE stream) instead of finishing here.
-        if (pendingRunRef.current) {
-          const run = pendingRunRef.current
-          pendingRunRef.current = null
+        if (pendingRun) {
+          const run = pendingRun
+          pendingRun = null
           runTaskQueue(sessionId, run.runId, run.tasks)
           return
         }
         if (gotResult) return
         gotResultRef.current = true
+        if (sawPendingFrame) {
+          // The merged, post-QA result is persisted before done. Keep the
+          // queue waiting until it is loaded; never overwrite a newer turn.
+          setProgress('Loading reviewed changes…')
+          const before = useAppStore.getState().messages
+          api.chat.getMessages(sessionId).then(saved => {
+            const state = useAppStore.getState()
+            if (ctrlRef.current !== ctrl || state.activeSessions !== sessionId || state.messages !== before) return
+            if (!saved?.length) throw new Error('No saved result')
+            setMessages(saved)
+          }).catch(() => {
+            if (ctrlRef.current !== ctrl) return
+            useAppStore.getState().setSteerPaused(sessionId, true)
+            setError('Could not load the reviewed changes. Reopen this chat to refresh.')
+          }).finally(() => {
+            if (ctrlRef.current !== ctrl) return
+            dropToolActivity(sessionId)
+            stopStream()
+            thinkingTextRef.current = ''
+            setThinkingText('')
+            if (isFirst) autoName()
+            else api.chat.getSessions().then(setSessions).catch(() => {})
+            refreshInBackground(sessionId)
+          })
+          return
+        }
         const _steps = [...progressHistoryRef.current]
         const _thinking = thinkingTextRef.current
         const _tools = snapshotTools(sessionId)
@@ -1425,7 +1453,7 @@ export function MobileChatPanel() {
               run_id: event.run_id,
             })))
             // Stash the plan; the queue starts once the planning stream closes.
-            pendingRunRef.current = { runId: event.run_id, tasks: event.tasks || [] }
+            pendingRun = { runId: event.run_id, tasks: event.tasks || [] }
             break
           case 'task_start':
             updateAgentTask(event.id, { status: 'running', progress: undefined })
@@ -1667,6 +1695,7 @@ export function MobileChatPanel() {
         if (!id) return
         useAppStore.getState().setQaProgress(sessionId, id, event)
       },
+      () => useAppStore.getState().clearQaProgress(sessionId),
     )
     ctrlRef.current = ctrl
   }, [input, pastedBlocks, draftKey, isStreaming, settings, ensureSession, messages.length, sessionFiles,
@@ -1685,8 +1714,12 @@ export function MobileChatPanel() {
     const was = wasStreamingRef.current
     wasStreamingRef.current = isStreaming
     if (!was || isStreaming) return
-    const sid = activeSessions
-    if (!sid) return
+    const sid = streamingSessionIdRef.current
+    if (!sid || activeSessions !== sid) {
+      pendingImmediateRef.current = null
+      if (sid) useAppStore.getState().setSteerPaused(sid, true)
+      return
+    }
     const immediate = pendingImmediateRef.current
     if (immediate) {
       pendingImmediateRef.current = null
@@ -1712,6 +1745,7 @@ export function MobileChatPanel() {
     setResumableRun(null)
     setError(null)
     setIsStreaming(true)
+    streamingSessionIdRef.current = sid
     setProgress('Resuming tasks…')
     setAgentPhase('executing')
     let idx = 0
@@ -2161,6 +2195,9 @@ export function MobileChatPanel() {
       <ScrollToLatestButton visible={showJump} streaming={isStreaming} onClick={repin} />
       </div>
 
+      {isStreaming && activeSessions && activeSessions === streamingSessionIdRef.current && (
+        <RepairProgress sessionId={activeSessions} onStop={handleStopClick} />
+      )}
       {activeSessions && !offline && !isStreaming && !isCompacting && !uploadingFiles && (effectiveMode === 'edit' || effectiveMode === 'agent') && (
         <ReleaseReview sid={activeSessions} />
       )}

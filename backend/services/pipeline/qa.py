@@ -1067,7 +1067,7 @@ NEW CODE (complete — this is what the Surgeon produced):
 OTHER FILES IN SESSION (for cross-file checking):
 {other_ctx if other_ctx.strip() else "(no other files uploaded)"}{_targeted_block}{_qa_feedback_block}{_pre_qa_block}
 
-{("\n\nOTHER CHANGES IN THIS SAME REQUEST (these companion edits are shipping together with this one):\nIMPORTANT: If a concern you find (e.g. missing import, missing CDN tag, missing function) is RESOLVED by one of the companion edits listed below, do NOT lower the score for it. Score this edit as if the companion changes are already applied.\n" + same_run_context + "\n") if same_run_context else ""}Compare ORIGINAL CODE → NEW CODE directly. Run all 8 checks and return the JSON verdict.
+{("\n\nPROPOSED COMPANION CHANGES (may be partial or withheld):\nCredit only fixes visible in the supplied code. A reference, test, filename, or plan is not proof of an implementation. Flag missing required dependencies and distinguish unverified behavior from tested results.\n" + same_run_context + "\n") if same_run_context else ""}Compare ORIGINAL CODE → NEW CODE directly. Run all 8 checks and return the JSON verdict.
 
 ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
 {_risks_block}"""

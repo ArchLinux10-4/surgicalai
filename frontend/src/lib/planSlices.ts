@@ -1,6 +1,7 @@
 /** One plan document per chat session. Events never touch another session's slice. */
 
 import type { PlanPhase, PlanTask } from '../types'
+import { buildCoverage } from './buildCoverage.ts'
 import type { PlanFolder } from './planContinueTarget.ts'
 import { asPlanStatus, noteFromPlanEvent, type PlanStatus, type PlanUpdateNote } from './planUpdateNote.ts'
 
@@ -147,7 +148,8 @@ export function applyPlanEventToSlice(slice: PlanSlice, event: any): PlanSlice {
       ...patch,
       runId: event.run_id || null,
       tasks,
-      phase: asPhase(event.phase, 'ready'),
+      phase: t === 'plan_coverage' && event.phase === 'complete' && !buildCoverage(event).complete
+        ? 'blocked' : asPhase(event.phase, 'ready'),
       status: null,
       ...(note ? { lastUpdate: note, lastUpdateAt: Date.now() } : {}),
     }

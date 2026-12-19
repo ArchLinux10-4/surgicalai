@@ -18,6 +18,7 @@ import { RepoChip } from './Repositories'
 import { PickedElementsTray } from './PickedElementsTray'
 import { CollapseHint, ComposerPastedTray, UserMessageBody } from './PastedBlocks'
 import { QueuedMessagesTray } from './QueuedMessagesTray'
+import { RepairProgress } from './RepairProgress'
 import { ChatCostChip } from './ChatCostChip'
 import Check from '@mui/icons-material/Check'
 import CloseFullscreen from '@mui/icons-material/CloseFullscreen'
@@ -1379,6 +1380,8 @@ export function ChatPanel() {
   // — including any thinking text — as a real message instead of discarding it.
   // Long-term fix: nothing streamed is ever silently dropped on user-initiated stop.
   const saveAbortedMessage = (sid: string) => {
+    cancelStreamFrames()
+    setProvisionalEdit(sid, null)
     const state = useAppStore.getState()
     const entry = state.streamingSessions[sid]
     const accumulated = (entry?.streamingMessage ?? (state.activeSessions === sid ? state.streamingMessage : '')) || ''
@@ -1407,10 +1410,17 @@ export function ChatPanel() {
   // 'clean' auto-sends the queue. Stop and errors pause it.
   const streamOutcomeRef = useRef<Record<string, 'clean' | 'error' | 'stopped'>>({})
   const pendingImmediateRef = useRef<{ sid: string; text: string } | null>(null)
+  const stopCurrentTurn = () => {
+    const sid = useAppStore.getState().activeSessions
+    if (!sid) { stopStream(); return }
+    if (pendingImmediateRef.current?.sid === sid) pendingImmediateRef.current = null
+    streamOutcomeRef.current[sid] = 'stopped'
+    useAppStore.getState().setSteerPaused(sid, true)
+    abortMapRef.current.get(sid)?.abort()
+    abortMapRef.current.delete(sid)
+    saveAbortedMessage(sid)
+  }
   const [pasteUndo, setPasteUndo] = useState<PastedBlock | null>(null)
-  // v1.4: holds the planned run while the planning stream closes, so the
-  // per-task execution queue can start once /smart-stream returns.
-  const pendingRunRef = useRef<{ runId: string; tasks: any[]; serverRun?: boolean } | null>(null)
   const draftKey = activeSessions || 'draft'
   const pastedBlocks = useAppStore((s) => s.pastedBySession[draftKey] ?? NO_PASTED)
   const steerQueue = useAppStore((s) => (activeSessions ? s.steerQueues[activeSessions] ?? NO_QUEUE : NO_QUEUE))
@@ -1583,13 +1593,7 @@ export function ChatPanel() {
         setOpenFolderOpen(true)
       }
       if (e.key === 'Escape' && isStreaming) {
-        const sid = useAppStore.getState().activeSessions
-        if (sid) {
-          streamOutcomeRef.current[sid] = 'stopped'
-          useAppStore.getState().setSteerPaused(sid, true)
-          abortMapRef.current.get(sid)?.abort(); abortMapRef.current.delete(sid); saveAbortedMessage(sid)
-        }
-        else { setIsStreaming(false); setStreamingMessage(''); setStreamProgress('') }
+        stopCurrentTurn()
       }
     }
     window.addEventListener('keydown', handler)
@@ -1967,6 +1971,7 @@ export function ChatPanel() {
     autoRename: () => void,
   ) => {
     streamOutcomeRef.current[sessionId] = 'clean'
+    setProvisionalEdit(sessionId, null)
     // Any send (answers card, typed reply, retry) supersedes an open question card.
     useAppStore.getState().clearPendingPlanQuestions()
     let accumulated = ''
@@ -1974,6 +1979,8 @@ export function ChatPanel() {
     // True once a diff-first "pending" card was shown; the turn then ends with
     // no final result frame (see lib/pendingQaTurn.ts).
     let sawPendingFrame = false
+    // A stopped or background stream cannot donate its tasks to a later turn.
+    let pendingRun: { runId: string; tasks: any[]; serverRun?: boolean } | null = null
     let streamModel = ''
     const planUpdate: { current: PlanUpdateNote | null } = { current: null }
 
@@ -2081,9 +2088,9 @@ export function ChatPanel() {
         // Planning stream closed — if a task run was planned, start executing
         // tasks one at a time (each in its own SSE stream) instead of the
         // single-pass teardown below.
-        if (pendingRunRef.current) {
-          const run = pendingRunRef.current
-          pendingRunRef.current = null
+        if (pendingRun) {
+          const run = pendingRun
+          pendingRun = null
           const onRunFinish = () => {
             if (isFirst) autoRename()
             else api.chat.getSessions().then(setSessions).catch(() => {})
@@ -2093,6 +2100,38 @@ export function ChatPanel() {
           return
         }
         if (gotResult) return
+        // Keep queued messages behind the reviewed result. The pending frame
+        // is never a completed edit and must not survive Stop or an error.
+        if (needsSavedResultAfterStream({ sawPendingFrame, gotFinalResult: gotResult })) {
+          const before = useAppStore.getState().messages
+          setSessionStreamProgress(sessionId, 'Loading reviewed changes…')
+          api.chat.getMessages(sessionId).then(saved => {
+            const state = useAppStore.getState()
+            if (abortMapRef.current.get(sessionId) !== ctrl || state.activeSessions !== sessionId || state.messages !== before) return
+            if (!saved?.length) throw new Error('No saved result')
+            setMessages(saved)
+          }).catch(() => {
+            if (abortMapRef.current.get(sessionId) !== ctrl) return
+            useAppStore.getState().setSteerPaused(sessionId, true)
+            if (useAppStore.getState().activeSessions === sessionId) setError('Could not load the reviewed changes. Reopen this chat to refresh.')
+          }).finally(() => {
+            if (abortMapRef.current.get(sessionId) !== ctrl) return
+            setProvisionalEdit(sessionId, null)
+            cancelStreamFrames()
+            clearSessionStream(sessionId)
+            setCostRefreshKey(k => k + 1)
+            if (useAppStore.getState().activeSessions === sessionId) {
+              clearAgentTasks()
+              setIsBuildingEdit(false)
+              setWebSearchLive(null)
+            }
+            applyPlanEvent(sessionId, { type: 'plan_status', stage: 'idle' })
+            if (isFirst) autoRename()
+            else api.chat.getSessions().then(setSessions).catch(() => {})
+            refreshInBackground(sessionId)
+          })
+          return
+        }
         // Planning was started but fell back to single_pass (< 2 tasks) —
         // reset the mission-control panel so the Architect card disappears.
         if (useAppStore.getState().activeSessions === sessionId) clearAgentTasks()
@@ -2136,18 +2175,9 @@ export function ChatPanel() {
         if (isFirst) autoRename()
         else api.chat.getSessions().then(setSessions).catch(() => {})
         refreshInBackground(sessionId)
-        // The stream ends after QA with no final result frame, and clearing the
-        // stream above dropped the live QA notes. Without this the card stays
-        // on "Checking…" with Apply disabled until the chat is reloaded. The
-        // server has already saved the merged result, so take that.
-        if (needsSavedResultAfterStream({ sawPendingFrame, gotFinalResult: gotResult })) {
-          api.chat.getMessages(sessionId).then((saved) => {
-            if (saved?.length && useAppStore.getState().activeSessions === sessionId) setMessages(saved)
-            setProvisionalEdit(sessionId, null)
-          }).catch(() => {})
-        }
       },
       (err) => {
+        setProvisionalEdit(sessionId, null)
         if (streamOutcomeRef.current[sessionId] !== 'stopped') {
           streamOutcomeRef.current[sessionId] = 'error'
           useAppStore.getState().setSteerPaused(sessionId, true)
@@ -2178,9 +2208,9 @@ export function ChatPanel() {
         if (useAppStore.getState().activeSessions === sessionId) setIsBuildingEdit(false)
         setTimeout(async () => {
           try {
-            if (useAppStore.getState().activeSessions !== sessionId) return
+            if (useAppStore.getState().activeSessions !== sessionId || abortMapRef.current.get(sessionId) !== ctrl) return
             const saved = await api.chat.getMessages(sessionId)
-            if (saved?.length) setMessages(saved)
+            if (saved?.length && useAppStore.getState().activeSessions === sessionId && abortMapRef.current.get(sessionId) === ctrl) setMessages(saved)
           } catch {}
         }, 3000)
       },
@@ -2251,7 +2281,7 @@ export function ChatPanel() {
               run_id: event.run_id,
             })))
             // Stash the plan; the queue starts once the planning stream closes.
-            pendingRunRef.current = { runId: event.run_id, tasks: event.tasks || [], serverRun: !!event.server_run }
+            pendingRun = { runId: event.run_id, tasks: event.tasks || [], serverRun: !!event.server_run }
             break
           case 'task_start':
             updateAgentTask(event.id, { status: 'running', progress: undefined })
@@ -2323,7 +2353,7 @@ export function ChatPanel() {
           probing: false,
         })
       },
-      // onPlan — Chat Plan tracker. Must NOT go through onTask / pendingRunRef.
+      // onPlan — Chat Plan tracker. Must NOT go through onTask / pendingRun.
       (event) => {
         applyPlanEvent(sessionId, event)
         handleBuildEvent(sessionId, event)
@@ -2505,7 +2535,7 @@ export function ChatPanel() {
         if (!id) return
         useAppStore.getState().setQaProgress(sessionId, id, event)
       },
-      () => { refreshInBackground(sessionId) },
+      () => { useAppStore.getState().clearQaProgress(sessionId); refreshInBackground(sessionId) },
     )
     abortMapRef.current.set(sessionId, ctrl)
   }, [sessionFiles, clearStaleFileRequest]) // all setters + clearStaleFileRequest are stable; only sessionFiles can change
@@ -3556,6 +3586,7 @@ export function ChatPanel() {
       </div>
       <ScrollToLatestButton visible={showJump} streaming={isStreaming} onClick={repin} />
       </div>
+      {isStreaming && activeSessions && <RepairProgress sessionId={activeSessions} onStop={stopCurrentTurn} />}
       {/* Apply All — single click to apply every pending change across all files */}
       {activeSessions && !isStreaming && (
         <div className="px-3 pt-2 flex-shrink-0">
@@ -3883,15 +3914,7 @@ export function ChatPanel() {
               <span className="mr-1 hidden select-none text-[11px] text-muted md:inline">⌘↵</span>
               {isStreaming && (
                 <button
-                  onClick={() => {
-                    const sid = useAppStore.getState().activeSessions
-                    if (sid) {
-                      streamOutcomeRef.current[sid] = 'stopped'
-                      useAppStore.getState().setSteerPaused(sid, true)
-                      abortMapRef.current.get(sid)?.abort(); abortMapRef.current.delete(sid); saveAbortedMessage(sid)
-                    }
-                    else stopStream(undefined)
-                  }}
+                  onClick={stopCurrentTurn}
                   className="h-8 px-3 rounded-lg bg-danger/15 text-danger text-xs font-semibold flex items-center gap-1.5 hover:bg-danger/25 transition-colors"
                 >
                   <Close sx={{ fontSize: 13 }} /> Stop

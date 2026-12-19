@@ -57,6 +57,8 @@ def simulate(project, monkeypatch, *, fail_forever=False):
             "new_files": [{"filename": "poll.ts", "language": "ts",
                            "content": "export const poll = (options: {read: number}) => options.read\n"}],
         }
+        if not any(step['filename'] == 'poll.ts' for step in calls[-1]):
+            parsed['new_files'] = []
         yield "data: " + json.dumps({"type": "build_steps", "steps": [
             {**step, "id": i} for i, step in enumerate(calls[-1])
         ]})
@@ -79,6 +81,8 @@ def test_cross_file_failure_reaches_retry_before_auto_apply(project, monkeypatch
     folder, _, _ = project
     calls, events, tasks = simulate(project, monkeypatch)
     assert len(calls) == 2, (calls, events, tasks)
+    assert [s['filename'] for s in calls[1]] == ['panel.ts']
+    assert ('poll.ts', 'poll.ts') not in supervisor.get_run(project[2]).attempts
     retry = calls[1][0]["description"]
     assert retry.startswith("Compiler diagnostics:\npanel.ts:")
     assert "TS2353" in retry and "readProjects" in retry and "Use poll" in retry
@@ -88,7 +92,7 @@ def test_cross_file_failure_reaches_retry_before_auto_apply(project, monkeypatch
     assert all(t["status"] == "done" for t in tasks)
     assert len([e for e in events if e["type"] == "plan_step_result"]) == 2
     assert [e["status"] for e in events if e["type"] == "build_step"] == [
-        "blocked", "blocked", "done", "done",
+        "blocked", "blocked", "done",
     ]
 
 

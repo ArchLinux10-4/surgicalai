@@ -71,6 +71,7 @@ test('plan_coverage keeps delivered line counts', () => {
   }
   const next = applyPlanEventToSlice(start, {
     type: 'plan_coverage',
+    coverage: { ok: true },
     phase: 'complete',
     run_id: 'r',
     tasks: [{ id: 't2', filename: 'a.py', symbol: 'f', status: 'done' }],
