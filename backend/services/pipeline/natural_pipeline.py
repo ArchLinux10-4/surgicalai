@@ -6890,7 +6890,10 @@ async def run_natural_pipeline_stream(
                     if _created:
                         new_file_blocks_raw.append(normalize_plan_new_file(_created, p_filename))
                         _plan_created_steps.append({"filename": p_filename, "symbol": p_symbol})
-                        yield sse({"type": "progress", "content": f"Prepared {p_filename}"})
+                        yield sse({"type": "progress", "content": (
+                            f"Prepared {p_filename}" if segment_budget_s is not None
+                            else f"✅ {p_filename} created"
+                        )})
                         try:
                             if _step_stream:
                                 for _lev in _step_stream.drain():
@@ -7198,7 +7201,8 @@ async def run_natural_pipeline_stream(
                         edit_blocks_raw.append(result_raw)
                         _plan_answered_steps.append({"filename": p_filename, "symbol": p_symbol})
                         yield sse({"type": "progress",
-                                   "content": f"Prepared {p_symbol}"})
+                                   "content": (f"Prepared {p_symbol}" if segment_budget_s is not None
+                                               else f"✅ {p_symbol} complete")})
                         try:
                             if _step_stream:
                                 for _lev in _step_stream.drain():
