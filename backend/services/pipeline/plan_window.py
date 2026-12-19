@@ -15,6 +15,33 @@ PLAN_EXECUTE_MAX_WINDOW = 300
 PLAN_EXECUTE_DECL_EXPAND_BUDGET = 200
 
 
+def compiler_context(filename: str, description: str, lines: list[str]) -> str:
+    """Numbered, disjoint excerpts for this file's retry diagnostics only."""
+    if not filename or "Compiler diagnostics:" not in (description or ""):
+        return ""
+    path = re.escape(filename.removeprefix("./"))
+    locations = re.findall(
+        rf"(?m)^[ \t]*(?:\./)?{path}:(\d{{1,9}}):\d+\b", description
+    )
+    targets = sorted({int(n) - 1 for n in locations if 1 <= int(n) <= len(lines)})
+    if not targets:
+        return ""
+    # Share one window budget. Merge neighbouring ranges so an exact anchor
+    # never appears twice just because two errors are on adjacent lines.
+    width = max(1, PLAN_EXECUTE_MAX_WINDOW // len(targets))
+    ranges = []
+    for i in targets[:PLAN_EXECUTE_MAX_WINDOW]:
+        start = max(0, min(i - width // 2, len(lines) - width))
+        end = min(len(lines), start + width)
+        if ranges and start <= ranges[-1][1]:
+            start = ranges.pop()[0]
+        ranges.append((start, end))
+    return "\n... [lines omitted] ...\n".join(
+        "\n".join(f"{i+1:5d}: {lines[i]}" for i in range(start, end))
+        for start, end in ranges
+    )
+
+
 def compute_plan_execute_window(
     file_lines: list,
     symbol_start: int,

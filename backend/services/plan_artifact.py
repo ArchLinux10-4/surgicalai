@@ -1010,6 +1010,11 @@ DEFER_REASON = (
 
 
 QA_INCOMPLETE_MARK = "qa found the step incomplete"
+COMPILER_DIAGNOSTICS_PREFIX = "Compiler diagnostics:"
+
+
+def is_compiler_diagnostic(reason: str) -> bool:
+    return (reason or "").lstrip().lower().startswith(COMPILER_DIAGNOSTICS_PREFIX.lower())
 
 
 def is_qa_incomplete_reason(reason: str) -> bool:
@@ -1019,6 +1024,8 @@ def is_qa_incomplete_reason(reason: str) -> bool:
 def is_retryable_reason(reason: str, verdict: str = "") -> bool:
     """Whether a step may be retried in a follow-on segment."""
     low = (reason or "").lower()
+    if low.startswith("not written: project verification unavailable"):
+        return False
     if verdict == "plan_coverage":
         return True
     if "time budget" in low or "timed out" in low:
@@ -1027,7 +1034,7 @@ def is_retryable_reason(reason: str, verdict: str = "") -> bool:
         return True
     if "not written: it would leave a syntax error" in low:
         return True
-    if QA_INCOMPLETE_MARK in low:
+    if QA_INCOMPLETE_MARK in low or is_compiler_diagnostic(reason):
         return True
     return False
 
@@ -1299,7 +1306,7 @@ def plain_skip_reason(item: dict) -> str:
     symbol = (item or {}).get("symbol") or "that step"
     reason = str((item or {}).get("reason") or "")
     low = reason.lower()
-    if reason.lower().startswith("edited "):
+    if low.startswith(("edited ", "not written:")) or is_compiler_diagnostic(reason):
         return reason
     if is_qa_incomplete_reason(reason):
         detail = reason
@@ -1362,6 +1369,9 @@ def plain_skip_reason(item: dict) -> str:
 
 def _skip_is_already_done(reason: str) -> bool:
     """A skip that means the step is finished, not one that failed to run."""
+    # Diagnostic prose can describe a defect as "unchanged" or "already" present.
+    if (reason or "").lower().startswith("not written:") or is_qa_incomplete_reason(reason) or is_compiler_diagnostic(reason):
+        return False
     text = (reason or "").lower()
     return any(mark in text for mark in ("already", "no-op", "noop", "no change", "unchanged"))
 
@@ -1446,11 +1456,11 @@ def compute_plan_coverage(planned_steps: list[dict], result: dict) -> dict:
         pair = (fn, sym)
         if not any(_keys_compatible(pair, p) for p in planned):
             continue
-        # A blocked QA verdict means the step was produced but is incomplete.
-        # Demote it from covered so "Built N of N" cannot hide a 3/10.
-        if is_qa_incomplete_reason(reason):
+        # Verification failures override production. Persist the planned key:
+        # apply_segment_coverage looks it up exactly, not by suffix.
+        if is_qa_incomplete_reason(reason) or is_compiler_diagnostic(reason):
             covered = [c for c in covered if not _keys_compatible(pair, c)]
-            pending_rows.append((fn, sym, reason))
+            pending_rows.extend((a, b, reason) for a, b in planned if _keys_compatible(pair, (a, b)))
             continue
         if not any(_keys_compatible(pair, c) for c in covered):
             pending_rows.append((fn, sym, reason))

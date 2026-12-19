@@ -24,6 +24,21 @@ function ev(partial: RunEvent): RunEvent {
 }
 
 describe('build reducer', () => {
+  it('uses final verification even when the generated edit reported done', () => {
+    const step = { id: 0, filename: 'Panel.tsx', symbol: 'Panel' }
+    const runs = fold([
+      ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'edit', message: 'Build' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 1, chunk: { type: 'build_steps', steps: [step] } }),
+      ev({ type: 'chunk', sessionId: 's', now: 3, streamSeq: 1, chunk: { type: 'build_step', id: 0, status: 'done' } }),
+      ev({ type: 'chunk', sessionId: 's', now: 4, streamSeq: 1, chunk: {
+        type: 'plan_coverage', coverage: { ok: false, pending: [{ ...step, reason: 'TS2304' }] },
+      } }),
+    ])
+    assert.equal(runs.s.status, 'partial')
+    assert.equal(runs.s.steps[0].status, 'blocked')
+    assert.equal(runs.s.steps[0].reason, 'TS2304')
+  })
+
   it('stays hidden until a build signal and then follows edit_live', () => {
     const runs = fold([
       ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'smart', mode: 'edit', message: 'Rename the button' } }),

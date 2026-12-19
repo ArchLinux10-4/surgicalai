@@ -23,6 +23,14 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/pip install -r requirements.txt
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install locked compiler and verify frontend
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/tsc --noEmit
       - name: Offline and Ask isolation tests
         working-directory: backend
         env:
@@ -46,6 +54,14 @@ jobs:
             tests/test_history_request_tool.py::test_offline_edit_save_creates_snapshot_readable_history_and_undo \
             tests/test_context_usage_compose_parity.py \
             tests/test_plan_tool.py \
+            tests/test_plan_project_gate.py \
+            tests/test_project_typecheck.py \
+            tests/test_plan_compiler_retry.py \
+            tests/test_plan_post_apply_diagnostics.py \
+            tests/test_plan_build_segment_qa.py \
+            tests/test_plan_build_qa_incomplete.py \
+            tests/test_build_supervisor.py \
+            tests/test_build_apply.py \
             tests/test_pipeline_layering.py \
             tests/test_llm_call_inventory.py \
             tests/test_pipeline_refactor_verbatim.py \
@@ -63,4 +79,4 @@ jobs:
           node-version: '22'
       - name: Offline gating truth table
         working-directory: frontend
-        run: node --experimental-strip-types --test src/lib/offlineMode.test.ts src/lib/releaseReview.test.ts
+        run: node --experimental-strip-types --test src/lib/offlineMode.test.ts src/lib/releaseReview.test.ts src/buildux/buildReducer.test.ts src/lib/planSlices.test.ts

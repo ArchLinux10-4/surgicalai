@@ -1347,10 +1347,18 @@
   {
    "kind": "FunctionDef",
    "names": [
+    "compiler_context"
+   ],
+   "hash": "e496a34bd40aecab181f4657f8f5561a3b4c18231daf5d054f8b429e23c0e009",
+   "lineno": 7828
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
     "compute_plan_execute_window"
    ],
    "hash": "f69598aef59e9a2dab1421786fe742db18b0d10075954a64f96096461126f77f",
-   "lineno": 7828
+   "lineno": 7855
   },
   {
    "kind": "FunctionDef",
@@ -1358,7 +1366,7 @@
     "_description_idents"
    ],
    "hash": "07067d57cfcd6fb9bb81e1064c1f80c865e787ebca4f4b7f06104caa5a860792",
-   "lineno": 7943
+   "lineno": 7970
   },
   {
    "kind": "FunctionDef",
@@ -1366,7 +1374,7 @@
     "_camel_token_permutations"
    ],
    "hash": "4e01d5816f778201e30442264a1a3debe1e48311cc0c94cafd8212c8986947ce",
-   "lineno": 7974
+   "lineno": 8001
   },
   {
    "kind": "FunctionDef",
@@ -1374,7 +1382,7 @@
     "_find_decl_lines_in_symbol"
    ],
    "hash": "767935d5d08899946e20eef2c0cb43879c8528507f723d9a426b26da94c97010",
-   "lineno": 7996
+   "lineno": 8023
   },
   {
    "kind": "FunctionDef",
@@ -1382,7 +1390,7 @@
     "expand_plan_execute_window_for_declarations"
    ],
    "hash": "1e5f6750d5fef708afef16188d704bfed8cf252316b6eb1dd1f23f599198a954",
-   "lineno": 8030
+   "lineno": 8057
   },
   {
    "kind": "Assign",
@@ -1390,7 +1398,7 @@
     "PLAN_FOLLOWUP_MAX_PARTS"
    ],
    "hash": "e27f6a1d1b63c688fbe399dc845645858f99f4f6d1dbac24a34e9a8fe731fd2f",
-   "lineno": 8171
+   "lineno": 8198
   },
   {
    "kind": "FunctionDef",
@@ -1398,7 +1406,7 @@
     "parse_plan_followup_verdict"
    ],
    "hash": "e5893d5e4be59d24ecefe0580dea92c29f1c5d5f31e423d104cf231cafbc0bee",
-   "lineno": 8174
+   "lineno": 8201
   },
   {
    "kind": "FunctionDef",
@@ -1406,7 +1414,7 @@
     "apply_plan_edit_to_content"
    ],
    "hash": "509eb4148bd3856f5751b48ce2a66e22f2cb2276312ca648e16ed65200c746c6",
-   "lineno": 8204
+   "lineno": 8231
   },
   {
    "kind": "FunctionDef",
@@ -1414,7 +1422,7 @@
     "_openai_qa_json"
    ],
    "hash": "305135c8122b0b9819c838780d836f6e638682d1a6a466a5a52b76ef82cad12c",
-   "lineno": 8255
+   "lineno": 8282
   },
   {
    "kind": "FunctionDef",
@@ -1422,7 +1430,7 @@
     "qa_needs_heal"
    ],
    "hash": "bea97cde3982886058282da8812c49730f2286a3eadf5f78a235ebce57027e2c",
-   "lineno": 8290
+   "lineno": 8317
   },
   {
    "kind": "FunctionDef",
@@ -1430,7 +1438,7 @@
     "companion_may_elevate"
    ],
    "hash": "522f809d9dfee614e4ec2e3d4d05687c9b563ed3b34490a2ecc22be507b67f1a",
-   "lineno": 8315
+   "lineno": 8342
   },
   {
    "kind": "FunctionDef",
@@ -1438,7 +1446,7 @@
     "_coerce_score"
    ],
    "hash": "6983f30ed8010b6551a4b4d4165f75b5d0b573ddec496be90072bbda4aa23dc5",
-   "lineno": 8335
+   "lineno": 8362
   },
   {
    "kind": "Assign",
@@ -1446,7 +1454,7 @@
     "MAX_QA_RETRIES"
    ],
    "hash": "45a329c5b5ccd4de6049d62b98346d837eafe0293088211aaaa05d761750d3d0",
-   "lineno": 8347
+   "lineno": 8374
   },
   {
    "kind": "FunctionDef",
@@ -1454,7 +1462,7 @@
     "attribute_tsc_errors_to_indices"
    ],
    "hash": "f65ddd0f00aa0f365bb48926cf0251050cf1e0634a22b89d0b97c75d4bc06a5d",
-   "lineno": 8350
+   "lineno": 8377
   },
   {
    "kind": "FunctionDef",
@@ -1462,7 +1470,7 @@
     "diff_introduced_errors"
    ],
    "hash": "7112833656e0fb7489e250e9a8d64ccb6284fc0e55bf5aa64e41c977a1e74997",
-   "lineno": 8424
+   "lineno": 8451
   },
   {
    "kind": "FunctionDef",
@@ -1470,7 +1478,7 @@
     "wrong_symbol_reason"
    ],
    "hash": "ac815f080f7e747a4af34402d663dc1b4a3bf9a56bac195e6b0823a5a36ebc7b",
-   "lineno": 8446
+   "lineno": 8473
   },
   {
    "kind": "AsyncFunctionDef",
@@ -1478,7 +1486,7 @@
     "run_qa_for_changes"
    ],
    "hash": "fda64369a97963d6f4bc18131d4146647a351d01bfa00b47b2ceac60fa7e3cee",
-   "lineno": 8494
+   "lineno": 8521
   },
   {
    "kind": "AsyncFunctionDef",
@@ -1486,7 +1494,7 @@
     "_run_qa_for_new_file"
    ],
    "hash": "f287c0917931bc5d539601c7b45333c5b1033c2d9a1a3f3a119a660ba1904f93",
-   "lineno": 8671
+   "lineno": 8698
   },
   {
    "kind": "AsyncFunctionDef",
@@ -1494,7 +1502,7 @@
     "_run_tests_inline"
    ],
    "hash": "6137b40638fc760a9a5162bb8a1236a9f5d17f1193cd2128542047165c04b1a4",
-   "lineno": 8789
+   "lineno": 8816
   },
   {
    "kind": "FunctionDef",
@@ -1502,7 +1510,7 @@
     "_rescue_trailing_context"
    ],
    "hash": "7324c9dac893304f59ba67a78f892ef2310fadfcc91caa1b7b9e97099da9208b",
-   "lineno": 8904
+   "lineno": 8931
   },
   {
    "kind": "FunctionDef",
@@ -1510,7 +1518,7 @@
     "_qa_fallback_from_prose"
    ],
    "hash": "6d45155de4b552605884237c89e986ebbba63740811eb58fc11c3881bfbaa117",
-   "lineno": 8985
+   "lineno": 9012
   },
   {
    "kind": "AsyncFunctionDef",
@@ -1518,7 +1526,7 @@
     "run_qa_agent"
    ],
    "hash": "5808548179c0b87aaee4e2cb9a3f2a99e10c8f91595d60fb785d8b6dbe3de896",
-   "lineno": 9100
+   "lineno": 9127
   },
   {
    "kind": "FunctionDef",
@@ -1526,7 +1534,7 @@
     "_log_qa_result"
    ],
    "hash": "9585a4d0630261d76a0a9d370bdde29c659ff71d46cbd3392918789a004046f8",
-   "lineno": 9473
+   "lineno": 9500
   },
   {
    "kind": "ClassDef",
@@ -1534,7 +1542,7 @@
     "ComplianceTracker"
    ],
    "hash": "72fb0c521f8459a3d1a6738cb7c1252256bb6d2804349acc11f341c2f97e52d9",
-   "lineno": 9508
+   "lineno": 9535
   },
   {
    "kind": "FunctionDef",
@@ -1542,7 +1550,7 @@
     "_verify_cannot_anchor_claim"
    ],
    "hash": "c5dd0db89f912fc3ff2f88bb4d0ca92585b49176c43065eb8a5e44ea72080560",
-   "lineno": 9599
+   "lineno": 9626
   },
   {
    "kind": "FunctionDef",
@@ -1550,7 +1558,7 @@
     "_compute_target_element"
    ],
    "hash": "a29b646e8aa96e2a9f4103a00ebc244c71ca08f9b2ccb4f95e3cd713d6d53a67",
-   "lineno": 9639
+   "lineno": 9666
   },
   {
    "kind": "FunctionDef",
@@ -1558,7 +1566,7 @@
     "_make_diff"
    ],
    "hash": "7802bebba72ceacb1507150f50058acb20f700da36e3a2b16ceed3e439566307",
-   "lineno": 9690
+   "lineno": 9717
   },
   {
    "kind": "FunctionDef",
@@ -1566,7 +1574,7 @@
     "_apply_snippet_to_symbol"
    ],
    "hash": "11803ee51334c644ffc01db9cbb91f02697ea99fcb68e518cfc86149335405f9",
-   "lineno": 9746
+   "lineno": 9773
   },
   {
    "kind": "FunctionDef",
@@ -1574,7 +1582,7 @@
     "_locate_snippet_in_text"
    ],
    "hash": "366d382bc933d4c311ba49086976f722cd1f6892d5d098d1ceb999ac738dd718",
-   "lineno": 9859
+   "lineno": 9886
   },
   {
    "kind": "FunctionDef",
@@ -1582,7 +1590,7 @@
     "_filter_correction_edits"
    ],
    "hash": "b88b1b905946643603e32eb7d8531931a304d2f199148f6e4e4fd3f5fd5e0f2d",
-   "lineno": 9953
+   "lineno": 9980
   },
   {
    "kind": "FunctionDef",
@@ -1590,7 +1598,7 @@
     "_mw_window_content_loss"
    ],
    "hash": "ac7a54ba4a75e3c04bfcaa9fe43635a90067f2954cf6151c7e3701b4e26fd434",
-   "lineno": 9993
+   "lineno": 10020
   },
   {
    "kind": "FunctionDef",
@@ -1598,7 +1606,7 @@
     "_mw_window_content_duplication"
    ],
    "hash": "047fb29f355888ae745158900fdb4dc5e8fe1220fa980296928b0818f088eae9",
-   "lineno": 10029
+   "lineno": 10056
   },
   {
    "kind": "FunctionDef",
@@ -1606,7 +1614,7 @@
     "_mw_window_content_gain"
    ],
    "hash": "c7ccdcb2830d10b87705fd8ce93fb0de13fc35424e68fae3acf3fe8ac413cb96",
-   "lineno": 10131
+   "lineno": 10158
   },
   {
    "kind": "Assign",
@@ -1614,7 +1622,7 @@
     "MAX_FUZZY_SCAN_LINES"
    ],
    "hash": "93391d0a3792983de7da3a7a9585e212f0021c21d1b3720ce2c3320fffd59fb2",
-   "lineno": 10165
+   "lineno": 10192
   },
   {
    "kind": "FunctionDef",
@@ -1622,7 +1630,7 @@
     "_locate_snippet_fuzzy"
    ],
    "hash": "36c46e464e52cf497c997124a8b9873ef33d788b0acd0c54a2375be49afe0ed3",
-   "lineno": 10168
+   "lineno": 10195
   },
   {
    "kind": "FunctionDef",
@@ -1630,7 +1638,7 @@
     "_apply_fuzzy_splice"
    ],
    "hash": "1abbf6bace534cc8fbba2ba060d5bc05fa0416431ead9d7a387c43d7f6b8994c",
-   "lineno": 10247
+   "lineno": 10274
   },
   {
    "kind": "Assign",
@@ -1638,7 +1646,7 @@
     "INTENTIONAL_DELETE_MAX_SPAN"
    ],
    "hash": "ba305d4285851851241a31b5105d95474644a3f4b4a89f8edcbb9e8871890fc5",
-   "lineno": 10281
+   "lineno": 10308
   },
   {
    "kind": "FunctionDef",
@@ -1646,7 +1654,7 @@
     "_new_code_is_delete_residue"
    ],
    "hash": "8565c26b6e52011b58439ef308fd21b6443aafff3016c5cb23435756e429bc66",
-   "lineno": 10284
+   "lineno": 10311
   },
   {
    "kind": "FunctionDef",
@@ -1654,7 +1662,7 @@
     "_is_intentional_line_deletion"
    ],
    "hash": "2be5eabf16f46d91ee5e4665bf0bac411ec51407e6bd49ab9ec554c7c9333cf0",
-   "lineno": 10313
+   "lineno": 10340
   },
   {
    "kind": "FunctionDef",
@@ -1662,7 +1670,7 @@
     "_line_splice_would_lose_content"
    ],
    "hash": "81c2beb964a01abf4ace13686a97f7d15911f32cc8a3bf72c631781108585e48",
-   "lineno": 10333
+   "lineno": 10360
   },
   {
    "kind": "FunctionDef",
@@ -1670,7 +1678,7 @@
     "_plan_chain_splice_method"
    ],
    "hash": "85e8bf4390197c90576ba05f1ceaeaf3b345a68a7e71f82615b7a94ef5cb2f37",
-   "lineno": 10346
+   "lineno": 10373
   },
   {
    "kind": "FunctionDef",
@@ -1678,7 +1686,7 @@
     "should_defer_no_fixes_for_collapse"
    ],
    "hash": "340465b797a3b13f3c00c226b20bd5941ca2027a30637abb47290f21b86fb7a5",
-   "lineno": 10369
+   "lineno": 10396
   },
   {
    "kind": "FunctionDef",
@@ -1686,7 +1694,7 @@
     "_apply_snippet_by_lines"
    ],
    "hash": "82ab4765f704ec5199ee0ca1718aafa0d88bb23c8f28e9fb83b15343f1a591bb",
-   "lineno": 10392
+   "lineno": 10419
   },
   {
    "kind": "FunctionDef",
@@ -1694,7 +1702,7 @@
     "should_try_path_l_linesplice"
    ],
    "hash": "f50e132fbe8c93138472b502e6ffbd5bc4aeb1b9ba00db91fc735f14c070aa24",
-   "lineno": 10488
+   "lineno": 10515
   },
   {
    "kind": "FunctionDef",
@@ -1702,7 +1710,7 @@
     "_apply_correction_line_splice"
    ],
    "hash": "64c503e47003468d4f455fcadb6902781843e37292e2c9b007f188a804d2b3c8",
-   "lineno": 10510
+   "lineno": 10537
   },
   {
    "kind": "FunctionDef",
@@ -1710,7 +1718,7 @@
     "_number_lines"
    ],
    "hash": "7e342d45a7048cc989700b32cceb2b7d160be498ca22561e92c7663bbece0365",
-   "lineno": 10560
+   "lineno": 10587
   },
   {
    "kind": "FunctionDef",
@@ -1718,7 +1726,7 @@
     "_find_changed_window"
    ],
    "hash": "59cbcee50a711dcba4a0b3704f3d2a58c3a245ff3aebb98e9a6e678313d7a6e0",
-   "lineno": 10577
+   "lineno": 10604
   },
   {
    "kind": "FunctionDef",
@@ -1726,7 +1734,7 @@
     "_find_changed_windows"
    ],
    "hash": "919b96b4a7f3ac45eb71c1284cbd63425a63ea8558588c9d97e7423f0a73c056",
-   "lineno": 10702
+   "lineno": 10729
   },
   {
    "kind": "FunctionDef",
@@ -1734,7 +1742,7 @@
     "_extract_local_declared_identifiers"
    ],
    "hash": "e0a22f7909d535f614ae65e66f87610ca4a644159873cea406a84262e3c70836",
-   "lineno": 10854
+   "lineno": 10881
   },
   {
    "kind": "FunctionDef",
@@ -1742,7 +1750,7 @@
     "_extract_qa_reference_lines"
    ],
    "hash": "536019ba016ec5ea7118ffcaf60de270083f7447dd770dcdaad2361c6e967ffe",
-   "lineno": 10912
+   "lineno": 10939
   },
   {
    "kind": "FunctionDef",
@@ -1750,7 +1758,7 @@
     "_build_cross_edit_context"
    ],
    "hash": "6533212d78e3fc3b7cddf4bad9f64c1eb810de9142261b5e28081d03a6603123",
-   "lineno": 11100
+   "lineno": 11127
   },
   {
    "kind": "FunctionDef",
@@ -1758,7 +1766,7 @@
     "_augment_windows_with_qa_refs"
    ],
    "hash": "033cc90e420ae6acf795d6e75c2abb58b59fb6bbd98619bff9f296da5beeac7b",
-   "lineno": 11150
+   "lineno": 11177
   },
   {
    "kind": "FunctionDef",
@@ -1766,7 +1774,7 @@
     "_apply_line_targeted_fixes"
    ],
    "hash": "05650a776cb9b29a645292ce26f8018f1d9e9b683d3e23d70264a7c658bcb97a",
-   "lineno": 11295
+   "lineno": 11322
   },
   {
    "kind": "FunctionDef",
@@ -1774,7 +1782,7 @@
     "_outside_old_code"
    ],
    "hash": "eebbb45bba3ed3eac9d890c3e3b77a612816b7a3e60f4db8278a2ac13904fae5",
-   "lineno": 11520
+   "lineno": 11547
   },
   {
    "kind": "FunctionDef",
@@ -1782,7 +1790,7 @@
     "_re_emitted_share"
    ],
    "hash": "0314fc534365d82837ff64e73ac507ed365caa96c6837f1745f8eac2bde5bbf1",
-   "lineno": 11533
+   "lineno": 11560
   },
   {
    "kind": "FunctionDef",
@@ -1790,7 +1798,7 @@
     "_ends_like_symbol"
    ],
    "hash": "65af7662206850c012b7d9edc14e7b2c80520b2136784559ad794abe29f024dd",
-   "lineno": 11551
+   "lineno": 11578
   },
   {
    "kind": "FunctionDef",
@@ -1798,7 +1806,7 @@
     "_new_code_is_whole_symbol"
    ],
    "hash": "a05be4817bb7a6be754b48530a2831e13665f2492e0130e7ae7423e7ba159332",
-   "lineno": 11574
+   "lineno": 11601
   },
   {
    "kind": "Assign",
@@ -1806,7 +1814,7 @@
     "_NON_MARKUP_EXT"
    ],
    "hash": "433f8bad419d4b135334cf555a2afdfdbfaeacbd6224919b465ef091d624fcff",
-   "lineno": 11603
+   "lineno": 11630
   },
   {
    "kind": "FunctionDef",
@@ -1814,7 +1822,7 @@
     "_fragment_reason"
    ],
    "hash": "a6185e4fe111c2a7e6c8d840b5f4b88c6a9709fe1ae6021ba6291fded988d70b",
-   "lineno": 11607
+   "lineno": 11634
   },
   {
    "kind": "FunctionDef",
@@ -1822,7 +1830,7 @@
     "_bracket_balance_reason"
    ],
    "hash": "1e8128a3840848268146b13a094d7168c86247c07c00eb7918c6cfe7ea88cce8",
-   "lineno": 11653
+   "lineno": 11680
   },
   {
    "kind": "FunctionDef",
@@ -1830,7 +1838,7 @@
     "_splice_balance_regression_reason"
    ],
    "hash": "0b53a117eb3ddb41570a93baf937060972ff758170e01f0fce56fe7ef6009c99",
-   "lineno": 11872
+   "lineno": 11899
   },
   {
    "kind": "Assign",
@@ -1838,7 +1846,7 @@
     "_VOID_HTML_TAGS"
    ],
    "hash": "8b240f940c5e2b3abdeeb0d7336f2b81dd62df06336c26aef42ac06d1f4ca6ba",
-   "lineno": 11923
+   "lineno": 11950
   },
   {
    "kind": "FunctionDef",
@@ -1846,7 +1854,7 @@
     "_is_type_generic"
    ],
    "hash": "be234c2d470d43211f4a6e4fd991491a7e1c896f83985a92901cf095852e83e7",
-   "lineno": 11929
+   "lineno": 11956
   },
   {
    "kind": "FunctionDef",
@@ -1854,7 +1862,7 @@
     "_iter_html_jsx_tag_events"
    ],
    "hash": "e16ff049e2cfa3596183b8d5c0575a2290355ab13af7d3dae0e03b2aedf65ab2",
-   "lineno": 11948
+   "lineno": 11975
   },
   {
    "kind": "FunctionDef",
@@ -1862,7 +1870,7 @@
     "_html_jsx_tag_nets"
    ],
    "hash": "68be6b586b3f437212ab59942898a1e7e7a037bc2f506b3e79c6d7f83ff2e32b",
-   "lineno": 11966
+   "lineno": 11993
   },
   {
    "kind": "FunctionDef",
@@ -1870,7 +1878,7 @@
     "_html_jsx_closer_counts"
    ],
    "hash": "78a6e93c94543483057791e02fea0b0a646617a8627c2cf7c0e8294baccc8683",
-   "lineno": 11976
+   "lineno": 12003
   },
   {
    "kind": "FunctionDef",
@@ -1878,7 +1886,7 @@
     "_delimiter_parity_reason"
    ],
    "hash": "64027c91b56c2c233c956a54284ae32c9e08948a9f84fffefd25e1aec78466c6",
-   "lineno": 11984
+   "lineno": 12011
   },
   {
    "kind": "FunctionDef",
@@ -1886,7 +1894,7 @@
     "_superseded_tail_reason"
    ],
    "hash": "e8d3f1f701350464641c319a4c1c228272eb585b1032e990fb55f2c7094a2a7b",
-   "lineno": 12017
+   "lineno": 12044
   },
   {
    "kind": "FunctionDef",
@@ -1894,7 +1902,7 @@
     "_post_splice_structure_reason"
    ],
    "hash": "dccbecc4665509901d48ba6c2f0e53be95e03f44bb1b01dadebffafed3de5273",
-   "lineno": 12086
+   "lineno": 12113
   },
   {
    "kind": "FunctionDef",
@@ -1902,7 +1910,7 @@
     "_finalize_snippet_apply"
    ],
    "hash": "2eea6db852c1232d7a10b2d181f64443f83fc44e8c777076e4fbf49ed322d8ee",
-   "lineno": 12100
+   "lineno": 12127
   },
   {
    "kind": "FunctionDef",
@@ -1910,7 +1918,7 @@
     "_brace_delta_reason"
    ],
    "hash": "82c2ae121470953ca44922f11326aa8118d61ac50e8e657961db1fdf2a78a234",
-   "lineno": 12148
+   "lineno": 12175
   },
   {
    "kind": "FunctionDef",
@@ -1918,7 +1926,7 @@
     "_is_structural_refusal"
    ],
    "hash": "5c565afbb9e6d7ba3106a810b000bef9dbd944cc9dd7c5ef0c6051b2b868131d",
-   "lineno": 12168
+   "lineno": 12195
   },
   {
    "kind": "FunctionDef",
@@ -1926,7 +1934,7 @@
     "snippet_edit_refusal"
    ],
    "hash": "7a9a745f1e457909dfdd3bf277a4e20d31e9bd7014d41dd340043148f09b0097",
-   "lineno": 12174
+   "lineno": 12201
   },
   {
    "kind": "FunctionDef",
@@ -1934,7 +1942,7 @@
     "compose_symbol_edits"
    ],
    "hash": "cbeb483c906d9665ece410be6192ea84233bd19162fba344ec9e1f6711f1cc2a",
-   "lineno": 12190
+   "lineno": 12217
   },
   {
    "kind": "FunctionDef",
@@ -1942,7 +1950,7 @@
     "_apply_file_level_insertion"
    ],
    "hash": "72b06ebcf6713f02247a51f00b8981c6b52cac8d3268d68b1c2faeeca6c1f02b",
-   "lineno": 12217
+   "lineno": 12244
   },
   {
    "kind": "Assign",
@@ -1950,7 +1958,7 @@
     "_TOP_LEVEL_DEF"
    ],
    "hash": "7a1d5bf60063a5d7f32f2649251b771c9e043ad6e73f4f65975ccc599d08b569",
-   "lineno": 12308
+   "lineno": 12335
   },
   {
    "kind": "FunctionDef",
@@ -1958,7 +1966,7 @@
     "_top_level_names"
    ],
    "hash": "0eb0b26eec6315021a1382719d1798575ef5c203edc9a1dd8a20dc58128c7269",
-   "lineno": 12315
+   "lineno": 12342
   },
   {
    "kind": "FunctionDef",
@@ -1966,7 +1974,7 @@
     "_supersede_correction_insertions"
    ],
    "hash": "4e7aeb798a78203e27f922d0827c14874054a5a05684d61934700d08906646cd",
-   "lineno": 12319
+   "lineno": 12346
   },
   {
    "kind": "FunctionDef",
@@ -1974,7 +1982,7 @@
     "_qa_heal_correction_model"
    ],
    "hash": "7e0f99f1a4c01c601ff778c223a1c0fb2f8e67b3beaa45edda1b394f18ce88ec",
-   "lineno": 12528
+   "lineno": 12556
   },
   {
    "kind": "AsyncFunctionDef",
@@ -1982,7 +1990,7 @@
     "_qa_heal_correction_call"
    ],
    "hash": "04f57dc68773fef3f59ed94fab0424c27916c29ad19dc531a2c86b697026cd28",
-   "lineno": 12543
+   "lineno": 12571
   },
   {
    "kind": "AsyncFunctionDef",
@@ -1990,7 +1998,7 @@
     "_retry_truncated_edit"
    ],
    "hash": "4a3b3e8fe655466795f84ec071bd72baf91f8d4a4335392cf318d3a119020af0",
-   "lineno": 12570
+   "lineno": 12598
   },
   {
    "kind": "AsyncFunctionDef",
@@ -1998,7 +2006,7 @@
     "_retry_truncated_newfile"
    ],
    "hash": "911068c5cbbf125576bee013ed8378158d4611f08328c0d96a77a7c4649545fa",
-   "lineno": 12692
+   "lineno": 12720
   },
   {
    "kind": "ClassDef",
@@ -2006,7 +2014,7 @@
     "_PlanSymbolNotFound"
    ],
    "hash": "f1f3a6c69c54ed14527c6abebc9ef561a17d1d2274347dfae1a6d7641649944a",
-   "lineno": 12796
+   "lineno": 12824
   },
   {
    "kind": "ClassDef",
@@ -2014,7 +2022,7 @@
     "_PlanStepTimeout"
    ],
    "hash": "f97ed6737fedd72ee08adb35f1184534268ef82f1759b6c440d41b673aa17754",
-   "lineno": 12800
+   "lineno": 12828
   },
   {
    "kind": "AsyncFunctionDef",
@@ -2022,15 +2030,15 @@
     "_execute_single_new_file"
    ],
    "hash": "28bfa40bb24bf8d92bdf6c967fd4721c9abb5ce3cb2d830b64f1d3c84e970405",
-   "lineno": 12804
+   "lineno": 12832
   },
   {
    "kind": "AsyncFunctionDef",
    "names": [
     "_execute_single_edit"
    ],
-   "hash": "c23de6decc6841b6fe17ae7ebb74f0c08c9f80c6151ebe695d2a4d6b5f856cf0",
-   "lineno": 12884
+   "hash": "62b83286761d7f3a3b87c950ff85e3c3d2279b0a050a0813fca299fff4a34b66",
+   "lineno": 12912
   },
   {
    "kind": "Assign",
@@ -2038,15 +2046,15 @@
     "_PLAN_FOLLOWUP_SYSTEM"
    ],
    "hash": "47991b8284f75c70de5405e3b568a364047b7ddf8baacd25af56334fb36b563c",
-   "lineno": 13274
+   "lineno": 13317
   },
   {
    "kind": "FunctionDef",
    "names": [
     "_followup_raw_to_json"
    ],
-   "hash": "c6070d2d94fb5d8c1cc8d23a7ec91ad9d8fa7b37dcccf4d24d71c67db23aa1fd",
-   "lineno": 13292
+   "hash": "e8652eae5c55a195de5972a1710901897f8296117819e12cdacfe043cd2d0f65",
+   "lineno": 13335
   },
   {
    "kind": "AsyncFunctionDef",
@@ -2054,15 +2062,15 @@
     "_plan_step_followups"
    ],
    "hash": "cc84635b32acd7ec33fae63beceb6f924d8527d1b759388e1e1267ef1de5dee1",
-   "lineno": 13331
+   "lineno": 13379
   },
   {
    "kind": "AsyncFunctionDef",
    "names": [
     "run_natural_pipeline_stream"
    ],
-   "hash": "7b305ce98cf1d8781ba74cbf72e2e5736e4e81eb18cb8a607b0984edaf5db775",
-   "lineno": 13509
+   "hash": "1b8cdbbd286777d8bfc4978155d21dde1fffe946fe317ddc9c2ff17c16e2cc54",
+   "lineno": 13557
   },
   {
    "kind": "Assign",
@@ -2070,7 +2078,7 @@
     "SURGEON_TOOLS_ANTHROPIC"
    ],
    "hash": "c9c98f49bebb3014d4c638218c2fbc7909a6a0cec3e7b7f309775b9024cfba11",
-   "lineno": 27068
+   "lineno": 27141
   },
   {
    "kind": "Assign",
@@ -2078,7 +2086,7 @@
     "SURGEON_TOOLS_OPENAI"
    ],
    "hash": "e3107866b047d323e8146f38bf5f30c5b43eb939c176e6f6fded1cef3b6b6fdf",
-   "lineno": 27118
+   "lineno": 27191
   },
   {
    "kind": "Assign",
@@ -2086,7 +2094,7 @@
     "AGENTIC_TOOLS_V2"
    ],
    "hash": "01fc7ecc0f6a8b63bba1a3ecd1a03885299e96befa2eda4c77b3321a226dfb89",
-   "lineno": 27181
+   "lineno": 27254
   },
   {
    "kind": "Try",
@@ -2095,7 +2103,7 @@
     "_ARCH_SEARCH_TOOLS_EXT"
    ],
    "hash": "29f811d87a956b0634cf69c4177bc2f6ec6b768d40a6a76839bca6002ea07670",
-   "lineno": 27274
+   "lineno": 27347
   },
   {
    "kind": "Assign",
@@ -2103,7 +2111,7 @@
     "AGENTIC_TOOLS_V2"
    ],
    "hash": "911b3563470ffcf0004bb1b6c348d46fcf0e76239a04012e2e3ac130fa3bc223",
-   "lineno": 27280
+   "lineno": 27353
   },
   {
    "kind": "Try",
@@ -2112,7 +2120,7 @@
     "_GH_CTX_TOOLS_EXT"
    ],
    "hash": "b3250553b886ea77604b935d8ef8e528c1f294918e773c11e3a97e3417d42da1",
-   "lineno": 27288
+   "lineno": 27361
   },
   {
    "kind": "Assign",
@@ -2120,7 +2128,7 @@
     "_github_context_tools_flag"
    ],
    "hash": "6482a9a588cf35e6e94f90d7ae603e0da1b4f8af28f57c46f48de6c4e9244367",
-   "lineno": 27294
+   "lineno": 27367
   },
   {
    "kind": "If",
@@ -2128,7 +2136,7 @@
     "AGENTIC_TOOLS_V2"
    ],
    "hash": "e83a13644e7b8880df0e34ede9792ba041e1c9df4ed877ff7efe317ff91727d2",
-   "lineno": 27297
+   "lineno": 27370
   },
   {
    "kind": "Assign",
@@ -2136,7 +2144,7 @@
     "_P12_TOOLS"
    ],
    "hash": "e39fb11d0c2ba7d23f810a95fb7e5ed4ba8c288fe21e51c8008b7b8b6dae89f7",
-   "lineno": 27305
+   "lineno": 27378
   },
   {
    "kind": "Assign",
@@ -2144,7 +2152,7 @@
     "AGENTIC_TOOLS_V2"
    ],
    "hash": "5e95683ade3617354a685efdca2d2e583bb617884e5639a0dadf4c4e46fd0706",
-   "lineno": 27336
+   "lineno": 27409
   },
   {
    "kind": "Assign",
@@ -2152,7 +2160,7 @@
     "_P13_TOOLS"
    ],
    "hash": "b3b199bd835e983e4538ce0a6bfe4802fb27a78ee9c74ec184496024807b01ac",
-   "lineno": 27340
+   "lineno": 27413
   },
   {
    "kind": "Assign",
@@ -2160,7 +2168,7 @@
     "CORRECTION_TOOLS"
    ],
    "hash": "b66c1d808cf4a11181831e595d5970094329109ddb735309ce2b3bae277e8ba2",
-   "lineno": 27344
+   "lineno": 27417
   },
   {
    "kind": "FunctionDef",
@@ -2168,7 +2176,7 @@
     "_anthropic_to_openai_tools"
    ],
    "hash": "0cf2e931a0da1b31c09d474d69bf3b7293c406b2231df8d7f124dbb59f601977",
-   "lineno": 27405
+   "lineno": 27478
   },
   {
    "kind": "Assign",
@@ -2176,7 +2184,7 @@
     "AGENTIC_TOOLS_V2_OPENAI"
    ],
    "hash": "9f624d5de571728fc7abc0f5ebcd291250b1479fb21b0a9d2bd6a0e30e51e1f6",
-   "lineno": 27421
+   "lineno": 27494
   },
   {
    "kind": "Assign",
@@ -2184,7 +2192,7 @@
     "CORRECTION_TOOLS_OPENAI"
    ],
    "hash": "67cb1cfd7583e9d8814df31d0f4b48881f97cf8bec270273a7371185c185d8a2",
-   "lineno": 27424
+   "lineno": 27497
   },
   {
    "kind": "FunctionDef",
@@ -2192,7 +2200,7 @@
     "run_architect"
    ],
    "hash": "9b408a8297fabb89b3fc55fe5cdeb51e6f9f3b7bb1d7b2213fe084b675e19c18",
-   "lineno": 27544
+   "lineno": 27617
   },
   {
    "kind": "FunctionDef",
@@ -2200,7 +2208,7 @@
     "_extract_new_js_code"
    ],
    "hash": "28a95e744e1f85b1cdfcdcd96b433a7986be516e81d4333f734edcf62c2c45d9",
-   "lineno": 27749
+   "lineno": 27822
   },
   {
    "kind": "FunctionDef",
@@ -2208,7 +2216,7 @@
     "_is_script_injection_issue"
    ],
    "hash": "54afa23cdbd363e32fc0bc1f565c553300f355039923aedcd4a26eba8be6479b",
-   "lineno": 27786
+   "lineno": 27859
   },
   {
    "kind": "FunctionDef",
@@ -2216,7 +2224,7 @@
     "_find_script_close_line"
    ],
    "hash": "430e65945defe3966d16fc5d05d6aacad97a10669193acaa2a4528051a73b0e0",
-   "lineno": 27815
+   "lineno": 27888
   },
   {
    "kind": "FunctionDef",
@@ -2224,7 +2232,7 @@
     "_fetch_semantic_context"
    ],
    "hash": "10b545245840833c211b29fb3511677d611709a4b86dbe8f6c4ed1fba8cb6896",
-   "lineno": 27836
+   "lineno": 27909
   },
   {
    "kind": "FunctionDef",
@@ -2232,7 +2240,7 @@
     "run_surgeon"
    ],
    "hash": "30007910fa93b6c3e14d583e331712a0f46fc6e69a0eace5c10c998ab3e3afcf",
-   "lineno": 27977
+   "lineno": 28050
   },
   {
    "kind": "FunctionDef",
@@ -2240,7 +2248,7 @@
     "_build_claude_context"
    ],
    "hash": "289a294b6b5b1fe7456f590a6ec6fa4841bcffcb9c47286258594e9c82a049e2",
-   "lineno": 28844
+   "lineno": 28917
   },
   {
    "kind": "AsyncFunctionDef",
@@ -2248,7 +2256,7 @@
     "analyze_and_plan_stream"
    ],
    "hash": "9814b9ba81d76cc88a23e330befa304176346f123be9a35d24754f52794895c9",
-   "lineno": 28979
+   "lineno": 29052
   },
   {
    "kind": "FunctionDef",
@@ -2256,7 +2264,7 @@
     "analyze_multi_file"
    ],
    "hash": "1f31339dc715c044d14394fe86a4e9e0c8dd787548d2a73af6ce0a313dcbe85f",
-   "lineno": 30166
+   "lineno": 30239
   },
   {
    "kind": "FunctionDef",
@@ -2264,7 +2272,7 @@
     "run_impact_analysis"
    ],
    "hash": "779086f86ecfc35d2f0ef151fcb8dce7ac47aae8123b50d9a939c9b9bebdcc9e",
-   "lineno": 30302
+   "lineno": 30375
   },
   {
    "kind": "FunctionDef",
@@ -2272,7 +2280,7 @@
     "analyze_and_plan"
    ],
    "hash": "860d8494a73aba08ef5a9d24b1c820facc0ba35e3bfdf55c53957659522a4bdc",
-   "lineno": 30365
+   "lineno": 30438
   }
  ],
  "imports": [
@@ -3665,6 +3673,12 @@
   {
    "module": "plan_window",
    "name": "apply_plan_edit_to_content",
+   "asname": null,
+   "level": 1
+  },
+  {
+   "module": "plan_window",
+   "name": "compiler_context",
    "asname": null,
    "level": 1
   },
