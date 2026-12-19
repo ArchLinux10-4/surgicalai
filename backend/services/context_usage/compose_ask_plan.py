@@ -499,6 +499,11 @@ def compose_ask_plan_count_payload(
         result["reason"] = "grok_no_full_request_counter"
         return result
 
+    if gates['ask_plan_tools_enabled'] or gates['claude_web_search']:
+        from services.lookup_budget import budget_note, with_budget, boundary, DEADLINE_S
+        limit = gates['max_rounds']
+        all_messages = with_budget(all_messages, budget_note(
+            0, limit, 0, DEADLINE_S, boundary(0, limit, 0, DEADLINE_S)))
     if _is_claude_model(chat_model):
         _claude_msgs = [m for m in all_messages if m.get("role") != "system"]
         tools = None

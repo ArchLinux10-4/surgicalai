@@ -247,6 +247,7 @@ async def run_grok_ask_plan_native_stream(
     max_rounds: int,
     deadline_s: float,
     lookup_state=None,
+    research_budget=None,
     session_id: str,
     user_id: str,
     dlog: Optional[Callable] = None,
@@ -286,7 +287,8 @@ async def run_grok_ask_plan_native_stream(
     ``False``.
     """
     dlog = dlog or _noop_dlog
-    t0 = time.time()
+    research = research_budget if research_budget is not None else {}
+    t0 = research.setdefault('started', time.time())
 
     _eff_mode = (mode or "ask").strip().lower()
     tools = build_grok_agent_tools(
@@ -361,7 +363,7 @@ async def run_grok_ask_plan_native_stream(
          known_repos=gh_known_repos, tool_count=len(tools),
          max_rounds=max_rounds, deadline_s=deadline_s)
 
-    tool_round = 0
+    tool_round = research.get('used', 0)
     _aws_calls = 0
     _git_calls = 0
     _local_calls = 0
@@ -402,7 +404,7 @@ async def run_grok_ask_plan_native_stream(
     _tracker = _ToolTracker(agent=chat_model, dlog=dlog)
     _end_reason = "incomplete"
     _stream_retries = 0
-    from services.lookup_budget import boundary, instruction, INCOMPLETE
+    from services.lookup_budget import boundary, instruction, INCOMPLETE, budget_note, with_budget
     state = lookup_state if lookup_state is not None else {}
     closing = ''
     try:
@@ -432,9 +434,10 @@ async def run_grok_ask_plan_native_stream(
                 yield _sse({'type': 'progress', 'content':
                             f'Finishing from {tool_round} lookup rounds · checking evidence and gaps…'})
             from services.context_guard import fit_messages as _cg_fit
+            note = budget_note(tool_round, max_rounds, elapsed, deadline_s, closing)
             _cg = _cg_fit(
                 messages, model=chat_model, base_len=_cg_base_len,
-                extra_chars=0, max_output=None,
+                extra_chars=len(note) + 32, max_output=None,
                 result_marker=None, stub_suffix="",
                 where="ask_plan_native", dlog=dlog,
                 session_id=session_id or "", user_id=user_id or "")
@@ -473,8 +476,9 @@ async def run_grok_ask_plan_native_stream(
             elif chat_model.startswith('gpt-'):
                 # The dispatcher executes one context request, not a batch.
                 call_kwargs['parallel_tool_calls'] = False
+            request_messages = with_budget(messages, note)
             dlog("grok_request_built", session_id=session_id, user_id=user_id,
-                 **_req_fields(messages, call_kwargs, model=chat_model,
+                 **_req_fields(request_messages, call_kwargs, model=chat_model,
                                mode=mode, turn=tool_round))
 
             round_text = ""
@@ -492,7 +496,7 @@ async def run_grok_ask_plan_native_stream(
             phase = "create"
             try:
                 stream = chat_create_fn(
-                    client, model=chat_model, messages=messages, **call_kwargs,
+                    client, model=chat_model, messages=request_messages, **call_kwargs,
                 )
                 phase = "stream"
                 async for chunk in aiter_sync(iter_chunks_fn(
@@ -592,6 +596,13 @@ async def run_grok_ask_plan_native_stream(
                      model=chat_model, mode=mode, turn=tool_round,
                      chars=len(reasoning_text), preview=reasoning_text[:400])
 
+            # A slow provider can return a tool call after the full deadline.
+            # Accept a completed answer, but never start another lookup then.
+            if acc.has_calls() and time.time() - t0 - _approval_wait_s(client_inbox) >= deadline_s:
+                state['lookup_end'] = 'incomplete'
+                _end_reason = 'deadline'
+                yield _sse({'type': 'token', 'content': _emit_prose(INCOMPLETE)})
+                break
             if (finish_reason in ('length', 'content_filter', 'max_tokens') or
                     (not acc.has_calls() and not round_text.strip() and tool_round > 0) or
                     (closing and (acc.has_calls() or not round_text.strip()
@@ -957,6 +968,7 @@ async def run_grok_ask_plan_native_stream(
                     }},
                 ]})
             tool_round += 1
+            research['used'] = tool_round
     finally:
         dlog("grok_ask_plan_native_end", session_id=session_id, user_id=user_id,
              model=chat_model, mode=mode, tool_round=tool_round, reason=_end_reason)

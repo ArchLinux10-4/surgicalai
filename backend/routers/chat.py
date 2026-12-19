@@ -2359,6 +2359,7 @@ async def smart_stream(req: dict, request: Request):
                   user_id=current_user_id, mode=_eff_mode,
                   web_search_enabled=_ask_plan_web_search_enabled)
 
+            _research = {}  # One message, including any plan-format recovery.
             _lookup_end = None
 
             def _review_note(note):
@@ -2434,6 +2435,7 @@ async def smart_stream(req: dict, request: Request):
                     session_id=session_id,
                     session_files=session_files,
                     mode=_eff_mode,
+                    research_budget=_research,
                     web_search_enabled=_ask_plan_web_search_enabled,
                     client_inbox=getattr(request.state, "client_inbox", None),
                     steer_inbox=getattr(request.state, "steer_inbox", None),
@@ -2576,6 +2578,7 @@ async def smart_stream(req: dict, request: Request):
                             session_id=session_id,
                             session_files=session_files,
                             mode=_eff_mode,
+                            research_budget=_research,
                             web_search_enabled=_ask_plan_web_search_enabled,
                             client_inbox=getattr(request.state, "client_inbox", None),
                             steer_inbox=getattr(request.state, "steer_inbox", None),
