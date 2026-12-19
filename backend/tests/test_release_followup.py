@@ -179,3 +179,20 @@ def test_unfinished_step_detector():
     assert not f("Merged. Run ./scripts/publish-mac-release.sh yourself.")
     assert not f("All verified.")
     assert not f("")
+
+
+def test_code_question_about_release_code_is_not_a_release_followup():
+    from services.edit_intent import release_followup
+    hist = [{"role": "user", "content": "bump the mac version, open a PR and merge it"},
+            {"role": "assistant", "content": "Edits ready. Apply them, then I will publish and merge."}]
+    for q in ("what does the release_followup function in edit_intent.py do?",
+              "explain how the merge logic works",
+              "how does `git publish` verify the PR?"):
+        assert not release_followup(q, hist, git_tools=True), q
+
+
+def test_whats_next_continues_a_release():
+    from services.edit_intent import release_followup
+    hist = [{"role": "user", "content": "bump the mac version, open a PR and merge it"},
+            {"role": "assistant", "content": "Edits ready. Apply them, then I will publish and merge."}]
+    assert release_followup("what's next?", hist, git_tools=True)
