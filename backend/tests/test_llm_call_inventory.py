@@ -128,6 +128,7 @@ _SDK_PIPELINE = (
 SDK_CALL_SITES: dict[str, str] = {
     "services/usage_meter.py": "inherits: patch code only mentions the classes, makes no calls",
     "services/user_memory.py": "ctx",
+    "services/build_final_review.py": "ctx",
     "services/task_planner.py": "ctx",
     "services/task_runner.py": "ctx",
     "services/grok_second_qa.py": "ctx",

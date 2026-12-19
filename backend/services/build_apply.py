@@ -238,6 +238,12 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
             continue
         lang = str(item.get("language") or "")
         existing = _find_file_row(session_id, fn, "")
+        if verified is not None and existing:
+            # A supervised creation was checked against absence. Never turn
+            # it into an overwrite of a file added while checking.
+            failed.append({"change_id": "", "filename": fn, "symbol": fn,
+                           "code": "verification_stale"})
+            continue
         from services.write_gate import check_write
         held = check_write(fn, existing["content"] if existing else None, content)
         if held:

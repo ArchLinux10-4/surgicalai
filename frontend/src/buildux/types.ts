@@ -67,6 +67,7 @@ export interface BuildRun {
   steps: BuildStep[]
   cards: BuildCard[]
   detail: string
+  fileProgress?: string
   thinking: boolean
   error: string
   serverRun: boolean

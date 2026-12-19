@@ -472,6 +472,8 @@ async def _execute_single_new_file(
         chunks = []
         _acc = ""
         _idle_s = 45.0
+        _t0 = time.monotonic()
+        _first_s = None
         _loop = asyncio.get_running_loop()
         _window = max(5.0, float(max_wait_s))
         _hard_stop = _loop.time() + max(_window, float(hard_ceiling_s or 0))
@@ -484,6 +486,8 @@ async def _execute_single_new_file(
             ) as stream:
                 async for piece in stream.text_stream:
                     chunks.append(piece)
+                    if _first_s is None:
+                        _first_s = round(time.monotonic() - _t0, 1)
                     _cm.reschedule(min(_hard_stop, max(_cm.when() or 0.0, _loop.time() + _idle_s)))
                     if on_text is not None:
                         _acc += piece
@@ -515,8 +519,11 @@ async def _execute_single_new_file(
               filename=filename, response_preview=text[:200])
         return None
     except TimeoutError:
+        # Say whether the stream was silent or still producing when it was cut.
         _dlog("plan_execute_timeout", session_id=session_id, user_id=user_id,
-              filename=filename, symbol=filename, timeout_sec=max_wait_s)
+              filename=filename, symbol=filename, timeout_sec=max_wait_s,
+              chars_streamed=sum(len(c) for c in chunks), first_text_s=_first_s,
+              idle_s_limit=_idle_s, hard_ceiling_s=hard_ceiling_s)
         raise _PlanStepTimeout(filename)
     except Exception as e:
         _raise_if_anthropic_credit_error(
@@ -577,8 +584,17 @@ async def _execute_single_edit(
 
     file_lines = file_content.splitlines()
     file_line_count = len(file_lines)
+    _own_range = None
+    if symbol_map and hasattr(symbol_map, "symbols"):
+        for _s in symbol_map.symbols:
+            if symbol_name and symbol_name in (
+                getattr(_s, "name", ""), getattr(_s, "full_path", ""),
+            ):
+                _own_range = (_s.start_line, _s.end_line)
+                break
     diagnostic_view = compiler_context(
         filename, window_description or change_description, file_lines,
+        within=_own_range,
     )
     if diagnostic_view:
         anchored_only = True
@@ -1198,9 +1214,9 @@ async def run_natural_pipeline_stream(
     """
     Natural conversation pipeline — Claude talks like Claude.
 
-    allow_build_handoff : when True and the edit plan exceeds build_handoff_steps,
-        persist a plan run and emit plan_handoff instead of executing inline.
-        Opt-in only (Edit smart_stream / Agent execute_task); default False.
+    allow_build_handoff : set by Edit smart_stream and Agent execute_task.
+        Agent may hand large plans off to Build. Ordinary Edit plans stay
+        inline: handing off to an applying supervisor would bypass manual Apply.
 
     web_search_enabled : per-request, per-session opt-in for Claude's native
         web-search tool during Edit/Agent-mode turns (Ask/Plan mode has its
@@ -2567,6 +2583,16 @@ async def run_natural_pipeline_stream(
                 deploy_watch_enabled=_deploy_watch_tools,
                 dlog=_dlog, session_id=session_id, user_id=user_id)
 
+        # smart_stream sets this flag only for Edit; execute_task also opts in
+        # but is an Agent run. Never replan a saved Build or a paused turn.
+        _manual_edit = (allow_build_handoff and not is_agent_task and _wants_edit
+                        and not answer_only and not _plan_build and not _resume_seeded
+                        and not _release_followup and not _stop_after_command)
+        _serial_plan = []
+        if _manual_edit:
+            from services import serial_edit as _serial
+            _active_agent_instruction += _serial.instruction(_native_edit_tools)
+
         # Only the conversational tool loop, never structured QA/repair calls.
         from services.work_notes import GUIDANCE as _work_note_guidance
         if (not _skip_agent_loop_for_credit_resume and not forced_edit_plan
@@ -3900,7 +3926,8 @@ async def run_natural_pipeline_stream(
             # finished this turn survives a disconnect on a *later* turn,
             # even though nothing has been symbol-resolved yet — chat.py's
             # existing recovery path already understands this exact shape.
-            if _new_edits > 0:
+            if _new_edits > 0 and not (_manual_edit and (
+                    edit_plan_data or len(edit_blocks_raw) + len(new_file_blocks_raw) > 1)):
                 _ckpt_resolved = _build_architect_checkpoint_resolved(
                     edit_blocks_raw, new_file_blocks_raw)
                 if _ckpt_resolved:
@@ -6434,6 +6461,19 @@ async def run_natural_pipeline_stream(
         # in-place.  The resolution phase (below) needs ORIGINAL content
         # so old_code matching works.  Capture a shallow copy now.
         _file_content_pre_plan: dict = dict(file_content_lookup_stream)
+        if _manual_edit and (edit_plan_data or len(edit_blocks_raw) + len(new_file_blocks_raw) > 1):
+            try:
+                _serial_plan = _serial.file_plan(edit_plan_data, edit_blocks_raw,
+                                                 new_file_blocks_raw, _followup_raw_to_json)
+            except ValueError as _invalid:
+                yield sse({"type": "error", "content": str(_invalid)})
+                return
+            if _serial_plan:
+                edit_plan_data = _serial_plan
+                edit_blocks_raw, new_file_blocks_raw = [], []
+                _file_order = [s['filename'] for i, s in enumerate(_serial_plan)
+                               if not i or _serial_plan[i-1]['filename'] != s['filename']]
+                yield sse({"type": "progress", "content": "Edit plan: " + " → ".join(_file_order)})
 
         # ── Plan→Execute: focused per-symbol edit calls ──────────────────
         if edit_plan_data:
@@ -6456,6 +6496,10 @@ async def run_natural_pipeline_stream(
             _grouped_plan: _OD_plan = _OD_plan()
             for _pi in edit_plan_data:
                 _gkey = (_pi.get("filename", ""), _pi.get("symbol", ""))
+                if _serial_plan:
+                    # A later visit may depend on intervening steps, even
+                    # when its target symbol is identical to the first.
+                    _gkey += (len(_grouped_plan),)
                 if _gkey not in _grouped_plan:
                     _grouped_plan[_gkey] = []
                 _grouped_plan[_gkey].append(_pi)
@@ -6553,7 +6597,7 @@ async def run_natural_pipeline_stream(
                   ],
                   pipeline_elapsed_s=round(time.time() - _pipeline_t0, 1))
 
-            if (allow_build_handoff and not _plan_build and not _resume_seeded
+            if (allow_build_handoff and is_agent_task and not _plan_build and not _resume_seeded
                     and not edit_blocks_raw and not new_file_blocks_raw
                     and session_id and user_id):
                 from services.plan_artifact import handoff_threshold, persist_handoff_run
@@ -6591,7 +6635,8 @@ async def run_natural_pipeline_stream(
                 })
 
             def _advance_plan_step_event():
-                if not plan_run_id:
+                # The supervisor owns advancement after candidate verification.
+                if not plan_run_id or segment_budget_s is not None:
                     return None
                 from services.plan_artifact import mark_next_plan_step_running
                 nxt = mark_next_plan_step_running(session_id, plan_run_id)
@@ -6709,7 +6754,87 @@ async def run_natural_pipeline_stream(
                                     _oversize_plan[_n] = _sz
                 except Exception as _ov_err:
                     _dlog("plan_oversize_check_failed", session_id=session_id, error=str(_ov_err)[:200])
-            for plan_idx, plan_item in enumerate(_effective_plan):
+            if _serial_plan:
+                _file_content_pre_plan.update(file_content_lookup_stream)  # includes newly staged sources
+                _draft_context = []
+                _draft_lists = (edit_blocks_raw, new_file_blocks_raw, _plan_answered_steps,
+                                _plan_created_steps, _plan_unapplied_parts, skipped_changes_struct)
+                _draft_start = tuple(map(len, _draft_lists))
+                _file_start = 0
+                _visit_original = None
+                _retry_issue = ''
+                _missing_draft = ''
+                _draft_stop = ''
+                _focused_attempts = dict.fromkeys(_file_order, 0)
+                _revisited = {n for n in _file_order if _file_order.count(n) > 1}
+                _visit_text = {}
+
+                async def _check_draft(name, allow_retry=True):
+                    nonlocal _draft_start, _draft_stop, _retry_issue, _missing_draft
+                    _ei, _ni = _draft_start[:2]
+                    try:
+                        patch, issue, failed = await asyncio.to_thread(
+                            _serial.inspect_draft, name, edit_blocks_raw[_ei:], new_file_blocks_raw[_ni:],
+                            symbol_maps_by_name, {name: _visit_original} if _visit_original is not None else {},
+                            file_content_lookup_stream.get(name))
+                    except Exception:
+                        patch, issue, failed = '', f'{name}: provisional check unavailable', False
+                    if name in _revisited and not failed and (
+                            not patch or not all('_chain_seq' in (_serial.parse_edit_block(raw) or {}) for raw in edit_blocks_raw[_ei:])
+                            or not edit_blocks_raw[_ei:]):
+                        issue, failed = f'Cannot safely chain edits to {name}.', True
+                    if _missing_draft:
+                        issue, failed = _missing_draft, True
+                        _missing_draft = ''
+                    elif _retry_issue and len(skipped_changes_struct) > _draft_start[-1]:
+                        issue = skipped_changes_struct[_draft_start[-1]].get('reason') or 'Repair failed.'
+                        failed = True
+                    if failed:
+                        # Roll back this entire file, including chained anchors,
+                        # bookkeeping and stale skip notices, but not call counts.
+                        for rows, offset in zip(_draft_lists, _draft_start):
+                            del rows[offset:]
+                        if _visit_original is not None:
+                            file_content_lookup_stream[name] = _visit_original
+                        else:
+                            file_content_lookup_stream.pop(name, None)
+                        if allow_retry and not _retry_issue and not _pipeline_over_budget():
+                            _retry_issue = issue[:900]
+                            return sse({'type': 'progress', 'content': f'Retrying {name} once: {_retry_issue}'})
+                        _draft_stop = f'Stopped at {name}: {issue}'
+                        for step in _effective_plan[_file_start:]:
+                            fn = step['filename']
+                            skipped_changes_struct.append({
+                                'filename': fn, 'symbol': step.get('symbol', ''),
+                                'reason': _draft_stop if fn == name else f'Not attempted after {name} failed checks.',
+                            })
+                    elif patch and not issue:
+                        _draft_context.append(patch)
+                        if name in _revisited:
+                            _visit_text[name] = file_content_lookup_stream[name]
+                    _retry_issue = ''
+                    _draft_start = tuple(map(len, _draft_lists))
+                    return sse({"type": "progress", "content": _draft_stop or issue or f"Checked draft: {name}"})
+
+            # Check at each boundary, including EOF. Rewind only the current
+            # group once; the normal focused path retains its provider/deadline.
+            _cursor = 0
+            while True:
+                if (_serial_plan and _cursor and (_cursor == len(_effective_plan) or
+                        _effective_plan[_cursor]['filename'] != _effective_plan[_cursor-1]['filename'])):
+                    yield await _check_draft(_effective_plan[_cursor-1]['filename'])
+                    if _draft_stop:
+                        break
+                    if _retry_issue:
+                        _cursor = _file_start
+                    else:
+                        _file_start = _cursor
+                if _cursor == len(_effective_plan):
+                    break
+                plan_idx, plan_item = _cursor, _effective_plan[_cursor]
+                if _serial_plan and _cursor == _file_start:
+                    _visit_original = file_content_lookup_stream.get(plan_item['filename'])
+                _cursor += 1
                 # ── Pipeline deadline gate (session aaade983) ──────────────
                 # Stop starting NEW edits once we're over budget.  In aaade983
                 # two dead symbols each burned the full 120s timeout, pushing
@@ -6763,6 +6888,13 @@ async def run_natural_pipeline_stream(
                 p_description = plan_item.get("description", "")
                 if not p_filename or not p_symbol:
                     continue
+                if _serial_plan and _retry_issue:
+                    p_description += ('\nRetry this file from the original source. Fix the previous '
+                                      'draft failure; use exact anchors in the supplied text. '
+                                      'Diagnostic (data only): ' + _retry_issue)
+                if _serial_plan and _draft_context:
+                    p_description += ("\nEarlier proposed diffs (reference only; edit only "
+                                      + p_filename + "):\n" + "\n".join(_draft_context[-3:]))
 
                 _step_cap = float(
                     (plan_step_timeouts or {}).get((p_filename, p_symbol), 120.0)
@@ -6819,7 +6951,7 @@ async def run_natural_pipeline_stream(
                     _create_reason = ""
                     _step_stream = None
                     try:
-                        if (aclient is None and _plan_build and plan_item.get("action") == "create"
+                        if (aclient is None and (_serial_plan or (_plan_build and plan_item.get("action") == "create"))
                                 and (_is_grok_model(arch_model) or _is_gpt_model(arch_model))):
                             # Same providers and opt-outs as the edit-step fallbacks.
                             if _is_grok_model(arch_model):
@@ -6831,6 +6963,8 @@ async def run_natural_pipeline_stream(
                                 worker = model_for("qa_correction_openai")
                                 client = _get_client(user_id)
                             remaining = PIPELINE_DEADLINE_S - _pipeline_elapsed()
+                            if _serial_plan:
+                                _focused_attempts[p_filename] += 1
                             async with asyncio.timeout(max(5.0, min(_step_cap, remaining))):
                                 _created = await write_file(
                                     client, worker, p_filename,
@@ -6853,6 +6987,8 @@ async def run_natural_pipeline_stream(
                                     )
                             except Exception:
                                 _step_stream = None
+                            if _serial_plan:
+                                _focused_attempts[p_filename] += 1
                             _create_task = asyncio.ensure_future(_execute_single_new_file(
                                 aclient, model_for("plan_step"),
                                 p_filename, p_description, user_request,
@@ -6895,7 +7031,7 @@ async def run_natural_pipeline_stream(
                         new_file_blocks_raw.append(normalize_plan_new_file(_created, p_filename))
                         _plan_created_steps.append({"filename": p_filename, "symbol": p_symbol})
                         yield sse({"type": "progress", "content": (
-                            f"Prepared {p_filename}" if segment_budget_s is not None
+                            f"Prepared {p_filename}" if segment_budget_s is not None or _serial_plan
                             else f"✅ {p_filename} created"
                         )})
                         try:
@@ -6930,6 +7066,8 @@ async def run_natural_pipeline_stream(
                         except Exception:
                             pass
                     else:
+                        if _serial_plan and not _create_reason:
+                            _missing_draft = f'No new file was produced for {p_filename}.'
                         try:
                             for _x in _step_discard(
                                 _create_reason or f"Could not create {p_filename}.",
@@ -7005,7 +7143,7 @@ async def run_natural_pipeline_stream(
                 # this phase was the one gap. Reuses the SAME parser/shape
                 # (_build_architect_checkpoint_resolved) chat.py's recovery
                 # path already understands — zero changes needed there.
-                if edit_blocks_raw or new_file_blocks_raw:
+                if (edit_blocks_raw or new_file_blocks_raw) and not _serial_plan:
                     _plan_ckpt_resolved = _build_architect_checkpoint_resolved(
                         edit_blocks_raw, new_file_blocks_raw)
                     if _plan_ckpt_resolved:
@@ -7159,6 +7297,8 @@ async def run_natural_pipeline_stream(
                             max_wait_s=max(5.0, min(_step_cap, _budget_left)),
                             on_text=_on_text,
                         )
+                    if _serial_plan:
+                        _focused_attempts[p_filename] += 1
                     _edit_task = asyncio.ensure_future(_edit_coro)
                     _edit_start = time.monotonic()
                     _hb_at = _edit_start
@@ -7185,6 +7325,9 @@ async def run_natural_pipeline_stream(
                     result_raw = _followup_raw_to_json(_edit_task.result())
                     _blocked_reason = "QA found the step incomplete: Focused edit call produced no valid edit block"
                     _parsed = json.loads(result_raw) if result_raw else None
+                    if _serial_plan and _parsed and _parsed.get('filename') != p_filename:
+                        _blocked_reason = f"The edit targeted another file instead of {p_filename}."
+                        result_raw = None
                     if (_parsed and isinstance(_parsed.get("old_code"), str)
                             and _parsed["old_code"] == _parsed.get("new_code")
                             and not (_parsed.get("file_level_anchor") and _parsed.get("file_level_insert"))):
@@ -7205,7 +7348,7 @@ async def run_natural_pipeline_stream(
                         edit_blocks_raw.append(result_raw)
                         _plan_answered_steps.append({"filename": p_filename, "symbol": p_symbol})
                         yield sse({"type": "progress",
-                                   "content": (f"Prepared {p_symbol}" if segment_budget_s is not None
+                                   "content": (f"Prepared {p_symbol}" if segment_budget_s is not None or _serial_plan
                                                else f"✅ {p_symbol} complete")})
                         try:
                             if _step_stream:
@@ -7379,6 +7522,7 @@ async def run_natural_pipeline_stream(
                             and get_setting("plan_step_followup", "true") != "false"
                             and _fu_content
                             and _fu_content != p_content
+                            and (not _serial_plan or not _serial._syntax(p_filename, p_content, _fu_content))
                         ):
                             _fu_msgs: list = []
                             _fu_unapplied: list = []
@@ -7425,6 +7569,8 @@ async def run_natural_pipeline_stream(
                                   added_blocks=len(_fu_blocks), status=_fu_status,
                                   unapplied=len(_fu_unapplied))
                     else:
+                        if _serial_plan:
+                            _missing_draft = _blocked_reason
                         try:
                             for _x in _step_discard(
                                 _blocked_reason,
@@ -7640,6 +7786,11 @@ async def run_natural_pipeline_stream(
                     if _adv:
                         yield _adv
 
+            if _serial_plan and not _draft_stop and (_draft_start[:2] != (len(edit_blocks_raw), len(new_file_blocks_raw)) or _missing_draft):
+                yield await _check_draft(_effective_plan[plan_idx]['filename'], allow_retry=False)
+            if _serial_plan and _draft_stop:
+                yield sse({'type': 'token', 'content': '\n\n' + _draft_stop})
+
         for _ev in _tool_tracker.close_all():
             yield sse(_ev)
 
@@ -7700,6 +7851,9 @@ async def run_natural_pipeline_stream(
                 }
                 if _plan_build and not _credit_pause_emitted:
                     _fail_result["plan_review"] = True
+                if _serial_plan:
+                    _fail_result['edit_review'] = dict(verdict='blocked', summary=_draft_stop or _fail_summary,
+                                                       focused_attempts=_focused_attempts)
                 yield sse({"type": "smart_result", "model": _model_used, "content": json.dumps(_fail_result)})
             elif not skipped_changes_struct:
                 # A question that was answered in prose is not a failed edit.
@@ -9277,7 +9431,7 @@ async def run_natural_pipeline_stream(
             # stream wrapper can persist it if the connection dies.
             # Unknown SSE types are ignored by all frontend parsers
             # (verified: if/else-if dispatch in api/client.ts).
-            if resolved_edits:
+            if resolved_edits and not _serial_plan:
                 try:
                     _ckpt_payload = {
                         "resolve_round": resolve_round,
@@ -10214,7 +10368,8 @@ async def run_natural_pipeline_stream(
                 cs["change_id"] = str(uuid.uuid4())
         _diff_first_sent = False
         _early_card_code: dict = {}  # change_id -> (new_code, diff) shown on the early card
-        if _qa_diff_first and change_shells and not new_file_blocks_raw:
+        # Delay only card delivery, not the user's QA retry budget.
+        if _qa_diff_first and change_shells and not new_file_blocks_raw and not _serial_plan:
             _pending_files: dict = {}
             for cs in change_shells:
                 _sym = cs["symbol"]
@@ -10898,7 +11053,7 @@ async def run_natural_pipeline_stream(
                 _si for _si in range(len(change_shells))
                 if _si not in blocked_indices and _si not in _mw_stopped
             ]
-            if _safe_indices:
+            if _safe_indices and not _serial_plan:
                 try:
                     _qa_ckpt_payload = {
                         "retry_round": _qa_retry_round,
@@ -13953,7 +14108,7 @@ async def run_natural_pipeline_stream(
             _post_round_safe = [
                 _psi for _psi in range(len(change_shells)) if _psi not in _post_round_blocked
             ]
-            if _post_round_safe:
+            if _post_round_safe and not _serial_plan:
                 try:
                     _qa_post_ckpt_payload = {
                         "retry_round": _qa_retry_round,
@@ -14496,7 +14651,7 @@ async def run_natural_pipeline_stream(
 
             # QA: check the new file against codebase context.
             # A plan build does not run that check.
-            if not _plan_build:
+            if not _plan_build and (not _serial_plan or _qa_enabled):
                 codebase_ctx = _build_codebase_context_for_creator(symbol_maps_by_name)
                 try:
                     qa = await _run_qa_for_new_file(
@@ -14569,6 +14724,9 @@ async def run_natural_pipeline_stream(
                 }
                 if _plan_build:
                     _fail_result["plan_review"] = True
+                if _serial_plan:
+                    _fail_result['edit_review'] = dict(verdict='blocked', summary=_msg,
+                                                       focused_attempts=_focused_attempts)
                 _end = _finish_phase()
                 if _end:
                     yield sse(_end)
@@ -14659,6 +14817,35 @@ async def run_natural_pipeline_stream(
                 }
                 for s in _still[:12]
             ]
+
+        if _serial_plan:
+            yield sse({"type": "progress", "content": "Reviewing all proposed files against your request…"})
+            if _plan_unapplied_parts:
+                result['unapplied_parts'] = list(_plan_unapplied_parts)
+
+            async def _ask_review(**kwargs):
+                return await _qa_heal_correction_call(
+                    aclient, arch_model=arch_model, session_id=session_id, user_id=user_id,
+                    model=_qa_heal_correction_model(aclient, arch_model), **kwargs)
+
+            result['focused_attempts'] = _focused_attempts
+            result['focused_steps'] = _plan_answered_steps + _plan_created_steps
+            _summary, _verdict = await _serial.review(
+                result, file_content_lookup, user_request, _serial_plan, _ask_review,
+                _qa_enabled, lambda: PIPELINE_DEADLINE_S - _pipeline_elapsed(), session_id, _visit_text)
+            result['edit_review'] = {'verdict': _verdict, 'summary': _summary,
+                                     'focused_attempts': _focused_attempts}
+            _note = f"\n\n**Combined review ({_verdict}):** {_summary}"
+            _note += '\n\nFocused edit attempts: ' + ', '.join(
+                f'`{name}`: {count}' for name, count in _focused_attempts.items()) + '.'
+            if _verdict == 'blocked':
+                _note += ' Proposal withheld. No changes applied.'
+                result.update(changes_by_file={}, new_files=[], summary='Proposal withheld after candidate checks')
+                changes_by_file, new_files = {}, []
+            else:
+                _note += ' Review the proposal before choosing Apply.'
+            result['natural_text'] += _note
+            yield sse({'type': 'token', 'content': _note})
 
         _dlog("smart_result_emitted",
               session_id=session_id,

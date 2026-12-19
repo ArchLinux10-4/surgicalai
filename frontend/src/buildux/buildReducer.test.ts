@@ -245,13 +245,42 @@ describe('build reducer', () => {
     assert.equal(runs.b.title, 'B')
   })
 
-  it('build_segment updates detail without finalizing the run', () => {
+  it('keeps supervisor progress through noisy file attempts and final review', () => {
+    const start = ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'plan', runId: 'r' } })
+    const send = (chunk: Record<string, unknown>) => ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 1, chunk })
+    const progress = (content: string) => send({ type: 'progress', build_file: true, content })
+    const first = 'File 1/3 · a.py · attempt 1 · preparing edits'
+    const retry = 'File 1/3 · a.py · attempt 2 · preparing edits'
+    const final = 'Final review · 3 saved files against 5 steps · 10s'
+    const events = [start, progress(first)]
+    assert.equal(fold(events).s.visible, true)
+    events.push(send({ type: 'edit_live', op: 'open', id: 'le_1_1' }), send({ type: 'smart_result' }),
+      progress(retry), send({ type: 'plan_updated', phase: 'implementing' }),
+      send({ type: 'build_segment', segment: 2 }), send({ type: 'edit_live', op: 'open', id: 'le_1_1' }),
+      send({ type: 'build_steps', steps: [{ id: 0, filename: 'a.py' }] }), send({ type: 'progress', content: 'Reading context' }))
+    const mid = fold(events).s
+    assert.equal(mid.fileProgress, retry)
+    assert.equal(mid.startedAt, 1)
+    assert.equal(mid.cards.length, 1)
+    assert.equal(cardsVisible(mid, mid.cards[0]), true)
+    events.push(progress(final), send({ type: 'thinking_start' }), send({ type: 'task_progress', content: 'Working' }))
+    assert.equal(fold(events).s.fileProgress, final)
+    for (const terminal of [send({ type: 'plan_coverage', coverage: { ok: true } }), send({ type: 'error' }),
+      send({ type: 'plan_failed' }), ev({ type: 'end', reason: 'aborted', sessionId: 's', now: 4, streamSeq: 1 }),
+      ev({ type: 'end', reason: 'done', sessionId: 's', now: 4, streamSeq: 1 })]) {
+      assert.equal(fold([...events, terminal, progress(first)]).s.fileProgress, undefined)
+    }
+    assert.equal(fold([...events, send({ type: 'done' })]).s.fileProgress, undefined)
+  })
+
+  it('build_segment retires local steps without finalizing the run', () => {
     const mid = fold([
       ev({ type: 'start', sessionId: 's', now: 1, streamSeq: 1, meta: { kind: 'plan', runId: 'r' }, planTitle: 'Plan' }),
       ev({ type: 'chunk', sessionId: 's', now: 2, streamSeq: 1, chunk: { type: 'build_steps', steps: [{ id: 0, filename: 'a.py', symbol: 'run', merged: 1 }] } }),
       ev({ type: 'chunk', sessionId: 's', now: 3, streamSeq: 1, chunk: { type: 'build_segment', segment: 2, remaining: 4 } }),
     ])
-    assert.match(mid.s.detail, /Segment 2/)
+    assert.match(mid.s.detail, /file attempt/)
+    assert.deepEqual(mid.s.steps, [])
     assert.notEqual(mid.s.status, 'done')
     assert.notEqual(mid.s.status, 'failed')
   })

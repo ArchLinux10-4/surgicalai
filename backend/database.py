@@ -403,6 +403,17 @@ def _ensure_session_files_indexes(executor):
         print(f"[db] idx_session_files_session_filename skipped: {e}")
 
 
+_BUILD_JOURNAL_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS build_journal (
+        session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL,
+        identity_hash TEXT NOT NULL,
+        snapshot TEXT NOT NULL,
+        PRIMARY KEY (session_id, run_id)
+    )
+"""
+
+
 def init_db():
     if USE_POSTGRES:
         _init_postgres()
@@ -581,6 +592,14 @@ def _init_sqlite():
         ON session_file_versions(file_id, created_at)
     """)
     _ensure_session_files_indexes(cur)
+    cur.execute(_BUILD_JOURNAL_SCHEMA)
+    # SQLite foreign key enforcement is connection-local and normally off.
+    cur.execute("""
+        CREATE TRIGGER IF NOT EXISTS delete_session_build_journal
+        AFTER DELETE ON chat_sessions BEGIN
+            DELETE FROM build_journal WHERE session_id = OLD.id;
+        END
+    """)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS user_api_keys (
             id TEXT PRIMARY KEY,
@@ -1062,6 +1081,7 @@ def _init_postgres():
             ON session_file_versions(file_id, created_at)
         """)
         _ensure_session_files_indexes(conn)
+        conn.execute(_BUILD_JOURNAL_SCHEMA)
         # user_api_keys — encrypted API keys per user
         conn.execute("""
             CREATE TABLE IF NOT EXISTS user_api_keys (

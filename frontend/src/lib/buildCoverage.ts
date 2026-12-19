@@ -1,5 +1,7 @@
 type Item = { filename?: string; symbol?: string; reason?: string; status?: string; result_summary?: string }
 
+export const BUILD_STOP_REQUESTED = 'Stop requested. Waiting for the build to finish…'
+
 /** 'done' closes the transport. Only positive, consistent coverage establishes
  * completion. A cancelled task can be absent from the server's pending list. */
 export function buildCoverage(event: Record<string, any>) {

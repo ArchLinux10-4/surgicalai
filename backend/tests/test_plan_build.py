@@ -113,10 +113,12 @@ def test_edit_build_the_plan_passes_full_plan(plan_db, monkeypatch):
     calls, body = _stream(monkeypatch, sid, "build the plan")
     kwargs = calls["kwargs"]
     steps = kwargs["forced_edit_plan"]
-    assert [(s["filename"], s["symbol"]) for s in steps] == [
-        ("a.py", "alpha"),
-        ("b.py", "beta"),
-    ]
+    # The empty first response cannot authorize advancing to beta, but
+    # the focused provider must still see the complete saved plan.
+    assert [(s["filename"], s["symbol"]) for s in steps] == [("a.py", "alpha")]
+    assert text.strip() in kwargs["user_request"]
+    assert '"symbol": "beta"' in kwargs["user_request"]
+    assert 'Current file only: a.py' in kwargs["user_request"]
     assert kwargs["plan_run_id"] == ev["run_id"]
     assert len(kwargs["user_request"]) > 4000
     assert "A" * 4000 in kwargs["user_request"]

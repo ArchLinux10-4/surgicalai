@@ -883,6 +883,7 @@ export const api = {
       }
       const controller = attachSteer(new AbortController(), () => sendToServer)
       let tap = tapStreamStart(data.session_id, { kind: 'smart', mode: data.mode, message: data.message }, controller.signal)
+      let observingBuild = false
       const tokens: string[] = []
       const turn = turnGuard(controller.signal)
       const fail = (message: string) => {
@@ -915,9 +916,12 @@ export const api = {
         } catch {
           return
         }
-        if (chunk.type === 'build_segment') {
+        // A chat request can hand off to the same background supervisor as
+        // the Build button. Switch once, not once per file or retry.
+        if (!observingBuild && chunk.type === 'progress' && chunk.build_file === true) {
+          observingBuild = true
           tap.end('done')
-          tap = tapStreamStart(data.session_id, { kind: 'smart', mode: data.mode, message: data.message }, controller.signal)
+          tap = tapStreamStart(data.session_id, { kind: 'plan' }, controller.signal)
         }
         tap.chunk(chunk)
         if (chunk.type === 'qa_progress') turn.progress()
@@ -1178,17 +1182,13 @@ export const api = {
       after = 0,
     ): AbortController => {
       const controller = new AbortController()
-      let tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
+      const tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
       let doneCalled = false
       let lastBseq = after
       const fireDone = () => { if (!doneCalled) { doneCalled = true; tap.end('done'); onDone() } }
 
       const processChunk = (chunk: any) => {
         if (typeof chunk?.bseq === 'number') lastBseq = chunk.bseq
-        if (chunk.type === 'build_segment') {
-          tap.end('done')
-          tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
-        }
         tap.chunk(chunk)
         if (chunk.type === 'done') fireDone()
         else if (chunk.type === 'error') onError(String(chunk.content || 'Build error'))
@@ -1254,17 +1254,13 @@ export const api = {
       onToolActivity?: (ev: ToolActivityEvent) => void,
     ): AbortController => {
       const controller = new AbortController()
-      let tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
+      const tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
       let doneCalled = false
       let lastBseq = 0
       const fireDone = () => { if (!doneCalled) { doneCalled = true; tap.end('done'); onDone() } }
 
       const processChunk = (chunk: any) => {
         if (typeof chunk?.bseq === 'number') lastBseq = chunk.bseq
-        if (chunk.type === 'build_segment') {
-          tap.end('done')
-          tap = tapStreamStart(sessionId, { kind: 'plan', runId }, controller.signal)
-        }
         tap.chunk(chunk)
         if (chunk.type === 'progress') onProgress(chunk.content)
         else if (chunk.type === 'smart_result') {

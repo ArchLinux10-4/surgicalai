@@ -16,20 +16,33 @@ from test_release_followup import _go, _text_events
 
 def test_retry_preserves_unrelated_python_and_only_generates_bad_file(project, monkeypatch):
     root, sid, rid = project
-    create_tasks(sid, rid, [{'title': 'Helper', 'detail': 'Create helper', 'source': 'plan',
+    from database import get_db_ctx
+    [helper] = create_tasks(sid, rid, [{'title': 'Helper', 'detail': 'Create helper', 'source': 'plan',
                              'kind': 'create', 'filename': 'helper.py', 'symbol': 'helper.py'}])
+    # create_tasks restarts seq at zero on each call; give helper its own slot.
+    with get_db_ctx() as db:
+        db.execute('UPDATE agent_tasks SET seq = -1 WHERE id = ?', (helper['id'],))
+        db.commit()
     calls = []
 
     async def generate(**kw):
-        requested = {s['filename'] for s in kw['forced_edit_plan']}
+        [requested] = [s['filename'] for s in kw['forced_edit_plan']]
         calls.append(requested)
-        assert not (root / 'helper.py').exists() and not (root / 'poll.ts').exists()
-        new = 'export const panel: number = ' + ('false' if len(calls) == 1 else '2')
+        if len(calls) == 1:
+            assert not (root / 'helper.py').exists() and not (root / 'poll.ts').exists()
+        elif requested == 'poll.ts':
+            assert (root / 'helper.py').read_text() == 'def title(): return 1\n'
+            assert not (root / 'poll.ts').exists()
+        else:
+            # The files that verified clean were written; only panel.ts is retried.
+            assert (root / 'helper.py').exists() and (root / 'poll.ts').exists()
+            assert 'false' not in (root / 'panel.ts').read_text()
+        new = 'export const panel: number = ' + ('false' if calls.count('panel.ts') == 1 else '2')
         result = {'changes_by_file': {'panel.ts': {'changes': [
-            _change('panel', 'panel', 'export const panel = 1', new)]}},
+            _change('panel', 'panel', 'export const panel = 1', new)]}} if requested == 'panel.ts' else {},
             'new_files': [{'filename': fn, 'content': text} for fn, text in
                           [('helper.py', 'def title(): return 1\n'), ('poll.ts', 'export const poll = 1\n')]
-                          if fn in requested]}
+                          if fn == requested]}
         yield 'data: ' + json.dumps({'type': 'smart_result', 'content': json.dumps(result)})
 
     monkeypatch.setattr('services.pipeline.run_natural_pipeline_stream', generate)
@@ -40,8 +53,10 @@ def test_retry_preserves_unrelated_python_and_only_generates_bad_file(project, m
 
     events = asyncio.run(run())
     assert not [e for e in events if e['type'] == 'error'], events
-    assert calls == [{'panel.ts', 'poll.ts', 'helper.py'}, {'panel.ts'}]
+    assert calls == ['helper.py', 'poll.ts', 'panel.ts', 'panel.ts']
     assert (root / 'helper.py').read_text() == 'def title(): return 1\n'
+    assert (root / 'poll.ts').read_text() == 'export const poll = 1\n'
+    assert (root / 'panel.ts').read_text().strip() == 'export const panel: number = 2'
     assert all(t['status'] == 'done' for t in list_tasks(sid, rid))
     assert sup.get_run(rid).attempts == {('panel.ts', 'panel'): 1}
 

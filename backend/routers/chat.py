@@ -2958,6 +2958,14 @@ async def smart_stream(req: dict, request: Request):
                                 async for _b_chunk in tail(_built["run_id"], 0):
                                     yield _b_chunk
                                 return
+                            # A racing start or stale checklist must not start a
+                            # second, unsupervised implementation of the plan.
+                            reason = ("A Build is already running in this session."
+                                      if _b_start.get("mode") == "already_running"
+                                      else "Cannot start this Build. Refresh the saved plan.")
+                            yield "data: " + _json.dumps({"type": "error", "content": reason}) + "\n\n"
+                            yield 'data: {"type":"done"}\n\n'
+                            return
                         _pipe_kwargs["user_request"] = _built["user_request"]
                         _pipe_kwargs["forced_edit_plan"] = _built["steps"]
                         _pipe_kwargs["plan_run_id"] = _built["run_id"]

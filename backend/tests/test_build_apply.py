@@ -383,3 +383,12 @@ def test_size_rejection_on_new_file(apply_env):
     out = apply_segment_result(sid, parsed)
     assert "huge.ts" not in out["created"]
     assert any(f.get("filename") == "huge.ts" for f in out["failed"])
+def test_verified_create_never_overwrites_newly_present_session_file(apply_env):
+    from services.build_apply import apply_segment_result, _find_file_row
+    sid = apply_env['sid']
+    before = _find_file_row(sid, 'a.ts')
+    content = 'export const A = 99\n'
+    result = apply_segment_result(sid, {'new_files': [{'filename': 'a.ts', 'content': content}]},
+                                  verified={'a.ts': content})
+    assert result['failed'][0]['code'] == 'verification_stale'
+    assert not result['created'] and _find_file_row(sid, 'a.ts') == before

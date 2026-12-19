@@ -142,6 +142,7 @@ function finalize(run: BuildRun, hint: 'done' | 'partial' | 'failed' | 'stopped'
   run.steps = steps
   run.status = status
   run.endedAt = now
+  run.fileProgress = undefined
   run.thinking = false
   run.openStreams = []
 }
@@ -331,6 +332,11 @@ function applyChunk(run: BuildRun, chunk: Chunk, streamSeq: number, now: number)
   const type = String(chunk.type || '')
   if (type === 'progress' || type === 'task_progress') {
     const detail = stripDetail(String(chunk.content || ''))
+    if (type === 'progress' && chunk.build_file === true && detail && !isTerminalStatus(run.status)) {
+      reveal(run)
+      run.fileProgress = detail
+      return
+    }
     if (detail) run.detail = detail
     return
   }
@@ -421,7 +427,14 @@ function applyChunk(run: BuildRun, chunk: Chunk, streamSeq: number, now: number)
     return
   }
   if (type === 'build_segment') {
-    run.detail = `Segment ${chunk.segment ?? ''} · ${chunk.remaining ?? ''} steps remaining`
+    // IDs are local to a file attempt. Retire its previews, not the run:
+    // the next file's progress arrives BEFORE this boundary.
+    run.cards = []
+    run.steps = []
+    run.hasBuildSteps = false
+    run.thinking = false
+    run.settledStreams = run.settledStreams.filter(seq => seq !== streamSeq)
+    run.detail = 'Preparing the next file attempt'
     return
   }
   if (type === 'build_paused') {
@@ -510,6 +523,7 @@ function applyChunk(run: BuildRun, chunk: Chunk, streamSeq: number, now: number)
   }
   if (type === 'done') {
     run.thinking = false
+    run.fileProgress = undefined
   }
 }
 
