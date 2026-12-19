@@ -94,7 +94,8 @@ def test_failed_review_resume_does_not_regenerate_files(env, monkeypatch):
     assert [t['status'] for t in list_tasks(sid, rid)] == ['done', 'pending']
     assert all((root / n).exists() for n in paths)
     monkeypatch.setattr('services.build_final_review.review_build', retry)
-    assert run(sid, rid)[-2]['coverage']['ok']
+    coverage = run(sid, rid)[-2]['coverage']
+    assert coverage['ok'] and [s['filename'] for s in coverage['covered']] == paths
     assert calls == paths
 
 

@@ -925,7 +925,9 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
 
         tasks = _plan_tasks(session_id, run_id)
         if not failed:
-            full_cov = _coverage_from_tasks(run.planned_steps, tasks)
+            # A resume starts with outstanding work only, but completion and
+            # cancellation always describe the entire saved checklist.
+            full_cov = _coverage_from_tasks(original, tasks)
             phase = plan_run_phase(tasks)
             await _emit_async(run, {
                 "type": "plan_coverage",
