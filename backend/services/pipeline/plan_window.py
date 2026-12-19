@@ -15,14 +15,24 @@ PLAN_EXECUTE_MAX_WINDOW = 300
 PLAN_EXECUTE_DECL_EXPAND_BUDGET = 200
 
 
-def compiler_context(filename: str, description: str, lines: list[str]) -> str:
-    """Numbered, disjoint excerpts for this file's retry diagnostics only."""
+def compiler_context(
+    filename: str, description: str, lines: list[str],
+    within: tuple[int, int] | None = None,
+) -> str:
+    """Numbered, disjoint excerpts for this file's retry diagnostics only.
+
+    ``within`` is the 1-based inclusive line range of the step's own symbol. A
+    step must not lose sight of its symbol because another step's error sits
+    elsewhere in the same file, so locations outside the range are ignored.
+    """
     if not filename or "Compiler diagnostics:" not in (description or ""):
         return ""
     path = re.escape(filename.removeprefix("./"))
     locations = re.findall(
         rf"(?m)^[ \t]*(?:\./)?{path}:(\d{{1,9}}):\d+\b", description
     )
+    if within is not None:
+        locations = [n for n in locations if within[0] <= int(n) <= within[1]]
     targets = sorted({int(n) - 1 for n in locations if 1 <= int(n) <= len(lines)})
     if not targets:
         return ""

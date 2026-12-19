@@ -23,7 +23,12 @@ def test_retry_preserves_unrelated_python_and_only_generates_bad_file(project, m
     async def generate(**kw):
         requested = {s['filename'] for s in kw['forced_edit_plan']}
         calls.append(requested)
-        assert not (root / 'helper.py').exists() and not (root / 'poll.ts').exists()
+        if len(calls) == 1:
+            assert not (root / 'helper.py').exists() and not (root / 'poll.ts').exists()
+        else:
+            # The files that verified clean were written; only panel.ts is retried.
+            assert (root / 'helper.py').exists() and (root / 'poll.ts').exists()
+            assert 'false' not in (root / 'panel.ts').read_text()
         new = 'export const panel: number = ' + ('false' if len(calls) == 1 else '2')
         result = {'changes_by_file': {'panel.ts': {'changes': [
             _change('panel', 'panel', 'export const panel = 1', new)]}},

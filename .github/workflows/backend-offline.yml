@@ -58,6 +58,7 @@ jobs:
             tests/test_plan_project_gate.py \
             tests/test_build_contracts.py \
             tests/test_build_staging.py \
+            tests/test_build_partial_write.py \
             tests/test_targeted_heal_windows.py \
             tests/test_project_typecheck.py \
             tests/test_plan_compiler_retry.py \

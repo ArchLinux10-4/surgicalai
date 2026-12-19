@@ -1349,7 +1349,7 @@
    "names": [
     "compiler_context"
    ],
-   "hash": "e496a34bd40aecab181f4657f8f5561a3b4c18231daf5d054f8b429e23c0e009",
+   "hash": "1b35c1777fb2a81271ff5f801fad0f0e9109197ad470c42f3346b7779f51cf37",
    "lineno": 7828
   },
   {
@@ -2029,7 +2029,7 @@
    "names": [
     "_execute_single_new_file"
    ],
-   "hash": "28bfa40bb24bf8d92bdf6c967fd4721c9abb5ce3cb2d830b64f1d3c84e970405",
+   "hash": "affd721444102e1910d5074f9bdf57c949c5072dede3b44369e0ee8b0c0cd312",
    "lineno": 12832
   },
   {
@@ -2037,7 +2037,7 @@
    "names": [
     "_execute_single_edit"
    ],
-   "hash": "62b83286761d7f3a3b87c950ff85e3c3d2279b0a050a0813fca299fff4a34b66",
+   "hash": "66ba17e6f81777c723fb74dee2996f2aa1a6187c03bbd122e154fc79bb341181",
    "lineno": 12912
   },
   {

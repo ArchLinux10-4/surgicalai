@@ -291,9 +291,11 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
     )
     from services.build_apply import apply_segment_result
     from services.build_verification import (
-        COMPILER, hold_unverified, remove_blocked, verify_segment, assert_current, project_identity,
+        COMPILER, hold_unverified, isolate_clean_subset, remove_blocked, verify_segment,
+        assert_current, project_identity,
     )
     from services.build_staging import Staging
+    from services.build_verification import _files as _verified_files
     from services.build_plan_context import load_plan_context
     from services.task_planner import cancel_requested_for_run
     from routers.chat import (
@@ -457,8 +459,24 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
 
             async def verify_proposal():
                 check = await asyncio.to_thread(verify_segment, session_id, parsed)
+                held_files: dict[str, list[str]] = {}
+                if check.errors and not check.unavailable:
+                    # One bad file must not discard the files finished with it.
+                    check, held_files = await asyncio.to_thread(
+                        isolate_clean_subset, session_id, parsed, steps, check,
+                    )
                 staged.retain(parsed, steps, ctx['session_files'], check)
+                kept = sorted(fn for fn, _, _ in _verified_files(parsed))
                 note = hold_unverified(parsed, steps, check)
+                if held_files and not note:
+                    note = (
+                        f"Verified {len(kept)} file(s): they compile together and go to review. "
+                        f"Held {len(held_files)} for repair, not written yet:\n"
+                        + "\n".join(
+                            f"- {fn}: {len(errs)} error(s). {(errs[0] if errs else '')[:200]}"
+                            for fn, errs in sorted(held_files.items())
+                        )
+                    )
                 if staged.entries:
                     note += f'\nRetained {len(staged.entries)} file(s) in memory for this build only. Not written.'
                 if check.session_only:
@@ -469,7 +487,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     _dlog("plan_project_verification", session_id=session_id, run_id=run_id,
                           segment=run.segment, files=list(check.candidates),
                           errors=len(check.errors), unavailable=bool(check.unavailable),
-                          session_only=check.session_only, held=bool(note))
+                          session_only=check.session_only, held=bool(note),
+                          kept_files=kept, held_files=sorted(held_files))
                 return check
 
             verification = await verify_proposal()

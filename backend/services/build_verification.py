@@ -20,14 +20,21 @@ class Verification:
     errors: list[str] = field(default_factory=list)
     unavailable: str = ""
     session_only: bool = False
+    # Files withheld from this proposal while the rest verified clean, with the
+    # rejected text and diagnostics kept so the repair step can show them.
+    held_candidates: dict[str, str] = field(default_factory=dict)
+    held_errors: dict[str, list[str]] = field(default_factory=dict)
 
     def rejected_lines(self, filename: str) -> str:
         """Show what failed, not just the old, still-clean line at that offset."""
-        if filename not in self.candidates:
+        text = self.candidates.get(filename)
+        if text is None:
+            text = self.held_candidates.get(filename)
+        if text is None:
             return ""
-        lines = self.candidates[filename].splitlines()
+        lines = text.splitlines()
         positions = set()
-        for message in self.errors:
+        for message in list(self.errors) + list(self.held_errors.get(filename, [])):
             match = re.match(re.escape(filename) + r":(\d+):\d+ ", message)
             if match and 1 <= int(match[1]) <= len(lines):
                 positions.add(int(match[1]))
@@ -141,8 +148,12 @@ def verify_segment(session_id: str, parsed: dict) -> Verification:
     return result
 
 
-def hold_unverified(parsed: dict, steps: list[dict], check: Verification) -> str:
-    """Never expose a rejected batch as an applicable diff or a covered step."""
+def hold_unverified(parsed: dict, steps: list[dict], check: Verification, only: set | None = None) -> str:
+    """Never expose a rejected batch as an applicable diff or a covered step.
+
+    With ``only`` set, withhold just those files and leave the rest of the
+    proposal in place for the caller to re-verify on its own.
+    """
     from services.plan_artifact import _files_compatible
 
     if not check.unavailable and not check.errors:
@@ -152,7 +163,9 @@ def hold_unverified(parsed: dict, steps: list[dict], check: Verification) -> str
     else:
         summary = f"Not written: project verification found {len(check.errors)} new error(s)."
     skips = list(parsed.get("skipped_changes") or [])
-    for fn, fd, created in _files(parsed):
+    for fn, fd, created in list(_files(parsed)):
+        if only is not None and fn not in only:
+            continue
         # Keep diagnostics for this file first, including when a consumer outside
         # the edited files broke. Line numbers refer to the rejected proposal.
         if check.unavailable:
@@ -165,9 +178,48 @@ def hold_unverified(parsed: dict, steps: list[dict], check: Verification) -> str
             targets = [(fn, fn)] if created else [(fn, _sym_name(c)) for c in fd["changes"]]
         for name, sym in targets:
             skips.append({"filename": name, "symbol": sym, "reason": reason})
+    if only is not None:
+        by_file = parsed.get("changes_by_file") or {}
+        for key in [k for k, fd in by_file.items() if (fd.get("filename") or k) in only]:
+            del by_file[key]
+        parsed["new_files"] = [nf for nf in parsed.get("new_files") or [] if nf.get("filename") not in only]
+        for key in ("plan_answered_steps", "plan_created_steps"):
+            parsed[key] = [r for r in parsed.get(key) or [] if r.get("filename") not in only]
+        parsed.update(skipped_changes=skips, failed_steps=skips)
+        return f"Held {len(only)} file(s) that would not compile yet."
     parsed.update(changes_by_file={}, new_files=[], summary=summary,
                   plan_answered_steps=[], plan_created_steps=[], skipped_changes=skips, failed_steps=skips)
     return summary + ("\n" + "\n".join(check.errors[:24])[:5000] if check.errors else "")
+
+
+def isolate_clean_subset(session_id: str, parsed: dict, steps: list[dict], check: Verification,
+                         max_rounds: int = 3) -> tuple[Verification, dict[str, list[str]]]:
+    """Keep every file that verifies clean; withhold only the files the compiler names.
+
+    One bad file must not discard the unrelated files finished with it. The kept
+    files are re-verified on their own, so a write is still a compiling project.
+    Returns the last verification and the held files with their diagnostics. If the
+    kept files do not verify clean, the caller withholds the whole proposal as before.
+    """
+    held: dict[str, list[str]] = {}
+    for _ in range(max_rounds):
+        if check.unavailable or not check.errors:
+            break
+        names = {fn for fn, _, _ in _files(parsed)}
+        failing = {message.split(":", 1)[0] for message in check.errors}
+        # An error outside the proposal, or in every file, has no clean subset.
+        if not failing or not failing <= names or failing >= names:
+            break
+        kept_text = dict(check.held_candidates)
+        for fn in failing:
+            held[fn] = [m for m in check.errors if m.startswith(fn + ":")]
+            if fn in check.candidates:
+                kept_text[fn] = check.candidates[fn]
+        hold_unverified(parsed, steps, check, only=failing)
+        check = verify_segment(session_id, parsed)
+        check.held_candidates = kept_text
+        check.held_errors = dict(held)
+    return check, held
 
 
 def remove_blocked(parsed: dict, blocked: list[dict]) -> None:

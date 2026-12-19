@@ -472,6 +472,8 @@ async def _execute_single_new_file(
         chunks = []
         _acc = ""
         _idle_s = 45.0
+        _t0 = time.monotonic()
+        _first_s = None
         _loop = asyncio.get_running_loop()
         _window = max(5.0, float(max_wait_s))
         _hard_stop = _loop.time() + max(_window, float(hard_ceiling_s or 0))
@@ -484,6 +486,8 @@ async def _execute_single_new_file(
             ) as stream:
                 async for piece in stream.text_stream:
                     chunks.append(piece)
+                    if _first_s is None:
+                        _first_s = round(time.monotonic() - _t0, 1)
                     _cm.reschedule(min(_hard_stop, max(_cm.when() or 0.0, _loop.time() + _idle_s)))
                     if on_text is not None:
                         _acc += piece
@@ -515,8 +519,11 @@ async def _execute_single_new_file(
               filename=filename, response_preview=text[:200])
         return None
     except TimeoutError:
+        # Say whether the stream was silent or still producing when it was cut.
         _dlog("plan_execute_timeout", session_id=session_id, user_id=user_id,
-              filename=filename, symbol=filename, timeout_sec=max_wait_s)
+              filename=filename, symbol=filename, timeout_sec=max_wait_s,
+              chars_streamed=sum(len(c) for c in chunks), first_text_s=_first_s,
+              idle_s_limit=_idle_s, hard_ceiling_s=hard_ceiling_s)
         raise _PlanStepTimeout(filename)
     except Exception as e:
         _raise_if_anthropic_credit_error(
@@ -577,8 +584,17 @@ async def _execute_single_edit(
 
     file_lines = file_content.splitlines()
     file_line_count = len(file_lines)
+    _own_range = None
+    if symbol_map and hasattr(symbol_map, "symbols"):
+        for _s in symbol_map.symbols:
+            if symbol_name and symbol_name in (
+                getattr(_s, "name", ""), getattr(_s, "full_path", ""),
+            ):
+                _own_range = (_s.start_line, _s.end_line)
+                break
     diagnostic_view = compiler_context(
         filename, window_description or change_description, file_lines,
+        within=_own_range,
     )
     if diagnostic_view:
         anchored_only = True

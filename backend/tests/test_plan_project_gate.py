@@ -44,7 +44,8 @@ def simulate(project, monkeypatch, *, fail_forever=False):
     async def generate(**kwargs):
         calls.append(kwargs["forced_edit_plan"])
         assert (folder / "panel.ts").read_text() == "export const panel = 1\n"
-        assert not (folder / "poll.ts").exists()
+        if len(calls) == 1:
+            assert not (folder / "poll.ts").exists()
         assert next(f for f in kwargs["session_files"] if f["filename"] == "panel.ts")[
             "content"] == "export const panel = 1\n"
         field = "readProjects" if fail_forever or len(calls) == 1 else "read"
@@ -91,8 +92,10 @@ def test_cross_file_failure_reaches_retry_before_auto_apply(project, monkeypatch
     assert (folder / "poll.ts").exists()
     assert all(t["status"] == "done" for t in tasks)
     assert len([e for e in events if e["type"] == "plan_step_result"]) == 2
+    # The new file compiled on its own, so it is written in the first segment.
+    # Only the consumer the compiler named is held and repaired.
     assert [e["status"] for e in events if e["type"] == "build_step"] == [
-        "blocked", "blocked", "done",
+        "blocked", "done", "done",
     ]
 
 
