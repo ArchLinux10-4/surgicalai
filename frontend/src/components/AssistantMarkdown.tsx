@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
-import { MarkdownCode } from './CodeBlock'
+import { MarkdownCode, MarkdownPre } from './CodeBlock'
 import { prepareAssistantMarkdown } from '../lib/prepareAssistantMarkdown'
 import { parsePlanLink } from '../lib/planLink'
 import { openPlanById } from '../lib/openPlan'
@@ -51,6 +51,7 @@ function markdownComponents(compact: boolean) {
     : 'text-[15px] leading-[1.65] text-ink'
   return {
     code: MarkdownCode as any,
+    pre: MarkdownPre as any,
     h1: ({ children }: any) => (
       <h1 className="text-lg font-bold text-ink mt-5 mb-2">{children}</h1>
     ),
@@ -106,10 +107,10 @@ function markdownComponents(compact: boolean) {
     ),
     thead: ({ children }: any) => <thead className="bg-surface/80">{children}</thead>,
     th: ({ children }: any) => (
-      <th className="px-3 py-2 text-left text-xs font-semibold text-ink uppercase tracking-wide">{children}</th>
+      <th className="px-3 py-2 align-bottom text-left text-xs font-semibold text-ink uppercase tracking-wide">{children}</th>
     ),
     td: ({ children }: any) => (
-      <td className="px-3 py-2 text-ink text-sm border-t border-border/40">{children}</td>
+      <td className="px-3 py-2 align-top text-ink text-sm border-t border-border/40 break-words">{children}</td>
     ),
   }
 }
