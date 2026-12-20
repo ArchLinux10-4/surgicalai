@@ -40,7 +40,7 @@ def _confine():
 def _main():
     # Preload only standard library dependencies before closing off filesystem access.
     import ast, collections.abc, math, re, unicodedata, functools, itertools, string, typing
-    source, name, inputs = json.load(sys.stdin)
+    source, name, inputs, trace = json.load(sys.stdin)
     sys.stdin.close()
     _confine()
     scope = {'__name__': '_candidate_'}
@@ -48,22 +48,35 @@ def _main():
     fn = scope[name]
     values = []
     for text in inputs:
+        events = collections.deque(maxlen=24)
+        def capture(frame, event, result):
+            code = frame.f_code
+            if event == 'return' and code.co_filename == '<candidate>' and not code.co_name.startswith('<'):
+                arg = frame.f_locals.get(code.co_varnames[0]) if code.co_argcount else None
+                events.append([code.co_name, frame.f_lineno, arg[:64] if type(arg) is str else None,
+                               result[:64] if type(result) is str else result if type(result) is bool else None])
         try:
+            if trace:
+                sys.setprofile(capture)
             value = fn(text)
             if value is not None and (type(value) is not str or len(value) > 1024):
                 raise ValueError()
             values.append([value])
         except Exception:
             values.append([])
+        finally:
+            if trace:
+                sys.setprofile(None)
+                values[-1] = [json.dumps(list(events))]
     os.write(1, json.dumps(values, ensure_ascii=True).encode('ascii'))
     os._exit(0)
 
 
-def observe(source, name, inputs):
+def observe(source, name, inputs, *, trace=False):
     """Expected values never enter the candidate process. Fail closed on any worker loss."""
     if os.environ.get('SURGICALAI_ISOLATED_PROBES') != '1':
         raise RuntimeError('Isolated behavior checks are not enabled')
-    payload = json.dumps([source, name, inputs]).encode()
+    payload = json.dumps([source, name, inputs, trace]).encode()
     if len(payload) > 1048576 or not 1 <= len(inputs) <= 2048:
         raise RuntimeError('Behavior check limit exceeded')
     try:
@@ -79,7 +92,7 @@ def observe(source, name, inputs):
         raise RuntimeError('Isolated behavior check did not finish') from None
     if (not isinstance(values, list) or len(values) != len(inputs) or
             any(not isinstance(v, list) or len(v) > 1 or
-                (v and v[0] is not None and (not isinstance(v[0], str) or len(v[0]) > 1024)) for v in values)):
+                (v and v[0] is not None and (not isinstance(v[0], str) or len(v[0]) > (32768 if trace else 1024))) for v in values)):
         raise RuntimeError('Invalid behavior results')
     return values
 

@@ -11,6 +11,23 @@ def helper(expr):
     return f'def normalize(x: str) -> str:\n    return {expr}\n'
 
 
+def test_focus_retains_repeated_decision_and_rejects_omitted_changes(isolated):
+    draft = ('#' + 'p' * 16000 + '\nFLAG = "A"\nOTHER = 3\n'
+             'def _reject(s):\n    return s.startswith(FLAG)\n'
+             'def _later(s):\n    return None\n'
+             'def normalize(x: str) -> str:\n    if not _reject(x) and _reject(x.upper()):\n'
+             '        for _ in range(8): _later(x)\n        return ""\n    return x\n')
+    text, targets = gate.localized(draft, 'normalize', [['abc','abc']])
+    assert '_reject' in targets and 'FLAG' in targets and '_later' not in targets
+    assert '"abc", false' in text and '"ABC", true' in text
+    good = draft.replace('s.startswith(FLAG)', 's == FLAG')
+    assert gate.respects_scope('x.py', draft, good, targets)
+    assert not gate.respects_scope('x.py', draft, good.replace('OTHER = 3', 'OTHER = 4'), targets)
+    assert not gate.respects_scope('x.py', draft, good + '# stray', targets)
+    assert not gate.localized(draft, 'normalize', [['abc','']])
+    assert not gate.localized(draft, 'normalize', [['abc','abc'], ['abd','abd']])
+
+
 @pytest.fixture
 def isolated(monkeypatch):
     if sys.platform not in ('darwin', 'linux'):

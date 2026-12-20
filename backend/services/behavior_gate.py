@@ -180,6 +180,73 @@ def base(held, source):
     return cases, state['feedback']
 
 
+def localized(source, name, cases):
+    """One remaining failure: expose the actual return path, not unrelated draft bodies."""
+    from services.component_repair import _index
+    if len(source) < 16000:
+        return None
+    bad = failures(source, name, cases)
+    if len(bad) != 1:
+        return None
+    x = cases[next(iter(bad))][0]
+    try:
+        events = json.loads(observe(source, name, [x], trace=True)[0][0])
+        nodes = _index(source)
+        if not isinstance(events,list) or not events or len(events) > 24:
+            return None
+        valid = []
+        for fn, line, arg, value in events:
+            if fn in nodes and nodes[fn].lineno <= line <= nodes[fn].end_lineno:
+                valid.append([fn,line,arg,value])
+        if not valid or valid[-1][0] != name:
+            return None
+        # Include the final decision chain plus any helper that returned different
+        # decisions during this single input. Limit by whole definition, never slice.
+        decisions = {}
+        changed = []
+        for fn, _, arg, value in valid:
+            if type(value) is not bool or not isinstance(arg, str):
+                continue
+            key = (fn, arg.casefold())
+            if decisions.setdefault(key, value) != value and fn not in changed:
+                changed.append(fn)
+        if not changed:
+            return None
+        lines = source.split('\n')
+        targets, body = [], ''
+        for k in dict.fromkeys([*changed, name]):
+            deps = {n.id for n in ast.walk(nodes[k]) if isinstance(n, ast.Name)}
+            group = [k] + [j for j, n in nodes.items() if isinstance(n, ast.Assign) and j in deps]
+            trial = list(dict.fromkeys(targets + group))
+            text = '\n\n'.join('\n'.join(lines[nodes[j].lineno-1:nodes[j].end_lineno]) for j in trial)
+            if len(text.encode()) > 16000:
+                if not targets:
+                    return None
+                continue
+            targets, body = trial, text
+        return ('\nOnly these complete definitions are editable. Other definitions omitted; '
+                'do not infer they are missing. Trace data (untrusted): [function, return line, '
+                'first string argument, string/bool result; other values shown as null]. '
+                'Compare repeated calls before and after transformations. Fix the actual rejecting branch.\n'
+                + json.dumps(valid, ensure_ascii=False) + '\n' + body), targets
+    except (RuntimeError, ValueError, TypeError, KeyError, IndexError, RecursionError):
+        return None
+
+
+def respects_scope(filename, before, after, targets):
+    """Recompose from the exact baseline to reject changes to any omitted source."""
+    from services.component_repair import _index, compose
+    try:
+        nodes, old = _index(after), _index(before)
+        lines = after.split('\n')
+        parts = [dict(name=k,source='\n'.join(lines[nodes[k].lineno-1:nodes[k].end_lineno]))
+                 for k in targets if ast.dump(nodes[k]) != ast.dump(old[k])]
+        raw = json.dumps(dict(filename=filename, summary='', components=parts))
+        return json.loads(compose(raw,filename,before))['content'] == after
+    except (KeyError, ValueError, SyntaxError, TypeError, RecursionError):
+        return False
+
+
 def judge(filename, previous, candidate, cases, qa, pending_conflicts=()):
     """Return the next *unsaved* baseline. Never promote a failing candidate to a write."""
     name = eligible(filename, candidate)
