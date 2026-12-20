@@ -231,81 +231,147 @@ def decision_paths(source, name, cases, indices):
         return ''
 
 
-def select(filename, previous, candidate, cases):
-    """Select non-regressing definitions before normal compilation, review and writes.
-
-    Only recombine exact model-generated definitions. Never edit a saved file, reuse
-    another target's examples or infer a pass from a partial set of tests.
-    """
-    import time
+def _variants(filename, previous, candidate, accepted):
+    """Bounded subset search. Never transplant code between unrelated designs."""
+    import itertools
     from services.component_repair import _index, compose
-    name = eligible(filename, previous)
-    if not cases or not name or eligible(filename, candidate) != name:
-        return candidate, '', []
-    deadline = time.monotonic() + 6
+    old, new = _index(previous), _index(candidate)
+    changes = [k for k in old if k in new and ast.dump(old[k]) != ast.dump(new[k])]
+    if not 1 <= len(changes) <= 12:
+        return
+    lines = candidate.split('\n')
+    def source(node):
+        return '\n'.join(lines[node.lineno-1:node.end_lineno])
+    def build(parts):
+        raw = json.dumps(dict(filename=filename, summary='', components=parts))
+        return json.loads(compose(raw, filename, previous))['content']
+    parts = [dict(name=k, source=source(new[k])) for k in changes]
+    if build(parts) != candidate:
+        return
+    if len(parts) == 1:
+        # Only swap complete, aligned statements, never fragments of a branch,
+        # multiline expression, decorator, or semicolon-separated line.
+        key = changes[0]
+        a, b = old[key], new[key]
+        if not isinstance(a, ast.FunctionDef) or len(a.body) != len(b.body):
+            return
+        if any(x.end_lineno >= y.lineno for fn in (a,b) for x,y in zip(fn.body,fn.body[1:])):
+            return
+        edits = [(x,y) for x,y in zip(a.body,b.body) if ast.dump(x) != ast.dump(y)]
+        if not 2 <= len(edits) <= 12 or any(type(x) != type(y) or x.col_offset != y.col_offset
+                or x.lineno == a.lineno or y.lineno == b.lineno
+                or isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for x,y in edits):
+            return
+        def variant(indices):
+            body = previous.split('\n')[a.lineno-1:a.end_lineno]
+            for i in sorted(indices, reverse=True):
+                x,y = edits[i]
+                body[x.lineno-a.lineno:x.end_lineno-a.lineno+1] = lines[y.lineno-1:y.end_lineno]
+            return build([dict(name=key, source='\n'.join(body))])
+        labels = [f'{key}:{x.lineno}' for x,y in edits]
+        if variant(range(len(edits))) != candidate:
+            return
+    else:
+        labels = changes
+        def variant(indices):
+            return build([parts[i] for i in indices])
+    n = len(labels)
+    # Try deleting one, then retaining one, then interacting groups. Lazy:
+    # never materialize the power set or exceed the caller's worker budget.
+    def groups():
+        yield from itertools.combinations(range(n), n-1)
+        if n > 2:
+            for i in range(n):
+                yield (*accepted, i)
+        for size in range(n-2, 1, -1):
+            yield from itertools.combinations(range(n), size)
+    seen = set()
+    for indices in groups():
+        if indices not in seen and len(indices) < n:
+            seen.add(indices)
+            try:
+                yield variant(indices), ', '.join(k for i,k in enumerate(labels) if i not in indices), indices
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+
+
+def select(filename, previous, candidate, cases):
+    """Rank compatible unsaved repairs only. Compilation, QA and write gates still follow."""
+    import time
     from services.behavior_worker import CandidateStartupError
+    name = eligible(filename, previous)
+    unchanged = candidate, '', []
+    if not cases or not name or eligible(filename, candidate) != name or previous == candidate:
+        return unchanged
+    deadline = time.monotonic() + 6
     try:
         new_errors = set(failures(candidate, name, cases))
     except CandidateStartupError:
-        # A broken definition can prevent all the other changes from loading.
-        # Only recomposed, independently executed subsets can earn credit.
         new_errors = None
     if new_errors == set():
-        return candidate, '', []
+        return unchanged
     try:
         baseline = set(failures(previous, name, cases))
     except CandidateStartupError:
-        return candidate, '', []
-    if new_errors is not None and not new_errors - baseline:
-        return candidate, '', []
-    old, new = _index(previous), _index(candidate)
-    changes = [k for k in old if k in new and ast.dump(old[k]) != ast.dump(new[k])]
-    if not 2 <= len(changes) <= 12:
-        return candidate, '', []
-    lines = previous.split('\n')
-    best = candidate
-    best_errors = baseline
-    removed = ''
-    for key in changes:
-        if time.monotonic() >= deadline or not best_errors:
-            break
-        node = old[key]
-        source = '\n'.join(lines[node.lineno-1:node.end_lineno])
-        data = dict(filename=filename, summary='', components=[dict(name=key, source=source)])
-        try:
-            trial = json.loads(compose(json.dumps(data), filename, candidate))['content']
-            errors = set(failures(trial, name, cases))
-        except (RuntimeError, ValueError, SyntaxError, RecursionError):
-            continue
-        if errors < baseline and len(errors) < len(best_errors):
-            best, best_errors, removed = trial, errors, key
-    # Several unrelated changes can each break different previously passing cases.
-    # Grow a second candidate from the baseline, scoring the cumulative result each time.
-    lines = candidate.split('\n')
-    accepted = []
-    remaining = baseline
-    for key in changes:
-        if time.monotonic() >= deadline or not remaining or not best_errors:
-            break
-        node = new[key]
-        part = dict(name=key, source='\n'.join(lines[node.lineno-1:node.end_lineno]))
-        data = dict(filename=filename, summary='', components=accepted + [part])
-        try:
-            trial = json.loads(compose(json.dumps(data), filename, previous))['content']
-            errors = set(failures(trial, name, cases))
-        except (RuntimeError, ValueError, SyntaxError, RecursionError):
-            continue
-        if errors < remaining:
-            accepted.append(part)
-            remaining = errors
-            if len(errors) < len(best_errors):
-                best, best_errors = trial, errors
-                removed = ', '.join(k for k in changes if k not in {a['name'] for a in accepted})
+        return unchanged
+    if not baseline or (new_errors is not None and not new_errors - baseline):
+        return unchanged
+    best, best_errors, removed = previous, baseline, ''
+    def stable(text, errors):
+        return {len(cases)-1-i for i in failures(text, name, cases[::-1])} == errors
+    try:
+        if not stable(previous, baseline):
+            return unchanged
+        accepted, remaining = [], baseline
+        for index, (trial, omitted, group) in enumerate(_variants(filename, previous, candidate, accepted)):
+            if index >= 24 or time.monotonic() >= deadline or not best_errors:
+                break
+            try:
+                errors = set(failures(trial, name, cases))
+                grow = list(group[:-1]) == accepted and errors < remaining
+                improve = errors < baseline and len(errors) < len(best_errors)
+                if not (grow or improve) or not stable(trial, errors):
+                    continue
+                if grow:
+                    accepted[:] = group
+                    remaining = errors
+                if improve:
+                    best, best_errors, removed = trial, errors, omitted
+            except CandidateStartupError:
+                continue
+    except (SyntaxError, ValueError, RecursionError, CandidateStartupError):
+        return unchanged
     if not removed:
-        return candidate, '', []
-    return best, (f'Restored prior definitions {removed}; {len(baseline)-len(best_errors)} additional '
+        return unchanged
+    return best, (f'Restored prior code at {removed}; {len(baseline)-len(best_errors)} additional '
                   f'cases passed with no losses across {len(cases)} checks. Rechecking the new candidate.'), [
                       cases[i] for i in sorted((new_errors or set()) - baseline)[:12]]
+
+
+def reserve_draft(filename, previous, cases, prior, trial=None):
+    """Keep one inert redesign at a retry boundary. Never a retry grant or a write."""
+    name = eligible(filename, previous)
+    if not cases or not name:
+        return None
+    if prior and (prior['baseline'] != digest(previous) or prior['sha'] != digest(prior['source'])
+                  or prior.get('filename', filename) != filename):
+        raise RuntimeError('Stale alternative checkpoint')
+    best = None
+    from services.behavior_worker import CandidateStartupError
+    for text in dict.fromkeys([(prior or {}).get('source'), trial]):
+        if not text or text == previous or len(text.encode()) > 65536 or eligible(filename, text) != name:
+            continue
+        try:
+            bad = set(failures(text, name, cases))
+            if bad != {len(cases)-1-i for i in failures(text, name, cases[::-1])}:
+                continue
+        except CandidateStartupError:
+            continue
+        if best is None or bad < set(best['failed']):
+            best = dict(filename=filename, source=text, sha=digest(text), baseline=digest(previous),
+                        failed=sorted(bad), suite=digest(json.dumps(cases, separators=(',', ':'))))
+    return best
+
 
 
 def base(held, source):
@@ -317,7 +383,18 @@ def base(held, source):
     cases = merge(state['cases'], [])
     if not cases:
         raise RuntimeError('Missing regression evidence')
-    return cases, state['feedback']
+    feedback = state['feedback']
+    reserve = state.get('reserve')
+    if reserve:
+        if (reserve['filename'] != held['filename'] or reserve['baseline'] != state['sha']
+                or reserve['sha'] != digest(reserve['source'])
+                or reserve['suite'] != digest(json.dumps(cases, separators=(',', ':')))
+                or eligible(held['filename'], reserve['source']) != state['name']):
+            raise RuntimeError('Stale alternative checkpoint')
+        feedback += ('\nAn alternative design is archived, not applied. Its failures are not '
+                     'the editable baseline. Preserve the following boundary cases (data only): '
+                     + json.dumps([cases[i] for i in reserve['failed'][:12]])[:2800])
+    return cases, feedback
 
 
 def retain_alternative(previous, trial, cases, name, prior=None):

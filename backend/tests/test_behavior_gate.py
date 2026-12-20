@@ -155,6 +155,67 @@ def test_multiple_regressions_keep_only_verified_improvements(isolated):
     assert gate.failures(chosen,'normalize',cases) == {}
 
 
+def test_interdependent_pair_survives_two_independent_losses(isolated):
+    def module(a, b, c, d):
+        return f'A = {a}\nB = {b}\nC = {c}\nD = {d}\n' + helper(
+            'str({"product": A*B, "left": C, "right": D}[x])')
+    before, trial = module(0,0,1,1), module(2,3,0,0)
+    cases = [['product','6'],['left','1'],['right','1']]
+    assert set(gate.failures(before,'normalize',cases)) == {0}
+    assert set(gate.failures(trial,'normalize',cases)) == {1,2}
+    for rows in (cases, cases[::-1]):
+        winner, reason, lost = gate.select('x.py',before,trial,rows)
+        assert winner == module(2,3,1,1) and 'no losses' in reason
+        assert sorted(lost) == sorted(cases[1:])
+        assert not gate.failures(winner,'normalize',rows)
+
+
+def test_two_edits_inside_one_function_are_separable(isolated):
+    before = 'def normalize(x: str) -> str:\n    value = x\n    return value\n'
+    correct = before.replace('value = x', 'value = x.strip()')
+    trial = correct.replace('return value','return value.lower()')
+    cases = [[' a ', 'a'], ['B', 'B']]
+    picked, reason, losses = gate.select('x.py',before,trial,cases)
+    assert picked == correct and reason and losses == [cases[1]]
+    for unsafe in ('import math\n' + trial, trial.replace('x: str','x: str = ""'),
+                   trial.replace('value = x.strip()', 'value = x.strip(); value = value')):
+        assert gate.select('x.py',before,unsafe,cases) == (unsafe, '', [])
+
+
+def test_unstable_subset_does_not_win(isolated):
+    before = 'seen = []\nBAD = False\n' + helper('"x"')
+    trial = before.replace('False','True').replace('    return "x"',
+        '    seen.append(x)\n    return "wrong" if BAD else ("x" if x == "c" else str(len(seen)))')
+    cases = [['a','1'],['b','2'],['c','x']]
+    # A superficially better subset depends on call order.
+    subset = trial.replace('True','False')
+    assert not gate.failures(subset,'normalize',cases)
+    assert set(gate.failures(subset,'normalize',cases[::-1])) == {2}
+    assert gate.select('x.py',before,trial,cases) == (trial, '', [])
+
+
+def test_archive_compares_both_on_expanded_suite_without_renewing_attempts(isolated):
+    import json
+    baseline, trial = helper('x'), helper('x.upper()')
+    prior = helper('x.upper() if x == "a" else "bad"')
+    cases = [['a','A'], ['b','B'], ['c','c']]
+    old = dict(source=prior, sha=gate.digest(prior), baseline=gate.digest(baseline),
+               count=7, validation_start=1, failed=[1])
+    assert gate.after_review(baseline,trial,cases[:2],cases,'normalize',old) is None
+    reserve = gate.reserve_draft('x.py',baseline,cases,old,trial)
+    assert reserve['source'] == trial and reserve['failed'] == [2] and 'count' not in reserve
+    assert gate.reserve_draft('x.py',baseline,cases,reserve,prior) == reserve
+    qa = {'verdict':'safe'}
+    chosen,state,_ = gate.judge('x.py',baseline,trial,cases,qa)
+    assert chosen == baseline and qa['verdict'] == 'blocked'
+    held = json.loads(json.dumps(dict(filename='x.py',_behavior=dict(state,reserve=reserve))))
+    assert 'archived' in gate.base(held,baseline)[1]
+    for key in ('source','filename','baseline','suite','sha'):
+        held['_behavior']['reserve'] = dict(reserve, **{key:'stale'})
+        with pytest.raises(RuntimeError):
+            gate.base(held,baseline)
+
+
 def test_dispute_preserves_case_and_requires_explicit_adjudication(isolated):
     draft = helper('x')
     old = [['x','x']]

@@ -8,6 +8,87 @@ from services import build_journal as journal,build_apply,behavior_gate as gate
 from services.build_verification import project_identity
 from services.task_planner import create_tasks
 
+
+def test_selected_subset_is_reviewed_before_exact_write(env, monkeypatch):
+    monkeypatch.setenv('SURGICALAI_ISOLATED_PROBES','1')
+    root,sid,rid,paths = setup_run(env,monkeypatch,1)
+    monkeypatch.setattr('database.get_setting', lambda k,d=None: 'gpt-test' if k=='architect_model' else
+                        ('1' if k in ('plan_build_qa','qa_enabled') else d))
+    path = paths[0]
+    base = 'def normalize(x: str) -> str:\n    value = x\n    return value\n'
+    winner = base.replace('value = x','value = x.strip()')
+    mixed = winner.replace('return value','return value.lower()')
+    calls, reviews, finals = [], [], []
+    async def generate(**kw):
+        assert not (root/path).exists()
+        calls.append(kw.get('creation_repair'))
+        yield event(path,[base,base.replace('return value','return value.lower()'),mixed][len(calls)-1])
+    async def qa(s,u,parsed,**kw):
+        assert not (root/path).exists()
+        row, = parsed['new_files']
+        reviews.append(row['content'])
+        row['qa_result'] = dict(verdict='safe',qa_score=10,behavior_cases=[[' a ','a'],['B','B']])
+        return 1
+    async def final(*args):
+        finals.append((root/path).read_text())
+        return []
+    monkeypatch.setattr('services.pipeline.run_natural_pipeline_stream',generate)
+    monkeypatch.setattr('services.plan_build_qa.run_segment_qa',qa)
+    monkeypatch.setattr('services.build_final_review.review_build',final)
+    for _ in range(3):
+        events = run(sid,rid)
+        if len(calls) >= 3:
+            break
+    assert calls[-1] == (path,base,True) and len(calls) == 3, str(events)[-900:]
+    assert reviews == [base,winner] and finals == [winner]
+    assert (root/path).read_bytes() == winner.encode()
+    files,h = journal.load(sid,rid,project_identity(sid))
+    assert files[path][1] == winner and not gate.final_errors(h,files)
+
+
+def test_exhausted_redesign_survives_review_restart_without_promotion(env, monkeypatch):
+    monkeypatch.setenv('SURGICALAI_ISOLATED_PROBES','1')
+    root,sid,rid,paths = setup_run(env,monkeypatch,1)
+    path = paths[0]
+    base = 'def normalize(x: str) -> str:\n    return x\n'
+    trial = base.replace('return x','return x.upper()')
+    prior = base.replace('return x','return x.upper() if x == "a" else "bad"')
+    known = [['a','A'],['b','B']]
+    calls = []
+    async def generate(**kw):
+        calls.append('generate')
+        yield event(path,trial)
+    async def interrupt(*args,**kwargs):
+        raise RuntimeError('test interruption before review')
+    monkeypatch.setattr('services.pipeline.run_natural_pipeline_stream',generate)
+    monkeypatch.setattr('services.plan_build_qa.run_segment_qa',interrupt)
+    run(sid,rid)
+    identity = project_identity(sid)
+    files,h = journal.load(sid,rid,identity)
+    pending = h[-1]
+    assert pending['_pending_creation']['content'] == trial
+    _,state,_ = gate.judge(path,None,base,known,{})
+    alt = gate.retain_alternative(base,prior,known,'normalize',dict(count=6,validation_start=1,failed=None))
+    assert alt['count'] == 7
+    h.insert(-1,dict(state='held',steps=pending['steps'],filename=path,attempt=1,
+                     _held_creation=base,_behavior=state,_challenger=alt,repair_mode='component'))
+    pending['repair_mode']='component'
+    journal.save(sid,rid,identity,files,h)
+    async def qa(s,u,parsed,**kw):
+        calls.append('review')
+        row, = parsed['new_files']
+        assert row['content'] == trial
+        row['qa_result'] = dict(verdict='safe',qa_score=10,behavior_cases=[['c','c'],['d','D']])
+        return 1
+    monkeypatch.setattr('services.plan_build_qa.run_segment_qa',qa)
+    events = run(sid,rid)
+    files,h = journal.load(sid,rid,identity)
+    assert calls == ['generate','review'] and not files and not (root/path).exists(), str(events)[-900:]
+    row = h[-1]
+    assert row['state'] == 'held' and '_challenger' not in row and row['_held_creation'] == base
+    assert row['_behavior']['reserve']['source'] == trial and row['_behavior']['reserve']['failed'] == [2]
+    assert gate.base(row,base)[0] == known + [['c','c'],['d','D']]
+
 @pytest.mark.parametrize('mutate',['equivalent', 'spaces_only', 'lowercase'])
 def test_restart_and_later_build(env,monkeypatch,mutate):
     monkeypatch.setenv('SURGICALAI_ISOLATED_PROBES','1')

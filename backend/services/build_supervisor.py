@@ -537,6 +537,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             redesign = None
             challenger = None
             next_challenger = None
+            reserve = None
+            reviewed_alternative = None
             cases, behavior, selected = [], None, None
             saved_suite = behavior_gate.contracts(history).get(name)
             held = next((row for row in reversed(history) if row.get('_held_creation')), None)
@@ -546,6 +548,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 repair = (name, held['_held_creation'])
                 behavior = held.get('_behavior')
                 cases, feedback = behavior_gate.base(held, repair[1])
+                reserve = (behavior or {}).get('reserve')
                 challenger = held.get('_challenger')
                 if challenger:
                     if (not cases or challenger['baseline'] != behavior_gate.digest(repair[1])
@@ -862,6 +865,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                         local = {}
                         from services.behavior_worker import CandidateStartupError
                         fresh = bool(redesign or challenger or (waiting and history[-1].get('_redesign_of')))
+                        if fresh:
+                            reviewed_alternative = trial
                         try:
                             selected, behavior, result = await asyncio.to_thread(
                                 behavior_gate.judge, name, previous, trial, cases, local)
@@ -1057,6 +1062,16 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             if cov['ok'] and not receipts:
                 raise RuntimeError(f'{name}: no verified write for this file. Check the saved plan.')
             comparison = None
+            if (behavior and repair and draft == repair[1] and not receipts and not next_challenger
+                    and (challenger or reserve or reviewed_alternative)):
+                # Preserve the best offline comparison after a failed or exhausted
+                # redesign. It cannot become a write, active repair, or retry grant.
+                saved = await asyncio.to_thread(
+                    behavior_gate.reserve_draft, name, draft, behavior['cases'],
+                    challenger or reserve, reviewed_alternative)
+                if saved:
+                    behavior['reserve'] = saved
+                    await progress(label + ' · alternative preserved separately; no write or automatic retry')
             if behavior and discarded and draft and not receipts:
                 recipient = next_challenger if challenger else behavior
                 if recipient:
