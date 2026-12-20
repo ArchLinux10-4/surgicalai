@@ -9,6 +9,204 @@ from services.build_verification import project_identity
 from services.task_planner import create_tasks
 
 
+@pytest.mark.parametrize('outcome',['pass','false_approval','dispute','interrupted','invented'])
+def test_native_qa_transaction_through_provider_adapter(env, monkeypatch, outcome):
+    from services import plan_build_qa, pipeline
+    real_review = plan_build_qa.run_segment_qa
+    root,sid,rid,paths = setup_run(env,monkeypatch,1)
+    monkeypatch.setattr(plan_build_qa,'run_segment_qa',real_review)
+    monkeypatch.setenv('SURGICALAI_ISOLATED_PROBES','1')
+    path = paths[0]
+    rid = str(uuid.uuid4())
+    create_tasks(sid,rid,[dict(title=path,detail='Trim surrounding spaces without changing other text.',
+                              source='plan',filename=path,symbol=path,kind='create')])
+    source = 'def normalize(x: str) -> str:\n    return x.strip()\n'
+    if outcome == 'false_approval':
+        source = source.replace('x.strip()', 'x')
+    calls = []
+    async def generate(**kw):
+        calls.append('generate')
+        yield event(path,source)
+    async def final(*args):
+        calls.append('final')
+        return []
+    def offline(*args):
+        raise RuntimeError('Use only the fake OpenAI transport')
+    def respond(client,system,user,*args):
+        assert not (root/path).exists()
+        assert 'Pyflakes' in user and gate.digest(source) in user and source.strip() in user
+        if 'designing tests' in system:
+            calls.append('scout')
+            return json.dumps(dict(behavior_cases=[[' X ','X'],['Y','Y']]))
+        calls.append('verdict')
+        assert 'test_decisions' in system and 'EXECUTED TESTS' in user
+        assert ('"matched":false' in user) == (outcome == 'false_approval')
+        if outcome=='interrupted' and calls.count('verdict')==1:
+            return '{}'
+        return json.dumps(dict(verdict='safe',qa_score=10,summary='Reviewed',test_decisions=[
+            dict(id=i,status='disputed' if outcome=='dispute' else 'supported',
+                 basis='Invent a new rule' if outcome=='invented' else 'Trim surrounding spaces') for i in range(2)]))
+    monkeypatch.setattr(pipeline,'run_natural_pipeline_stream',generate)
+    monkeypatch.setattr(pipeline.qa,'_get_anthropic_key',offline)
+    monkeypatch.setattr(pipeline.qa,'_get_client',lambda *a:object())
+    monkeypatch.setattr(pipeline.qa,'_openai_qa_json',respond)
+    monkeypatch.setattr('services.build_final_review.review_build',final)
+    events=run(sid,rid)
+    files,h=journal.load(sid,rid,project_identity(sid))
+    assert calls[:3]==['generate','scout','verdict'], (calls,str(events)[-700:])
+    labels=[e.get('label') for e in events if e.get('phase')=='start']
+    assert 'Python compile and Pyflakes' in labels and 'Isolated Python tests' in labels
+    if outcome in ('interrupted','dispute','invented'):
+        assert not files and not (root/path).exists() and h[-1]['_qa_probes']['cases'][0]==[' X ','X']
+        assert calls==['generate','scout','verdict'] and not any(row.get('_behavior') for row in h)
+        if outcome!='interrupted':
+            return
+        events=run(sid,rid)
+        assert calls==['generate','scout','verdict','verdict','final'], (calls,str(events)[-700:])
+    elif outcome=='false_approval':
+        assert not files and not (root/path).exists() and 'final' not in calls
+        assert h[-1]['_behavior']['cases']==[[' X ','X'],['Y','Y']]
+        return
+    assert (root/path).read_text()==source
+    files,h=journal.load(sid,rid,project_identity(sid))
+    assert not any('_qa_probes' in item for item in h) and not gate.final_errors(h,files)
+
+
+@pytest.mark.parametrize('broken,diagnostic',[('return 1\n','return'),('VALUE = undefined_value\n','undefined')])
+def test_native_checks_reject_before_review_then_recheck_rewrite(env,monkeypatch,broken,diagnostic):
+    from services import plan_build_qa,pipeline
+    real_review=plan_build_qa.run_segment_qa
+    root,sid,rid,paths=setup_run(env,monkeypatch,1)
+    monkeypatch.setattr(plan_build_qa,'run_segment_qa',real_review)
+    path,=paths
+    calls=[]
+    async def generate(**kw):
+        assert not (root/path).exists()
+        if calls:
+            assert diagnostic in kw['forced_edit_plan'][0]['description']
+        calls.append('generate')
+        yield event(path,broken if len(calls)==1 else 'VALUE = 1\n')
+    async def review(**kw):
+        assert not (root/path).exists() and kw['new_code']=='VALUE = 1\n'
+        assert gate.digest(kw['new_code']) in kw['targeted_context']
+        calls.append('review');return dict(verdict='safe',qa_score=10)
+    async def final(*args):
+        calls.append('final');return []
+    monkeypatch.setattr(pipeline,'run_natural_pipeline_stream',generate)
+    monkeypatch.setattr(pipeline,'run_qa_agent',review)
+    monkeypatch.setattr('services.build_final_review.review_build',final)
+    events=run(sid,rid)
+    assert calls==['generate','generate','review','final'],(calls,str(events)[-900:])
+    assert (root/path).read_bytes()==b'VALUE = 1\n'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('outcome',['pass','timeout','malformed','blocked'])
+async def test_one_composed_review_including_deletion(monkeypatch,outcome):
+    import asyncio
+    from services import pipeline,build_qa_lab as lab,plan_build_qa as qa
+    monkeypatch.setattr('database.get_setting',lambda k,d=None:d)
+    name='example.ts';before='let a=1;\nlet b=2;\n';after='let a=3;\n'
+    rows=[_change('a','a','let a=1;','let a=3;'),_change('b','b','let b=2;','')]
+    parsed=dict(changes_by_file={name:dict(changes=rows)})
+    ctx=lab.FileReview('receipt',name,(before,after),dict(file=name,sha256=gate.digest(after)))
+    calls=[]
+    async def review(**kw):
+        assert kw['new_code']==after and kw['original_code']==before
+        assert 'change a' in kw['user_request'] and 'remove b' in kw['user_request']
+        calls.append('run')
+        if outcome=='timeout':
+            try: await asyncio.sleep(30)
+            finally: calls.append('cancelled')
+        if outcome=='malformed':return dict(verdict='safe')
+        return dict(verdict='blocked' if outcome=='blocked' else 'safe',qa_score=9)
+    monkeypatch.setattr(pipeline,'run_qa_agent',review)
+    task=qa.run_segment_qa('s','u',parsed,steps=[dict(description=x) for x in ('change a','remove b')],evidence=ctx,timeout_s=.1)
+    if outcome in ('malformed','timeout'):
+        with pytest.raises(RuntimeError):await task
+        assert all('qa_result' not in row for row in rows)
+        assert calls==(['run','cancelled'] if outcome=='timeout' else ['run'])
+    else:
+        assert await task==2 and calls==['run']
+        assert len(qa.apply_blocked_qa_skips(parsed))==(2 if outcome=='blocked' else 0)
+
+
+def test_unavailable_checker_never_pays_for_a_rewrite(env,monkeypatch):
+    from services import build_verification as v
+    root,sid,rid,paths=setup_run(env,monkeypatch,1)
+    calls=[]
+    async def generate(**kw):
+        calls.append('generate');yield event(paths[0],'VALUE = 1\n')
+    monkeypatch.setattr('services.pipeline.run_natural_pipeline_stream',generate)
+    monkeypatch.setattr(v,'verify_segment',lambda *a,**k:v.Verification(unavailable='missing compiler'))
+    events=run(sid,rid)
+    assert 'missing compiler' in str(events) and calls==['generate'] and not (root/paths[0]).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change',['source','plan','cases','file'])
+async def test_probe_resume_rejects_stale_review_before_any_call(change):
+    from services import build_qa_lab as lab
+    ctx=lab.Session('evidence');ctx.saved=None;ctx.request_key='plan';calls=[]
+    async def call(context):
+        calls.append('design');return dict(phase='probe_request',behavior_cases=[['a','A'],['b','B']])
+    async def save(row):ctx.saved=row
+    async def stop(*args):raise RuntimeError('interruption')
+    ctx.save,ctx.run_tool=save,stop
+    with pytest.raises(RuntimeError,match='interruption'):await lab.investigate(call,'a.py','draft',ctx)
+    if change=='cases':ctx.saved['cases'][0][1]='C'
+    if change=='plan':ctx.request_key='other'
+    with pytest.raises(RuntimeError,match='checkpoint'):
+        await lab.investigate(call,'b.py' if change=='file' else 'a.py','new' if change=='source' else 'draft',ctx)
+    assert calls==['design']
+
+
+def test_file_receipt_deltas_missing_tools_and_stale_identity(monkeypatch):
+    from services import build_qa_lab as lab
+    from services.build_verification import Verification
+    import pyflakes.api
+    before='a = unknown\n'
+    after='\n'+before+'b = unknown\n'
+    receipt=lab.inspect_file('a.py',(before,after),Verification())
+    assert receipt['tools'][1]['new_findings']==1 and receipt['tools'][1]['first'][0][0]==3
+    with pytest.raises(RuntimeError,match='verified candidate'):
+        lab.inspect_file('a.py',(before,after),Verification(candidates={'a.py':before}))
+    with pytest.raises(SyntaxError):
+        lab.inspect_file('a.py',(None,'return 1'),Verification())
+    assert 'unavailable' in lab.inspect_file('a.ts',(None,'let a=1'),Verification(session_only=True))['tools'][0]
+    monkeypatch.setattr(pyflakes.api,'check',lambda *a:1)
+    with pytest.raises(RuntimeError,match='Incomplete Pyflakes'):
+        lab.inspect_file('a.py',(None,after),Verification())
+
+
+@pytest.mark.parametrize('decisions',[None,[],[{'id':True,'basis':'x','status':'supported'}],
+    [{'id':0,'basis':'','status':'supported'}],[{'id':0,'basis':'x','status':'ignore'}]])
+def test_invalid_adjudication_never_promotes_examples(decisions):
+    from services import build_qa_lab as lab
+    with pytest.raises(ValueError):
+        lab.adjudicate({'test_decisions':decisions},[dict(id=0,input='a',proposed='A',matched=True)])
+
+
+@pytest.mark.parametrize('case',['disputed_pass','disputed_failure','unsupported_block','false_approval'])
+def test_measured_faults_are_distinct_from_review_predictions(case):
+    from services import build_qa_lab as lab
+    rule='Trim surrounding spaces'
+    rows=[dict(id=i,input=x,proposed=x.strip(),actual=x.strip(),matched=True) for i,x in enumerate([' a ','b',' c '])]
+    if case!='unsupported_block':rows[0].update(actual=' a ',matched=False)
+    decisions=[dict(id=i,status='supported',basis=rule) for i in range(3)]
+    if case.startswith('disputed'):decisions[2]['status']='disputed'
+    if case=='disputed_failure':rows[2].update(actual=' c ',matched=False)
+    review=dict(verdict='safe' if case=='false_approval' else 'blocked',qa_score=9,
+                logic_errors=['module cannot initialize'],test_decisions=decisions)
+    if case in ('disputed_failure','unsupported_block'):
+        with pytest.raises(ValueError):lab.adjudicate(review,rows,rule)
+        return
+    result=lab.adjudicate(review,rows,rule)
+    assert result['verdict']=='blocked' and len(result['behavior_cases'])==(2 if case=='disputed_pass' else 3)
+    assert result['logic_errors']==[json.dumps([' a ','a',' a '])]
+    assert result['observations_for_review']['logic_errors']==['module cannot initialize']
+
+
 def test_selected_subset_is_reviewed_before_exact_write(env, monkeypatch):
     monkeypatch.setenv('SURGICALAI_ISOLATED_PROBES','1')
     root,sid,rid,paths = setup_run(env,monkeypatch,1)
