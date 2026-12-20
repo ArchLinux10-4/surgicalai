@@ -1,0 +1,88 @@
+"""One-shot, opt-in worker for pure Python string transformations. No project imports."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def _confine():
+    import ctypes as c
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (3, 3))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1048576, 1048576))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if sys.platform == 'linux':
+        resource.setrlimit(resource.RLIMIT_AS, (192 << 20, 192 << 20))
+        lib = c.CDLL('libseccomp.so.2')
+        lib.seccomp_init.restype = c.c_void_p
+        ctx = c.c_void_p(lib.seccomp_init(0x00050001))  # deny with EPERM by default
+        if not ctx:
+            raise RuntimeError('Cannot initialize isolation')
+        for name in (b'write', b'exit', b'exit_group', b'brk', b'mmap', b'munmap', b'mremap',
+                     b'mprotect', b'madvise', b'rt_sigreturn', b'rt_sigaction', b'rt_sigprocmask',
+                     b'getpid', b'gettid', b'clock_gettime', b'futex', b'getrandom', b'sigaltstack'):
+            nr = lib.seccomp_syscall_resolve_name(name)
+            if nr < 0 or lib.seccomp_rule_add(ctx, 0x7fff0000, nr, 0):
+                raise RuntimeError('Cannot install isolation rule')
+        if lib.seccomp_load(ctx):
+            raise RuntimeError('Cannot activate isolation')
+    elif sys.platform == 'darwin':
+        resource.setrlimit(resource.RLIMIT_DATA, (192 << 20, 192 << 20))
+        lib = c.CDLL('/usr/lib/libsandbox.dylib')
+        if lib.sandbox_init(b'(version 1)(deny default)', 0, None):
+            raise RuntimeError('Cannot activate isolation')
+    else:
+        raise RuntimeError('Isolation unavailable')
+
+
+def _main():
+    # Preload only standard library dependencies before closing off filesystem access.
+    import ast, collections.abc, math, re, unicodedata, functools, itertools, string, typing
+    source, name, inputs = json.load(sys.stdin)
+    sys.stdin.close()
+    _confine()
+    scope = {'__name__': '_candidate_'}
+    exec(compile(source, '<candidate>', 'exec', dont_inherit=True), scope)
+    fn = scope[name]
+    values = []
+    for text in inputs:
+        try:
+            value = fn(text)
+            if value is not None and (type(value) is not str or len(value) > 1024):
+                raise ValueError()
+            values.append([value])
+        except Exception:
+            values.append([])
+    os.write(1, json.dumps(values, ensure_ascii=True).encode('ascii'))
+    os._exit(0)
+
+
+def observe(source, name, inputs):
+    """Expected values never enter the candidate process. Fail closed on any worker loss."""
+    if os.environ.get('SURGICALAI_ISOLATED_PROBES') != '1':
+        raise RuntimeError('Isolated behavior checks are not enabled')
+    payload = json.dumps([source, name, inputs]).encode()
+    if len(payload) > 1048576 or not 1 <= len(inputs) <= 2048:
+        raise RuntimeError('Behavior check limit exceeded')
+    try:
+        with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as out:
+            proc = subprocess.run([sys.executable, '-I', '-B', '-S', str(Path(__file__).resolve())],
+                                  cwd=cwd, env={}, input=payload, stdout=out, stderr=subprocess.DEVNULL,
+                                  close_fds=True, timeout=5)
+            if proc.returncode:
+                raise RuntimeError('Isolated behavior check unavailable or candidate failed')
+            out.seek(0)
+            values = json.loads(out.read(1048577))
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
+        raise RuntimeError('Isolated behavior check did not finish') from None
+    if (not isinstance(values, list) or len(values) != len(inputs) or
+            any(not isinstance(v, list) or len(v) > 1 or
+                (v and v[0] is not None and (not isinstance(v[0], str) or len(v[0]) > 1024)) for v in values)):
+        raise RuntimeError('Invalid behavior results')
+    return values
+
+
+if __name__ == '__main__':
+    _main()

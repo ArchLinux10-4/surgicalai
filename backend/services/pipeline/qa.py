@@ -1072,6 +1072,17 @@ OTHER FILES IN SESSION (for cross-file checking):
 ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
 {_risks_block}"""
 
+    from services.behavior_gate import ReviewEvidence
+    behavior_review = isinstance(targeted_context, ReviewEvidence)
+    review_system = QA_SYSTEM
+    if behavior_review:
+        review_system = QA_SYSTEM.replace('"logic_errors": [',
+            '"behavior_cases": [["<input>", "<expected string or null>"]],\n  "logic_errors": [', 1)
+        review_system += ('\nFor this pure helper review, behavior_cases is REQUIRED even when blocked. '
+                          'Return 2 to 12 [input, expected] pairs grounded in the provided requirements. '
+                          'Use JSON null for no output. Include each unambiguous counterexample from '
+                          'logic_errors and contrasting positive and negative controls. No executable code. '
+                          'Never change the verdict to accommodate the test cases.')
     _last_qa_err = None
     _qa_had_starvation = False  # tracks thinking-starvation for retry logic
     for _qa_attempt in range(2):
@@ -1088,7 +1099,7 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
             _qa_msg = await _safe_claude_call_refusal_fallback(
                 _qa_aclient, model=_qa_model,
                 desired_text_tokens=16000,
-                system=QA_SYSTEM,
+                system=review_system,
                 messages=[{"role": "user", "content": user_msg}],
             )
             if _is_refusal_response(_qa_msg):
@@ -1149,7 +1160,7 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
             client = _get_client(user_id)
 
             _qa_raw_text = await asyncio.to_thread(
-                _openai_qa_json, client, QA_SYSTEM, user_msg, session_id)
+                _openai_qa_json, client, review_system, user_msg, session_id)
             _dlog("qa_agent_raw_response",
                   session_id=session_id, filename=filename,
                   symbol=symbol_path, model=_qa_model,
@@ -1167,6 +1178,7 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
             "downstream_risks": data.get("downstream_risks", []),
             "type_errors":      data.get("type_errors", []),
             "logic_errors":     data.get("logic_errors", []) or [],
+            **({"behavior_cases": data.get("behavior_cases")} if behavior_review else {}),
             "plan_deviation":   data.get("plan_deviation", ""),
             "skipped_reason":   None,
         }

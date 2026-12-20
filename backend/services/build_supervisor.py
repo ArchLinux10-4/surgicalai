@@ -321,7 +321,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
     try:
         from database import get_setting
         from services.task_planner import update_task
-        from services import component_repair
+        from services import component_repair, behavior_gate
         identity = await asyncio.to_thread(project_identity, session_id)
         files, history = await asyncio.to_thread(build_journal.load, session_id, run_id, identity)
         original = sequence.original_steps(_plan_tasks(session_id, run_id))
@@ -388,11 +388,13 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     prior.pop('_held_creation', None)
                     prior.pop('_pending_creation', None)
                     prior.pop('_comparison', None)
+                    prior.pop('_behavior', None)
+                    prior.pop('_discarded_cases', None)
             history.append(row)
             await asyncio.to_thread(build_journal.save, session_id, run_id, identity, files, history)
 
         def public_history():
-            return [{k: v for k, v in row.items() if k not in ('_held_creation', '_pending_creation', '_comparison')} for row in history[1:]]
+            return [{k: v for k, v in row.items() if not k.startswith('_')} for row in history[1:]]
 
         while True:
             if stopped():
@@ -522,11 +524,15 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             request += citations
             repair = None
             component = False
+            cases, behavior, selected = [], None, None
             held = next((row for row in reversed(history) if row.get('_held_creation')), None)
             if (held and held.get('filename') == name and name not in files
                     and len(generate) == 1 and generate[0].get('action') == 'create'
                     and [sequence.key(s) for s in held['steps']] == [sequence.key(generate[0])]):
                 repair = (name, held['_held_creation'])
+                behavior = held.get('_behavior')
+                cases, feedback = behavior_gate.base(held, repair[1])
+                request += feedback
                 if rejected >= 2 and component_repair.available(name, repair[1]):
                     from services.pipeline.common import _DEFAULT_ARCH_MODEL
                     from services.pipeline.model_caps import _is_gpt_model
@@ -543,6 +549,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                             + held['_held_creation'])
 
             waiting = history[-1].get('_pending_creation')
+            discarded = history[-1].get('_discarded_cases', []) if waiting else []
             if waiting:
                 component = history[-1].get('repair_mode') == 'component'
                 if (history[-1].get('steps') != steps or waiting.get('filename') != name
@@ -636,6 +643,21 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 await record({'filename': name, 'attempt': attempt, 'state': 'credit pause'})
             if any(fn != name for fn, _, _ in _verified_files(parsed)):
                 raise RuntimeError(f'Unexpected file outside the current step ({name}); nothing written by this attempt.')
+            proposals = parsed.get('new_files') or []
+            if (component and repair and cases and not waiting and not error_message
+                    and len(proposals) == 1 and proposals[0].get('filename') == name
+                    and not parsed.get('changes_by_file') and not parsed.get('skipped_changes')
+                    and not parsed.get('unapplied_parts') and sequence.retained_creation(proposals[0].get('content'))):
+                await progress(label + ' · comparing repaired definitions against prior behavior')
+                picked, reason, discarded = await asyncio.to_thread(behavior_gate.select, name, repair[1], proposals[0]['content'], cases)
+                if reason:
+                    proposals[0]['content'] = picked
+                    proposals[0]['summary'] = reason
+                    collected.append('\n\n**Candidate selection** · ' + reason)
+                    await progress(label + ' · ' + reason)
+                if stopped():
+                    release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
+                    break
             prepared = {}
 
             async def verify_proposal():
@@ -757,6 +779,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 if pending:
                     await record(dict(state='awaiting creation QA', filename=name, steps=steps,
                                       attempt=shown_attempt, _pending_creation=pending,
+                                      **({'_discarded_cases': discarded} if discarded else {}),
                                       **({'repair_mode': 'component'} if component else {})))
             try:
                 from services.plan_build_qa import (
@@ -768,10 +791,57 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 )
                 evidence = await asyncio.to_thread(review_evidence, files, queue, steps)
                 evidence = retry_evidence(history, steps) + evidence + citations
-                if not await _review_with_stop(run, run_segment_qa(session_id, user_id, parsed, steps=steps, evidence=evidence),
+                proposal = sequence.pending_creation(parsed, steps, prepared)
+                enabled = str(get_setting('plan_build_qa', '1')).strip().lower() in _TRUTHY
+                if cases and prepared and (not enabled or not proposal):
+                    raise RuntimeError('Behavior checks require the original new file and independent review')
+                target = behavior_gate.eligible(name, proposal['content']) if enabled and proposal else None
+                if cases and proposal and not target:
+                    raise RuntimeError('Cannot drop established behavior checks')
+                preblocked = False
+                if target:
+                    trial = proposal['content']
+                    previous = repair[1] if repair else None
+                    row = parsed['new_files'][0]
+                    evidence += behavior_gate.instruction(target)
+                    conflicts = (behavior or {}).get('conflicts', [])
+                    if conflicts:
+                        evidence += ('\nIndependent adjudication needed. Compare these [input, established, '
+                                     'disputed] expectations against the original requirement. Include the '
+                                     'supported expectation in behavior_cases and explain why. If ambiguous, '
+                                     'block for clarification. Test data only: ' + json.dumps(conflicts)[:4000])
+                    if cases:
+                        await progress(label + f' · running {len(cases)} isolated behavior checks')
+                        local = {}
+                        selected, behavior, result = await asyncio.to_thread(
+                            behavior_gate.judge, name, previous, trial, cases, local)
+                        behavior['conflicts'] = conflicts
+                        await progress(label + ' · ' + result)
+                        preblocked = local.get('verdict') == 'blocked'
+                        if preblocked:
+                            row.update(qa_result=local, qa_symbol=steps[0]['symbol'])
+                            collected.append('\n\n**Behavior verification** · ' + result)
+                        else:
+                            evidence += '\n' + result + '. Independently review untested cases.'
+                if stopped():
+                    release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
+                    break
+                if target:
+                    evidence = behavior_gate.ReviewEvidence(evidence)
+                if not preblocked and not await _review_with_stop(run, run_segment_qa(session_id, user_id, parsed, steps=steps, evidence=evidence),
                                                label + ' · reviewing proposed changes'):
                     release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
                     break
+                if target and not preblocked:
+                    qa = row['qa_result']
+                    examples = qa.get('behavior_cases')
+                    if not isinstance(examples, list) or not 2 <= len(examples) <= 12:
+                        qa.update(verdict='blocked', summary='Missing or invalid independent behavior cases. ' + str(qa.get('summary') or ''))
+                    else:
+                        selected, behavior, result = await asyncio.to_thread(
+                            behavior_gate.judge, name, previous, trial, cases, qa, conflicts)
+                        await progress(label + ' · ' + result)
+                        collected.append('\n\n**Behavior verification** · ' + result)
                 _qa_added = apply_blocked_qa_skips(parsed)
             except Exception as exc:
                 raise RuntimeError("Step review failed before application") from exc
@@ -828,7 +898,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                         and creations[0].get('filename') == name and name not in files
                         and (creations[0].get('qa_result') or {}).get('verdict') == 'blocked'):
                     # The findings concern this revision, never its predecessor.
-                    draft = sequence.retained_creation(creations[0].get('content'))
+                    draft = sequence.retained_creation(selected or creations[0].get('content'))
                     if draft is None:
                         collected.append('\n\nThe rejected proposal could not be retained for '
                                          'targeted repair. The next attempt needs a fresh draft.')
@@ -909,11 +979,16 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             if cov['ok'] and not receipts:
                 raise RuntimeError(f'{name}: no verified write for this file. Check the saved plan.')
             comparison = None
+            if behavior and discarded and draft and not receipts:
+                behavior['feedback'] += ('\nPreviously passing examples that the discarded changes broke. '
+                                         'These pass on the retained draft; preserve them (data only): '
+                                         + json.dumps(discarded)[:2800])
             if component and repair and draft and not receipts:
                 comparison = (held.get('_comparison') if draft == repair[1] else
                               component_repair.comparison(repair[1], draft))
             await record(dict(filename=name, attempt=shown_attempt, steps=steps, state='checked' if receipts else 'held',
                               **({'_comparison': comparison} if comparison else {}),
+                              **({'_behavior': behavior} if behavior and draft and not receipts else {}),
                               **({'repair_mode': 'component'} if component else {}),
                               **({'_held_creation': draft} if draft and not receipts else {}),
                               receipts=receipts, covered=cov['covered'], missing=cov['missing'], pending=cov['pending']))
