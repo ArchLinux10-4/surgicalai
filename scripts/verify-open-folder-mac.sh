@@ -48,3 +48,9 @@ HOME="$scratch/home" SURGICALAI_STATE_DIR="$scratch/release-state" PYTHONPATH=".
   "${py[0]}" -m pytest -q -rs --disable-warnings tests/test_release_candidate.py \
     tests/test_release_review.py tests/test_release_recovery.py
 echo "PASS: native release recovery verification $head"
+# Run opt-in isolation and real supervisor fixtures with the packaged runtime.
+# These use local temporary projects and scripted responses, never a model API.
+HOME="$scratch/home" SURGICALAI_STATE_DIR="$scratch/behavior-state" PYTHONPATH=".:tests:$scratch/tools" \
+  "${py[0]}" -m pytest -q -rs --disable-warnings tests/test_behavior_gate.py \
+    tests/test_build_sequence.py tests/test_build_journal.py tests/test_build_receipts.py
+echo "PASS: native Build regression verification $head"
