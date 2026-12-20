@@ -9,6 +9,32 @@ from services.build_verification import project_identity
 from services.task_planner import create_tasks
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', ['missing', 'duplicate', 'other_file', 'other_symbol', 'blank', 'oversized'])
+async def test_behavior_review_requires_exact_saved_owner(monkeypatch, change):
+    from services import build_qa_lab as lab, plan_build_qa as qa
+    monkeypatch.setattr('database.get_setting', lambda key, default: default)
+    name = 'src/helper.py'
+    step = dict(filename=name, symbol=name, action='create', description='Trim surrounding spaces.')
+    steps = [step]
+    if change == 'missing': steps.clear()
+    if change == 'duplicate': steps.append(step.copy())
+    if change == 'other_file': step['filename'] = 'other/helper.py'
+    if change == 'other_symbol': step['symbol'] = 'wrong'
+    if change == 'blank': step['description'] = '  '
+    if change == 'oversized': step['description'] = 'x' * 6001
+    ctx = lab.Session('receipts only')
+    ctx.filename, ctx.source = name, 'def helper(x): return x.strip()'
+    parsed = dict(new_files=[dict(filename=name, content=ctx.source, summary='Everything passed')],
+                  plan_created_steps=[dict(filename=name, symbol=name)])
+    async def unexpected(*args):
+        pytest.fail('must stop before any provider call')
+    monkeypatch.setattr(lab, 'investigate', unexpected)
+    with pytest.raises(RuntimeError, match='owning plan step|bind the complete'):
+        await qa.run_segment_qa('s', 'u', parsed, steps=steps, evidence=ctx)
+    assert 'qa_result' not in parsed['new_files'][0]
+
+
 @pytest.mark.parametrize('outcome',['pass','false_approval','dispute','interrupted','invented'])
 def test_native_qa_transaction_through_provider_adapter(env, monkeypatch, outcome):
     from services import plan_build_qa, pipeline
@@ -26,7 +52,11 @@ def test_native_qa_transaction_through_provider_adapter(env, monkeypatch, outcom
     calls = []
     async def generate(**kw):
         calls.append('generate')
-        yield event(path,source)
+        envelope = json.loads(event(path, source)[6:])
+        proposal = json.loads(envelope['content'])
+        proposal['new_files'][0]['summary'] = 'Independent workspace: tested 1 combinations; 0 unresolved.'
+        envelope['content'] = json.dumps(proposal)
+        yield 'data: ' + json.dumps(envelope)
     async def final(*args):
         calls.append('final')
         return []
@@ -35,6 +65,8 @@ def test_native_qa_transaction_through_provider_adapter(env, monkeypatch, outcom
     def respond(client,system,user,*args):
         assert not (root/path).exists()
         assert 'Pyflakes' in user and gate.digest(source) in user and source.strip() in user
+        assert 'Independent workspace:' not in user
+        assert 'Expected behavior: Trim surrounding spaces without changing other text.' in user
         if 'designing tests' in system:
             calls.append('scout')
             return json.dumps(dict(behavior_cases=[[' X ','X'],['Y','Y']]))

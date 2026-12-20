@@ -287,6 +287,11 @@ async def run_segment_qa(
                 same_run_context=_sibling_context(item, items),
                 user_request=_step_request(steps, fn, symbol),
             )
+            if native and not whole:
+                # The builder's summary can be a selection receipt, not a specification.
+                # Never present it as expected behavior, including on resumed reviews.
+                options.update(change_description='Review the proposed change against the saved plan.',
+                               new_logic=options['user_request'] or 'No matching step description supplied.')
             if whole:
                 obligations = '\n'.join(str(s.get('description') or '') for s in (steps or []))
                 options.update(original_code=evidence.pair[0] or '', new_code=evidence.pair[1],
@@ -297,9 +302,20 @@ async def run_segment_qa(
             if isinstance(evidence, lab.Session):
                 if len(items) != 1 or not created or evidence.filename != fn or item.code != evidence.source:
                     raise RuntimeError('The QA transaction requires the verified creation')
+                if not steps or len(steps) != 1 or not isinstance(steps[0], dict):
+                    raise RuntimeError('Behavior review requires one owning plan step')
+                owner = steps[0]
+                requirement = owner.get('description')
+                if (owner.get('filename') != fn or owner.get('symbol') != symbol
+                        or not isinstance(requirement, str) or not requirement.strip()
+                        or not options['user_request'] or len(options['user_request']) > 6000):
+                    raise RuntimeError('Cannot bind the complete saved requirement to this creation')
+                evidence.requirement = requirement.strip()
+                options.update(change_description='Only the saved step below defines expected behavior. '
+                               'Cite it verbatim, never progress, prior reviews or test results.',
+                               new_logic=evidence.requirement)
                 async def call(context):
                     return await pipeline.run_qa_agent(**{**options, 'targeted_context': context})
-                evidence.requirement = '\n'.join(str(s.get('description') or '') for s in steps or [])
                 return await lab.investigate(call, fn, item.code, evidence)
             return await pipeline.run_qa_agent(**options)
 
