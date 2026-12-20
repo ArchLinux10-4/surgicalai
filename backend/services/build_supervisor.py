@@ -763,9 +763,6 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 return check
 
             verification = await verify_proposal()
-            if verification.unavailable:
-                raise RuntimeError('Build paused before review: project verification unavailable. '
-                                   + verification.unavailable[:500])
             if run.stop or cancel_requested_for_run(session_id, run_id):
                 release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
                 break
@@ -1216,7 +1213,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             incomplete = {sequence.key(t) for t in updated if t['status'] != 'done'} & segment_keys
             eligible = _eligible_follow_on_keys(session_id, run_id, segment_keys, run.attempts, parsed) & incomplete
             stalled = bool(workspace or redesign) or (component and alternatives >= 1)
-            if (stalled or not eligible or incomplete != eligible or zero_progress_streak >= MAX_ZERO_PROGRESS
+            if (verification.unavailable or stalled or not eligible or incomplete != eligible or zero_progress_streak >= MAX_ZERO_PROGRESS
                     or attempt >= MAX_ATTEMPTS * len(original)):
                 for t in updated:
                     if sequence.key(t) in incomplete and t['status'] != 'cancelled':
