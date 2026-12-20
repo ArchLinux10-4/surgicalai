@@ -88,6 +88,66 @@ def test_exhausted_redesign_survives_review_restart_without_promotion(env, monke
     assert row['state'] == 'held' and '_challenger' not in row and row['_held_creation'] == base
     assert row['_behavior']['reserve']['source'] == trial and row['_behavior']['reserve']['failed'] == [2]
     assert gate.base(row,base)[0] == known + [['c','c'],['d','D']]
+    # A new explicit Build uses only the archived design. Crash before its
+    # independent review, then resume without regenerating or writing early.
+    monkeypatch.setattr('database.get_setting', lambda k,d=None: 'gpt-test' if k=='architect_model' else
+                        ('1' if k in ('plan_build_qa','qa_enabled') else d))
+    fixed = trial.replace('x.upper()', 'x if x == "c" else x.upper()')
+    async def repair(**kw):
+        calls.append('transaction')
+        assert kw['creation_repair'] == (path,trial,True)
+        assert 'Independent repair transaction' in kw['user_request']
+        assert trial in kw['user_request'] and base not in kw['user_request']
+        yield event(path,fixed)
+    monkeypatch.setattr('services.pipeline.run_natural_pipeline_stream',repair)
+    monkeypatch.setattr('services.plan_build_qa.run_segment_qa',interrupt)
+    events = run(sid,rid)
+    files,h = journal.load(sid,rid,identity)
+    assert not files and not (root/path).exists() and h[-1].get('_workspace_parent') == gate.digest(trial), str(events)[-900:]
+    assert h[-1]['_pending_creation']['content'] == fixed
+    async def approve(s,u,parsed,**kw):
+        calls.append('independent')
+        item, = parsed['new_files']
+        assert item['content'] == fixed and not (root/path).exists()
+        item['qa_result'] = dict(verdict='safe',qa_score=10,behavior_cases=[['e','E'],['f','F']])
+        return 1
+    monkeypatch.setattr('services.plan_build_qa.run_segment_qa',approve)
+    run(sid,rid)
+    assert calls == ['generate','review','transaction','independent']
+    assert (root/path).read_text() == fixed
+    files,h = journal.load(sid,rid,identity)
+    assert len(gate.contracts(h)[path]['cases']) == 6 and not gate.final_errors(h,files)
+
+
+def test_review_quotes_only_unambiguous_staged_dependency_pins(monkeypatch):
+    from services.repair_workspace import dependency_evidence
+    monkeypatch.setenv('SURGICALAI_PROBE_TEXT_LIBS','1')
+    row = dict(filename='backend/requirements.txt',content='# private notes\nicukit-pyicu==78.3.1 # private\n')
+    def evidence(rows, source='import icu'):
+        return dependency_evidence('backend/services/example.py',source,rows)
+    report = evidence([row])
+    assert 'requirements.txt:2' in report and 'private' not in report and 'not proof' in report
+    assert not evidence([row,row]) and not evidence([]) and not evidence([row],'import re')
+    assert not evidence([dict(row,filename='elsewhere/requirements.txt')])
+    assert not evidence([dict(row,content='icukit-pyicu==78.3.10')])
+    monkeypatch.delenv('SURGICALAI_PROBE_TEXT_LIBS')
+    assert not evidence([row])
+
+
+def test_branch_transactions_preserve_passes_and_reject_scope_drift(monkeypatch):
+    from services import repair_workspace as ws
+    monkeypatch.setenv('SURGICALAI_ISOLATED_PROBES','1')
+    source = 'A = 0\nB = 0\nC = 1\ndef normalize(x: str) -> str:\n    return str(A*B if x else C)\n'
+    winner = source.replace('A = 0','A = 2').replace('B = 0','B = 3')
+    mixed = winner.replace('C = 1','C = 0')
+    cases = [['x','6'],['','1']]
+    bad = gate.failures(source,'normalize',cases)
+    assert set(bad) == {0}
+    assert ws.solve('a.py',source,mixed,cases,bad)[0] == winner
+    assert ws.solve('a.py',source,mixed,cases,bad,seconds=0)[0] == source
+    assert ws.solve('a.py',source,source.replace('C = 1','C = 0'),cases,bad)[0] == source
+    with pytest.raises(RuntimeError,match='escaped'):
+        ws.solve('a.py',source,mixed+'\nEXTRA = 1\n',cases,bad)
 
 @pytest.mark.parametrize('mutate',['equivalent', 'spaces_only', 'lowercase'])
 def test_restart_and_later_build(env,monkeypatch,mutate):

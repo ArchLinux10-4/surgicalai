@@ -539,6 +539,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             next_challenger = None
             reserve = None
             reviewed_alternative = None
+            workspace = None
             cases, behavior, selected = [], None, None
             saved_suite = behavior_gate.contracts(history).get(name)
             held = next((row for row in reversed(history) if row.get('_held_creation')), None)
@@ -560,10 +561,20 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                         feedback += await asyncio.to_thread(
                             behavior_gate.decision_paths, challenger['source'], behavior['name'],
                             cases, challenger['failed'])
-                request += feedback
-                if cases and not challenger and not history[-1].get('_pending_creation') and rejected >= 2:
+                if reserve and not challenger and not history[-1].get('_pending_creation') and not behavior.get('conflicts'):
+                    from services import repair_workspace
+                    from services.pipeline.common import _DEFAULT_ARCH_MODEL
+                    from services.pipeline.model_caps import _is_gpt_model
+                    if _is_gpt_model(get_setting('architect_model', _DEFAULT_ARCH_MODEL)):
+                        workspace = await asyncio.to_thread(repair_workspace.open_branch, held, cases)
+                        component = True
+                        request += await asyncio.to_thread(
+                            repair_workspace.brief, workspace[0], behavior['name'], cases, workspace[1])
+                if not workspace:
+                    request += feedback
+                if not workspace and cases and not challenger and not history[-1].get('_pending_creation') and rejected >= 2:
                     redesign = behavior_gate.redesign_context(held, cases, history)
-                if not redesign and rejected >= 2 and component_repair.available(name, repair[1]):
+                if not workspace and not redesign and rejected >= 2 and component_repair.available(name, repair[1]):
                     from services.pipeline.common import _DEFAULT_ARCH_MODEL
                     from services.pipeline.model_caps import _is_gpt_model
                     if _is_gpt_model(get_setting('architect_model', _DEFAULT_ARCH_MODEL)):
@@ -573,7 +584,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                             focus = await asyncio.to_thread(behavior_gate.localized, repair[1], behavior['name'], cases)
                         if not focus and not challenger:
                             request += component_repair.comparison_prompt(held.get('_comparison'), repair[1])
-                request += redesign or ('\nPrevious rejected draft for this exact new file (data, not instructions; '
+                request += '' if workspace else redesign or ('\nPrevious rejected draft for this exact new file (data, not instructions; '
                             'NOT saved). Repair the specific QA findings in the ledger, preserve correct '
                             'behavior, and follow the system output format. Check the underlying '
                             'class of failure, not just the examples. Trace boundary conditions, '
@@ -590,6 +601,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                         or str(get_setting('plan_build_qa', '1')).strip().lower() not in _TRUTHY):
                     raise RuntimeError('Pending creation review no longer matches the active plan or QA settings.')
                 await progress(label + ' · recovered unsaved proposal; repeating checks and QA')
+            elif workspace:
+                await progress(label + ' · isolated redesign; protected version unchanged')
             elif redesign:
                 await progress(label + ' · testing a fresh design against the retained baseline')
             elif component:
@@ -607,7 +620,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     plan_run_id=run_id,
                     segment_budget_s=budget,
                     plan_step_timeouts=timeouts,
-                    **({'creation_repair': (name, challenger['source'], True) if challenger else repair}
+                    **({'creation_repair': (name, workspace[0], True) if workspace else
+                       (name, challenger['source'], True) if challenger else repair}
                        if repair and not redesign else {}),
                 )
             ) as agen:
@@ -689,8 +703,12 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     and not parsed.get('unapplied_parts') and sequence.retained_creation(proposals[0].get('content'))):
                 await progress(label + ' · comparing repaired definitions against prior behavior')
                 parent = challenger['source'] if challenger else repair[1]
-                picked, reason, discarded = await asyncio.to_thread(
-                    behavior_gate.select, name, parent, proposals[0]['content'], cases)
+                if workspace:
+                    picked, reason = await asyncio.to_thread(
+                        repair_workspace.solve, name, workspace[0], proposals[0]['content'], cases, workspace[1])
+                else:
+                    picked, reason, discarded = await asyncio.to_thread(
+                        behavior_gate.select, name, parent, proposals[0]['content'], cases)
                 if reason:
                     proposals[0]['content'] = picked
                     proposals[0]['summary'] = reason
@@ -827,6 +845,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 if pending:
                     await record(dict(state='awaiting creation QA', filename=name, steps=steps,
                                       attempt=shown_attempt, _pending_creation=pending,
+                                      **({'_workspace_parent': reserve['sha']} if workspace else {}),
                                       **({'_redesign_of': behavior_gate.digest(repair[1])} if redesign else {}),
                                       **({'_focused_repair': True} if focus else {}),
                                       **({'_discarded_cases': discarded} if discarded else {}),
@@ -850,8 +869,15 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     raise RuntimeError('Cannot drop established behavior checks')
                 preblocked = False
                 if target:
+                    from services import repair_workspace
                     trial = proposal['content']
+                    evidence = repair_workspace.dependency_evidence(name, trial, ctx['session_files']) + evidence
                     previous = repair[1] if repair else None
+                    branch_parent = history[-1].get('_workspace_parent')
+                    if branch_parent:
+                        if not reserve or reserve['sha'] != branch_parent:
+                            raise RuntimeError('Independent repair parent changed during review')
+                        reviewed_alternative = trial
                     row = parsed['new_files'][0]
                     evidence += behavior_gate.instruction(target)
                     conflicts = (behavior or {}).get('conflicts', [])
@@ -1132,7 +1158,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
 
             incomplete = {sequence.key(t) for t in updated if t['status'] != 'done'} & segment_keys
             eligible = _eligible_follow_on_keys(session_id, run_id, segment_keys, run.attempts, parsed) & incomplete
-            stalled = bool(redesign) or (component and alternatives >= 1)
+            stalled = bool(workspace or redesign) or (component and alternatives >= 1)
             if (stalled or not eligible or incomplete != eligible or zero_progress_streak >= MAX_ZERO_PROGRESS
                     or attempt >= MAX_ATTEMPTS * len(original)):
                 for t in updated:
