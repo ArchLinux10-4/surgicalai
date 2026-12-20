@@ -38,14 +38,46 @@ def _confine():
 
 
 def _main():
-    # Preload only standard library dependencies before closing off filesystem access.
-    import ast, collections.abc, math, re, unicodedata, functools, itertools, string, typing
-    source, name, inputs, trace = json.load(sys.stdin)
+    # Preload standard modules and only explicitly enabled, referenced libraries.
+    import __future__, ast, collections.abc, math, re, unicodedata, functools, itertools, string, typing
+    source, name, inputs, trace, libraries = json.load(sys.stdin)
+    if libraries:
+        # Explicit operator opt-in only. Never import from the candidate project,
+        # PYTHONPATH, user site, .pth startup hooks, or an input-supplied path.
+        site = Path(sys.executable).parent.parent / 'lib' / f'python{sys.version_info.major}.{sys.version_info.minor}' / 'site-packages'
+        sys.path.append(str(site))
+        try:
+            modules = set()
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.Import):
+                    modules.update(alias.name.partition('.')[0] for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                    modules.add(node.module.partition('.')[0])
+            if 'icu' in modules:
+                import icu
+                if icu.ICU_VERSION != '78.3':
+                    raise RuntimeError('Unexpected ICU version')
+            if 'sqlparse' in modules:
+                import sqlparse
+                if sqlparse.__version__ != '0.5.5':
+                    raise RuntimeError('Unexpected sqlparse version')
+        finally:
+            sys.path.pop()
     sys.stdin.close()
     _confine()
     scope = {'__name__': '_candidate_'}
-    exec(compile(source, '<candidate>', 'exec', dont_inherit=True), scope)
-    fn = scope[name]
+    try:
+        exec(compile(source, '<candidate>', 'exec', dont_inherit=True), scope)
+        fn = scope[name]
+    except Exception as exc:
+        tb, line = exc.__traceback__, 0
+        while tb:
+            if tb.tb_frame.f_code.co_filename == '<candidate>':
+                line = tb.tb_lineno
+            tb = tb.tb_next
+        kind = 'invalid regular expression' if isinstance(exc, re.error) else 'module initialization error'
+        os.write(1, json.dumps({'startup': kind, 'line': line}).encode('ascii'))
+        os._exit(0)
     values = []
     for text in inputs:
         events = collections.deque(maxlen=24)
@@ -76,7 +108,8 @@ def observe(source, name, inputs, *, trace=False):
     """Expected values never enter the candidate process. Fail closed on any worker loss."""
     if os.environ.get('SURGICALAI_ISOLATED_PROBES') != '1':
         raise RuntimeError('Isolated behavior checks are not enabled')
-    payload = json.dumps([source, name, inputs, trace]).encode()
+    libraries = os.environ.get('SURGICALAI_PROBE_TEXT_LIBS') == '1'
+    payload = json.dumps([source, name, inputs, trace, libraries]).encode()
     if len(payload) > 1048576 or not 1 <= len(inputs) <= 2048:
         raise RuntimeError('Behavior check limit exceeded')
     try:
@@ -90,11 +123,18 @@ def observe(source, name, inputs, *, trace=False):
             values = json.loads(out.read(1048577))
     except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
         raise RuntimeError('Isolated behavior check did not finish') from None
+    if (isinstance(values, dict) and values.get('startup') in ('invalid regular expression', 'module initialization error')
+            and type(values.get('line')) is int and 0 < values['line'] <= len(source.splitlines())):
+        raise CandidateStartupError(f"{values['startup']} at candidate line {values['line']}")
     if (not isinstance(values, list) or len(values) != len(inputs) or
             any(not isinstance(v, list) or len(v) > 1 or
                 (v and v[0] is not None and (not isinstance(v[0], str) or len(v[0]) > (32768 if trace else 1024))) for v in values)):
         raise RuntimeError('Invalid behavior results')
     return values
+
+
+class CandidateStartupError(RuntimeError):
+    pass
 
 
 if __name__ == '__main__':

@@ -104,6 +104,42 @@ def test_exceptions_never_count_as_null(isolated):
     assert gate.failures(helper('1/0'),'normalize',[['x',None]]) == {0:[]}
 
 
+def test_redesign_requires_explicit_baseline_and_only_once(isolated, monkeypatch):
+    source = helper('x.strip()')
+    cases = [[' a ', 'a'], ['x', 'y']]
+    row = dict(filename='x.py', state='held', pending=[{}], repair_mode='component',
+               _held_creation=source, _behavior={'name':'normalize'})
+    monkeypatch.delenv('SURGICALAI_REDESIGN_BASELINE', raising=False)
+    assert not gate.redesign_context(row, cases, [])
+    monkeypatch.setenv('SURGICALAI_REDESIGN_BASELINE', gate.digest(source))
+    text = gate.redesign_context(row, cases, [])
+    assert 'normalize(x: str)' in text and 'x.strip()' not in text and '["x","y"]' in text
+    assert not gate.redesign_context(row, cases, [{'_redesign_of':gate.digest(source)}])
+    assert not gate.redesign_context({**row,'_held_creation':source+'\n'}, cases, [])
+    assert not gate.redesign_context({**row,'state':'checked'}, cases, [])
+    assert not gate.redesign_context(row, [], [])
+    monkeypatch.delenv('SURGICALAI_PROBE_TEXT_LIBS', raising=False)
+    assert not gate.eligible('x.py','import icu\n'+source)
+    monkeypatch.setenv('SURGICALAI_PROBE_TEXT_LIBS', '1')
+    assert gate.eligible('x.py','import icu, sqlparse\n'+source) == 'normalize'
+    assert not gate.eligible('x.py','import project\n'+source)
+
+
+def test_alternative_progress_is_bounded_and_never_authorizes_write(isolated):
+    base, trial = helper('x'), helper('x.upper()')
+    cases = [['a', 'A'], ['b', 'B']]
+    qa = dict(verdict='safe', behavior_cases=[['c','c'],['d','d']])
+    selected, state, _ = gate.judge('x.py', base, trial, cases, qa)
+    assert selected == base and qa['verdict'] == 'blocked'
+    prior = {'count':3, 'failed':None}
+    alt = gate.retain_alternative(base, trial, state['cases'], 'normalize', prior)
+    assert alt['failed'] == [2,3] and alt['count'] == 4
+    assert alt['baseline'] == gate.digest(base) and alt['sha'] == gate.digest(trial)
+    assert gate.retain_alternative(base, trial, state['cases'], 'normalize', alt) is None
+    assert gate.retain_alternative(base, trial, state['cases'], 'normalize', dict(alt,count=1)) is None
+    assert cases == [['a', 'A'], ['b', 'B']]
+
+
 def test_supervisor_rejects_regression_then_reviews_exact_winner(isolated, env, monkeypatch):
     root, sid, rid, paths = setup_run(env, monkeypatch, 1)
     generated, reviewed, final = [], [], []
@@ -133,3 +169,93 @@ def test_supervisor_rejects_regression_then_reviews_exact_winner(isolated, env, 
         run(sid,rid)
     assert reviewed == [drafts[0], drafts[2]] and final == [True]
     assert (root / paths[0]).read_text() == drafts[2]
+    from services import build_journal
+    from services.build_verification import project_identity
+    files, history = build_journal.load(sid, rid, project_identity(sid))
+    suite = gate.contracts(history)[paths[0]]
+    assert suite['cases'] == [['a','a'],['b','Z'],['c','Z']]
+    assert not gate.final_errors(history, files)
+    assert gate.final_errors(history, {paths[0]: (None, drafts[0])})
+    assert not any('_held_creation' in row for row in history)
+    identity = project_identity(sid)
+    key = (paths[0], gate.digest(drafts[2]))
+    inherited = gate.prior_contracts(sid, 'next', identity, set(paths))
+    assert inherited == {key: suite}
+    assert (paths[0], gate.digest(drafts[0])) not in inherited
+    assert not gate.prior_contracts(sid, rid, identity, set(paths))
+    assert not gate.prior_contracts(sid, 'next', identity[:-1] + ('other',), set(paths))
+    assert not gate.prior_contracts('other', 'next', identity, set(paths))
+    assert not gate.prior_contracts(sid, 'next', (), set(paths))
+    assert not gate.prior_contracts(sid, 'next', identity, {'other/' + paths[0]})
+    monkeypatch.delenv('SURGICALAI_ISOLATED_PROBES')
+    assert not gate.prior_contracts(sid, 'next', identity, set(paths))
+    with pytest.raises(RuntimeError):
+        gate.final_errors(history, files)
+
+
+def test_replay_rejects_order_dependence_and_changed_contract(isolated):
+    source = 'seen = []\ndef normalize(x: str) -> str:\n    seen.append(x)\n    return str(len(seen))\n'
+    cases = [['a', '1'], ['b', '2']]
+    state = dict(name='normalize', cases=cases, sha=gate.digest(source))
+    suite = gate.contract('one.py', source, state)
+    assert not gate.failures(source, 'normalize', cases)
+    assert '0/2' in gate.replay('one.py', source, suite)
+    for path, data in [('two.py', suite), ('one.py', dict(suite, cases=cases[:1]))]:
+        with pytest.raises(RuntimeError):
+            gate.replay(path, source, data)
+    for bad in [dict(state, conflicts=[['a','1','3']]), dict(state, sha='stale')]:
+        with pytest.raises(RuntimeError):
+            gate.contract('one.py', source, bad)
+
+
+def test_validation_phase_cannot_renew_or_trade_failures(isolated):
+    original, trial = helper('x'), helper('x.upper()')
+    known = [['a','A'],['b','B']]
+    expanded = known + [['c','c'],['d','d']]
+    result = gate.after_review(original, trial, known, expanded, 'normalize', {'count':4})
+    assert result['validation_start'] == 2 and result['count'] == 5 and result['failed'] == [2,3]
+    assert not gate.after_review(original, original, known, expanded, 'normalize', {'count':4})
+    assert not gate.after_review(original, trial, known, expanded, 'normalize', result)
+    assert not gate.retain_alternative(original, helper('x.lower()'), expanded, 'normalize', result)
+    better = gate.retain_alternative(original, helper('x if x=="c" else x.upper()'), expanded, 'normalize', result)
+    assert better['count'] == 6 and better['failed'] == [3]
+    assert not gate.retain_alternative(original, trial, expanded, 'normalize', better)
+    assert not gate.retain_alternative(original, trial, expanded, 'normalize', dict(better,count=7))
+
+
+def test_broken_initializer_does_not_discard_independent_fix(isolated):
+    before = 'import re\nPAT = re.compile("abc")\n' + helper('x')
+    trial = 'import re\nPAT = re.compile("(")\n' + helper('x.upper()')
+    picked, reason, discarded = gate.select('one.py', before, trial, [['a','A'],['B','B']])
+    assert picked == before.replace('return x', 'return x.upper()')
+    assert 'PAT' in reason and not discarded
+
+
+def test_final_repair_cannot_undo_accepted_behavior(isolated, env, monkeypatch):
+    import json
+    from test_build_apply import _change
+    root, sid, rid, paths = setup_run(env, monkeypatch, 1)
+    path = paths[0]
+    first = helper('x.upper()')
+    calls = []
+    async def generate(**kw):
+        calls.append(True)
+        if len(calls) == 1:
+            yield event(path, first)
+        else:
+            assert (root/path).read_text() == first
+            edit = _change('repair', path, first.rstrip(), helper('x.lower()').rstrip())
+            yield 'data: ' + json.dumps(dict(type='smart_result', content=json.dumps(dict(
+                changes_by_file={path: {'changes': [edit]}}, new_files=[]))))
+    async def qa(s, u, parsed, **kw):
+        for row in parsed.get('new_files', []):
+            row['qa_result'] = dict(verdict='safe', qa_score=10, behavior_cases=[['a','A'],['b','B']])
+        return 1
+    async def review(*args):
+        return [dict(filename=path, symbol=path, reason='Review casing')]
+    monkeypatch.setattr('services.pipeline.run_natural_pipeline_stream', generate)
+    monkeypatch.setattr('services.plan_build_qa.run_segment_qa', qa)
+    monkeypatch.setattr('services.build_final_review.review_build', review)
+    events = run(sid,rid)
+    assert len(calls) >= 2 and (root/path).read_text() == first
+    assert 'Behavior regression' in str(events)
