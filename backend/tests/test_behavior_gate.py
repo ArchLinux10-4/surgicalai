@@ -11,6 +11,73 @@ def helper(expr):
     return f'def normalize(x: str) -> str:\n    return {expr}\n'
 
 
+@pytest.mark.parametrize('limits,expected', [((-1,-1),192), ((100,100),100), ((64,100),64)])
+def test_mac_cap_accounts_for_preloaded_map_without_raising_limits(limits, expected):
+    from services.behavior_worker import _darwin_limit
+    from types import SimpleNamespace
+    mapped = 400 << 30
+    original = tuple(mapped + (x << 20) if x >= 0 else -1 for x in limits)
+    calls = []
+    resource = SimpleNamespace(RLIMIT_DATA=2, RLIM_INFINITY=-1,
+        getrlimit=lambda key: calls[-1][1] if calls else original,
+        setrlimit=lambda key, pair: calls.append((key, pair)))
+    _darwin_limit(resource, mapped)
+    assert calls == [(2, (mapped + (expected << 20),) * 2)]
+
+
+def test_mac_cap_rejects_invalid_measurement_and_unconfirmed_limit():
+    from services.behavior_worker import _darwin_limit
+    from types import SimpleNamespace
+    calls = []
+    resource = SimpleNamespace(RLIMIT_DATA=2, RLIM_INFINITY=-1,
+        getrlimit=lambda key: (1000,1000), setrlimit=lambda key, pair: calls.append(pair))
+    for value in (None, True, 0, -2, 1000, 1 << 63):
+        with pytest.raises(RuntimeError):
+            _darwin_limit(resource, value)
+    assert not calls
+    resource.getrlimit = lambda key: (-1,-1)
+    with pytest.raises(RuntimeError, match='confirm'):
+        _darwin_limit(resource, 100)
+    assert len(calls) == 1
+
+
+def test_worker_setup_failure_never_scores_or_executes(monkeypatch, tmp_path):
+    import subprocess
+    from services import behavior_worker as worker
+    from pathlib import Path
+    import json
+    marker = tmp_path / 'must-not-run'
+    source = f'open({str(marker)!r}, "w").close()\n' + helper('x')
+    setup = ('import runpy,sys; m=runpy.run_path(sys.argv[1]); '
+             'm["_main"].__globals__["_confine"]=lambda: 1/0; m["_main"]()')
+    proc = subprocess.run([sys.executable, '-I', '-B', '-S', '-c', setup, str(Path(worker.__file__).resolve())],
+        input=json.dumps([source,'normalize',['ok'],False,False]).encode(), capture_output=True, timeout=8)
+    assert proc.returncode == 78 and not marker.exists() and not proc.stdout
+    monkeypatch.setenv('SURGICALAI_ISOLATED_PROBES','1')
+    monkeypatch.setattr(worker.subprocess, 'run', lambda *args, **kw: proc)
+    with pytest.raises(RuntimeError, match='isolation setup failed'):
+        gate.failures(source,'normalize',[['ok', None]])
+
+
+def test_native_mac_limit_is_installed_in_disposable_child():
+    if sys.platform != 'darwin':
+        pytest.skip('Requires Mach task_info and the Darwin kernel')
+    import subprocess
+    from services import behavior_worker as worker
+    code = '''import runpy, sys, resource
+m=runpy.run_path(sys.argv[1])
+before=resource.getrlimit(resource.RLIMIT_DATA)
+mapped=m['_darwin_mapped_bytes']()
+m['_darwin_limit'](resource, mapped)
+soft,hard=resource.getrlimit(resource.RLIMIT_DATA)
+assert mapped < soft == hard <= mapped + (192 << 20)
+assert all(soft <= n for n in before if n != resource.RLIM_INFINITY)
+print('confirmed')'''
+    result = subprocess.run([sys.executable,'-I','-B','-S','-c',code,worker.__file__],
+                            capture_output=True,text=True,timeout=8)
+    assert result.returncode == 0 and result.stdout.strip() == 'confirmed', result.stderr
+
+
 def test_focus_retains_repeated_decision_and_rejects_omitted_changes(isolated):
     draft = ('#' + 'p' * 16000 + '\nFLAG = "A"\nOTHER = 3\n'
              'def _reject(s):\n    return s.startswith(FLAG)\n'

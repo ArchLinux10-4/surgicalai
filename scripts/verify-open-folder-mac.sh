@@ -39,9 +39,10 @@ test "${#py[@]}" -eq 1 && test -x "${py[0]}" || exit 1
 # Only fixed, trusted input is used for startup diagnostics. Do not expose
 # stderr from project code or relax the worker sandbox to make a test pass.
 "${py[0]}" -I -B -S - <<'PY'
-import json, os, pathlib, subprocess, sys, tempfile
+import json, pathlib, subprocess, sys, tempfile
 worker = pathlib.Path('backend/services/behavior_worker.py').resolve(strict=True)
 data = json.dumps(['def identity(x: str) -> str:\n    return x\n', 'identity', ['control'], False, False]).encode()
+passed = False
 with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as result:
     for label, dest in [('file', result), ('pipe', subprocess.PIPE)]:
         p = subprocess.run([sys.executable, '-I', '-B', '-S', str(worker)], cwd=cwd,
@@ -50,6 +51,10 @@ with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as result:
         value = p.stdout if label == 'pipe' else result.read()
         print('Fixed isolation probe:', label, 'exit:', p.returncode,
               'correct:', value == b'[["control"]]', 'diagnostic:', p.stderr[-1200:].decode(errors='replace'))
+        if label == 'file':
+            passed = p.returncode == 0 and value == b'[["control"]]'
+if not passed:
+    raise SystemExit('Production worker control failed; no candidate behavior was evaluated')
 PY
 # The app build installs locked dependencies in a separate disposable clone.
 # Reuse that exact compiler in the verification checkout, never a global shim.
@@ -72,6 +77,24 @@ echo "PASS: native release recovery verification $head"
 # Run opt-in isolation and real supervisor fixtures with the packaged runtime.
 # These use local temporary projects and scripted responses, never a model API.
 HOME="$scratch/home" SURGICALAI_STATE_DIR="$scratch/behavior-state" PYTHONPATH=".:tests:$scratch/tools" \
-  "${py[0]}" -m pytest -q -rs --tb=short --disable-warnings tests/test_behavior_gate.py \
-    tests/test_build_sequence.py tests/test_build_journal.py tests/test_build_receipts.py
+  "${py[0]}" -m pytest -q -rs --tb=short --disable-warnings --junitxml="$scratch/build-tests.xml" tests/test_behavior_gate.py \
+    tests/test_behavior_lifecycle.py tests/test_build_sequence.py tests/test_build_journal.py tests/test_build_receipts.py
+"${py[0]}" -I -B -S - "$scratch/build-tests.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+cases = list(ET.parse(sys.argv[1]).iter('testcase'))
+required = {'test_native_mac_limit_is_installed_in_disposable_child',
+            'test_restart_and_later_build[equivalent]',
+            'test_restart_and_later_build[spaces_only]',
+            'test_restart_and_later_build[lowercase]',
+            'test_worker_setup_failure_never_scores_or_executes',
+            'test_child_cannot_read_project_or_write_file',
+            'test_combined_ts_already_written_still_checked',
+            'test_pre_and_post_save_ts_deltas_match_for_new_and_existing_files',
+            'test_final_repair_cannot_undo_accepted_behavior'}
+missing = required - {case.get('name') for case in cases}
+incomplete = [case.get('name') for case in cases if any(case.find(tag) is not None for tag in ('skipped', 'error', 'failure'))]
+if missing or incomplete:
+    raise SystemExit(f'Native Build checks missing: {sorted(missing)}, incomplete: {incomplete}')
+print('Native Build checks executed without skips:', len(cases))
+PY
 echo "PASS: native Build regression verification $head"

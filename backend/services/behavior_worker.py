@@ -7,6 +7,34 @@ import tempfile
 from pathlib import Path
 
 
+def _darwin_mapped_bytes():
+    """MACH_TASK_BASIC_INFO.virtual_size for this worker, before candidate execution."""
+    import ctypes as c
+    lib = c.CDLL(None)
+    task = c.c_uint.in_dll(lib, 'mach_task_self_').value
+    info = (c.c_uint64 * 6)()  # 48-byte mach_task_basic_info, aligned for virtual_size
+    count = c.c_uint(c.sizeof(info) // c.sizeof(c.c_int))
+    lib.task_info.argtypes = [c.c_uint, c.c_int, c.c_void_p, c.POINTER(c.c_uint)]
+    lib.task_info.restype = c.c_int
+    if lib.task_info(task, 20, c.byref(info), c.byref(count)) or count.value != 12 or not info[0]:
+        raise RuntimeError('Cannot measure Mac worker mappings')
+    return info[0]
+
+
+def _darwin_limit(resource, mapped):
+    # XNU vm_map_set_data_limit compares against the *entire* existing map,
+    # including shared libraries. Bound growth, never raise an inherited limit.
+    if type(mapped) is not int or not 0 < mapped < (1 << 63) - (192 << 20):
+        raise RuntimeError('Invalid Mac worker mapping size')
+    limits = resource.getrlimit(resource.RLIMIT_DATA)
+    ceiling = min([mapped + (192 << 20)] + [x for x in limits if x != resource.RLIM_INFINITY])
+    if ceiling <= mapped:
+        raise RuntimeError('Insufficient inherited Mac worker limit')
+    resource.setrlimit(resource.RLIMIT_DATA, (ceiling, ceiling))
+    if resource.getrlimit(resource.RLIMIT_DATA) != (ceiling, ceiling):
+        raise RuntimeError('Cannot confirm Mac worker limit')
+
+
 def _confine():
     import ctypes as c
     import resource
@@ -29,8 +57,8 @@ def _confine():
         if lib.seccomp_load(ctx):
             raise RuntimeError('Cannot activate isolation')
     elif sys.platform == 'darwin':
-        resource.setrlimit(resource.RLIMIT_DATA, (192 << 20, 192 << 20))
         lib = c.CDLL('/usr/lib/libsandbox.dylib')
+        _darwin_limit(resource, _darwin_mapped_bytes())
         if lib.sandbox_init(b'(version 1)(deny default)', 0, None):
             raise RuntimeError('Cannot activate isolation')
     else:
@@ -64,7 +92,10 @@ def _main():
         finally:
             sys.path.pop()
     sys.stdin.close()
-    _confine()
+    try:
+        _confine()
+    except Exception:
+        os._exit(78)  # Never execute a candidate if limits or sandbox setup fail.
     scope = {'__name__': '_candidate_'}
     try:
         exec(compile(source, '<candidate>', 'exec', dont_inherit=True), scope)
@@ -117,6 +148,8 @@ def observe(source, name, inputs, *, trace=False):
             proc = subprocess.run([sys.executable, '-I', '-B', '-S', str(Path(__file__).resolve())],
                                   cwd=cwd, env={}, input=payload, stdout=out, stderr=subprocess.DEVNULL,
                                   close_fds=True, timeout=5)
+            if proc.returncode == 78:
+                raise RuntimeError('Worker isolation setup failed; behavior not evaluated')
             if proc.returncode:
                 raise RuntimeError('Isolated behavior check unavailable or candidate failed')
             out.seek(0)
