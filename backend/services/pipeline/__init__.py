@@ -273,6 +273,7 @@ from .json_repair import (  # noqa: F401
 
 from .plan_window import (  # noqa: F401
     PLAN_EXECUTE_DECL_EXPAND_BUDGET,
+    PLAN_DECOMPOSE_MAX_PARTS,
     PLAN_EXECUTE_MAX_WINDOW,
     PLAN_FOLLOWUP_MAX_PARTS,
     _camel_token_permutations,
@@ -282,6 +283,9 @@ from .plan_window import (  # noqa: F401
     compute_plan_execute_window,
     expand_plan_execute_window_for_declarations,
     parse_plan_followup_verdict,
+    parse_plan_step_refusal,
+    plan_step_excerpt,
+    symbol_outline,
 )
 
 from .qa import (  # noqa: F401

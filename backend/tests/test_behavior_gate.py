@@ -387,3 +387,39 @@ def test_final_repair_cannot_undo_accepted_behavior(isolated, env, monkeypatch):
     events = run(sid,rid)
     assert len(calls) >= 2 and (root/path).read_text() == first
     assert 'Behavior regression' in str(events)
+
+
+# --- the best verified draft must be the baseline for examples added by later review ---
+def test_improved_baseline_rules():
+    from services import behavior_gate as g
+    ok = {}
+    assert g.is_improved_baseline(False, 'old', 'new', 'new', ok)
+    assert not g.is_improved_baseline(True, 'old', 'new', 'new', ok)          # isolated redesigns stay separate
+    assert not g.is_improved_baseline(False, 'old', 'new', 'old', ok)         # old draft was kept
+    assert not g.is_improved_baseline(False, 'old', 'old', 'old', ok)         # nothing new
+    assert not g.is_improved_baseline(False, None, 'new', 'new', ok)          # no baseline to replace
+    assert not g.is_improved_baseline(False, 'old', 'new', 'new', {'verdict': 'blocked'})
+
+
+def test_later_examples_are_judged_against_the_draft_that_passed_everything_known(monkeypatch):
+    """Reproduces the live loss: old baseline fails 19 known cases, new draft passes them all but fails
+    three review examples added afterwards. Against the old baseline the new draft looks like a regression."""
+    from services import behavior_gate as g
+    monkeypatch.setattr(g, 'eligible', lambda filename, source: 'f')
+    known = [[f'k{i}', 'ok'] for i in range(5)]
+    old_fails, new_fails = {'k0', 'k1'}, {'n0'}
+
+    def failures(source, name, cases):
+        bad = old_fails if source == 'old' else new_fails if source == 'new' else set()
+        return {i: [None] for i, (x, _) in enumerate(cases) if x in bad}
+    monkeypatch.setattr(g, 'failures', failures)
+    # before review: the new draft passes all known cases and is selected
+    chosen, _, _ = g.judge('f.py', 'old', 'new', known, {})
+    assert chosen == 'new'
+    # review adds an example the new draft fails. Compared with the OLD baseline (the bug) it is rejected...
+    extra = {'behavior_cases': [['n0', 'ok'], ['n1', 'ok']]}
+    kept, _, _ = g.judge('f.py', 'old', 'new', known, dict(extra))
+    assert kept == 'old'
+    # ...compared with the draft that was just selected (the fix), the better draft is kept.
+    kept, behavior, summary = g.judge('f.py', 'new', 'new', known, dict(extra))
+    assert kept == 'new' and '0 regressions' in summary and len(behavior['cases']) == 7

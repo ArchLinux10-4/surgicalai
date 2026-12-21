@@ -70,8 +70,11 @@ def test_plan_step_edit_sources_include_build_rules():
     from services.gpt_correction import execute_single_edit_gpt
     from services.grok_correction import execute_single_edit_grok
     from services.pipeline import _execute_single_edit
+    from services.pipeline.natural_pipeline import _build_single_edit_prompt
 
-    for fn in (_execute_single_edit, execute_single_edit_gpt, execute_single_edit_grok):
+    # The Claude step prompt is built in one shared helper that _execute_single_edit calls.
+    assert "_build_single_edit_prompt(" in inspect.getsource(_execute_single_edit)
+    for fn in (_build_single_edit_prompt, execute_single_edit_gpt, execute_single_edit_grok):
         assert "BUILD_BEST_PRACTICES" in inspect.getsource(fn)
 
 

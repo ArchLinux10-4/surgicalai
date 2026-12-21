@@ -162,7 +162,9 @@ def test_run_structural_qa_wires_change_description():
 def test_pipeline_execute_task_uses_compute_helper():
     import inspect
     from services import pipeline as p
-    src = inspect.getsource(p._execute_single_edit)
+    # The prompt and window are built by the helper that _execute_single_edit calls.
+    assert "_build_single_edit_prompt(" in inspect.getsource(p._execute_single_edit)
+    src = inspect.getsource(p._execute_single_edit) + inspect.getsource(__import__("services.pipeline.natural_pipeline", fromlist=["x"])._build_single_edit_prompt)
     assert "compute_plan_execute_window" in src
     assert "capped" in src
     assert "execute_task_mega_window_capped" in src

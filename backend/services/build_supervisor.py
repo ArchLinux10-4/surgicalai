@@ -935,6 +935,11 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                             await asyncio.to_thread(behavior_gate.failures, previous, target, cases)
                             selected, result = previous, str(exc)
                             local.update(verdict='blocked', summary=result, logic_errors=[result])
+                        if behavior_gate.is_improved_baseline(fresh, previous, trial, selected, local):
+                            # This draft passed every known check and replaces the older baseline that
+                            # failed some. New review examples must be compared with it, not with that
+                            # older draft; otherwise the better draft is discarded for failing new examples.
+                            previous = trial
                         if fresh and selected == previous and trial != previous and local.get('verdict') == 'blocked':
                             next_challenger = await asyncio.to_thread(
                                 behavior_gate.retain_alternative, previous, trial, cases, target, challenger)

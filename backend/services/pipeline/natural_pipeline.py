@@ -114,12 +114,16 @@ from .model_caps import (
     _max_output_tokens,
 )
 from .plan_window import (
+    PLAN_DECOMPOSE_MAX_PARTS,
     PLAN_EXECUTE_MAX_WINDOW,
     apply_plan_edit_to_content,
     compiler_context,
     compute_plan_execute_window,
     expand_plan_execute_window_for_declarations,
     parse_plan_followup_verdict,
+    parse_plan_step_refusal,
+    plan_step_excerpt,
+    symbol_outline,
 )
 from .prompts import (
     NATURAL_SYSTEM,
@@ -533,32 +537,20 @@ async def _execute_single_new_file(
         return None
 
 
-async def _execute_single_edit(
-    aclient, model: str,
+def _build_single_edit_prompt(
     filename: str, symbol_name: str, change_description: str,
     file_content: str, symbol_map, user_request: str,
     session_id: str = "", user_id: str = "",
-    max_wait_s: float = 120.0,
     *,
-    on_text=None,
-    hard_ceiling_s: float | None = None,
     window_description: str | None = None,
     anchored_only: bool = False,
-) -> str | None:
-    """
-    Focused single-symbol edit call for Plan→Execute orchestration.
-    Sends only the relevant file's content and asks Claude to produce
-    exactly ONE <surgical_edit> block. Returns the raw edit JSON string
-    or None if the call fails.
+) -> tuple[str, str]:
+    """The (system, user) prompt of one focused plan-step edit, for every provider.
 
-    ``window_description`` (follow-up passes): text used ONLY to place the
-    window. The model still reads ``change_description``. A follow-up carries
-    the whole step's wording in the prompt, but only the one remaining part
-    should pull the window, or the generic words win again.
-
-    ``anchored_only`` (follow-up passes): ask for old_code/new_code only. A
-    follow-up block is applied by exact text match, so a line-range block or a
-    whole-symbol block would be dropped (session 5f3fb45a).
+    This is the body ``_execute_single_edit`` has always built, moved here unchanged so
+    a GPT or Grok executor shows the model the same windowed, numbered file and the
+    same anchored-edit rules as the Claude one. Raises ``_PlanSymbolNotFound`` when
+    the target cannot be located.
     """
     import json as _json
 
@@ -842,6 +834,43 @@ async def _execute_single_edit(
             "Produce exactly ONE <surgical_edit> block now."
         )
 
+    return focused_system, focused_user
+
+
+async def _execute_single_edit(
+    aclient, model: str,
+    filename: str, symbol_name: str, change_description: str,
+    file_content: str, symbol_map, user_request: str,
+    session_id: str = "", user_id: str = "",
+    max_wait_s: float = 120.0,
+    *,
+    on_text=None,
+    hard_ceiling_s: float | None = None,
+    window_description: str | None = None,
+    anchored_only: bool = False,
+    report_truncation: bool = False,
+) -> str | None:
+    """
+    Focused single-symbol edit call for Plan→Execute orchestration.
+    Sends only the relevant file's content and asks Claude to produce
+    exactly ONE <surgical_edit> block. Returns the raw edit JSON string
+    or None if the call fails.
+
+    ``window_description`` (follow-up passes): text used ONLY to place the
+    window. The model still reads ``change_description``. A follow-up carries
+    the whole step's wording in the prompt, but only the one remaining part
+    should pull the window, or the generic words win again.
+
+    ``anchored_only`` (follow-up passes): ask for old_code/new_code only. A
+    follow-up block is applied by exact text match, so a line-range block or a
+    whole-symbol block would be dropped (session 5f3fb45a).
+    """
+    focused_system, focused_user = _build_single_edit_prompt(
+        filename, symbol_name, change_description, file_content, symbol_map,
+        user_request, session_id, user_id,
+        window_description=window_description, anchored_only=anchored_only,
+    )
+
     import asyncio as _asyncio_se
 
     # Per-item timeout: cap any single Anthropic call.
@@ -922,6 +951,10 @@ async def _execute_single_edit(
               session_id=session_id, user_id=user_id,
               filename=filename, symbol=symbol_name,
               response_preview=text[:300])
+        if report_truncation and getattr(_final, "stop_reason", None) == "max_tokens":
+            # Cut off at the output limit: too big for one block, so the Build splits it.
+            from services.plan_step_refusal import truncated_step_refusal
+            return truncated_step_refusal(filename, symbol_name)
         return None
 
     except TimeoutError:
@@ -1009,6 +1042,194 @@ def _followup_raw_to_json(raw) -> str | None:
     return None
 
 
+_PLAN_DECOMPOSE_SYSTEM = (
+    "A plan step could not be written as ONE code edit. The editor declined and said why.\n"
+    "Split the step into the separate single-place changes it needs, in the order they "
+    "should be made, so each can be written as its own small edit.\n\n"
+    "Reply with JSON only, nothing else: "
+    '{"complete": false, "remaining": [{"what": "one concrete change, naming the code it '
+    'sits next to in backticks"}]}\n\n'
+    "Rules: at most 6 items, one place each. Include EVERY place the step names inside the "
+    "named symbol; other symbols have their own steps. Each item must stand alone and say "
+    "exactly what to add or change there. Do not invent work the step does not ask for.\n"
+    "An OUTLINE of the symbol's members (line: text) follows the plan step. In every item, "
+    "name in backticks the exact member from the outline that the change sits in or next to, "
+    "copied as written; the editor finds the place by that name.\n"
+    "The plan's own text for the step may follow. Use every identifier exactly as the plan "
+    "writes it; never invent a name the plan or the outline does not contain."
+)
+
+
+def _outline_for(symbol_map, symbol_name: str, content: str) -> str:
+    """The members of ``symbol_name`` as ``line: text``, or ``""`` when it cannot be found."""
+    for s_ in getattr(symbol_map, "symbols", None) or []:
+        if symbol_name in (getattr(s_, "full_path", ""), getattr(s_, "name", "")):
+            try:
+                return symbol_outline(content, int(s_.start_line), int(s_.end_line))
+            except Exception:
+                return ""
+    return ""
+
+
+def _plan_text_block(user_request: str, filename: str, symbol_name: str) -> str:
+    """The saved plan's paragraph for this step, ready to append to a judge prompt."""
+    ex = plan_step_excerpt(user_request or "", filename, symbol_name)
+    return f"\n\nPLAN TEXT for this step (authoritative for names):\n{ex}" if ex else ""
+
+
+def _is_satisfied_noop(parsed) -> bool:
+    """A part answered with identical old and new code: that place already has the change."""
+    return (
+        isinstance(parsed, dict)
+        and isinstance(parsed.get("old_code"), str)
+        and bool(parsed["old_code"].strip())
+        and parsed["old_code"] == parsed.get("new_code")
+    )
+
+
+async def _plan_part_edit(
+    aclient, model: str, arch_model: str, *,
+    filename: str, symbol_name: str, description: str, content: str, symbol_map,
+    user_request: str, session_id: str, user_id: str, window_description: str,
+    max_wait_s: float,
+):
+    """One anchored single-place edit of a plan step, on whichever provider runs the Build.
+
+    Claude is exactly ``_execute_single_edit``. GPT and Grok show the model the SAME
+    windowed, numbered prompt (``_build_single_edit_prompt``) through their own executors;
+    before this they could not run a follow-up part at all.
+    """
+    if aclient is not None:
+        return await _execute_single_edit(
+            aclient, model, filename, symbol_name, description, content, symbol_map,
+            user_request, session_id, user_id,
+            max_wait_s=max_wait_s, hard_ceiling_s=max_wait_s,
+            window_description=window_description, anchored_only=True,
+        )
+    prompt = _build_single_edit_prompt(
+        filename, symbol_name, description, content, symbol_map, user_request,
+        session_id, user_id, window_description=window_description, anchored_only=True,
+    )
+    if _is_grok_model(arch_model):
+        from services.grok_correction import execute_single_edit_grok
+        return await execute_single_edit_grok(
+            _get_client_for_model(arch_model, user_id, session_id=session_id), arch_model,
+            filename, symbol_name, description, content, symbol_map, user_request,
+            _chat_create, _dlog, get_setting=get_setting, session_id=session_id,
+            user_id=user_id, max_wait_s=max_wait_s, prompt=prompt,
+        )
+    from services.gpt_correction import execute_single_edit_gpt
+    return await execute_single_edit_gpt(
+        _get_client(user_id), "gpt-5.6-terra", filename, symbol_name, description,
+        content, symbol_map, user_request, _chat_create, _dlog, get_setting=get_setting,
+        session_id=session_id, user_id=user_id, max_wait_s=max_wait_s, prompt=prompt,
+    )
+
+
+async def _plan_step_judge(
+    aclient, model: str, arch_model: str, system: str, user_text: str, *,
+    session_id: str, user_id: str, max_tokens: int = 700,
+) -> str:
+    """The judge's reply text, from Claude or from the user's GPT/Grok correction model."""
+    if aclient is not None:
+        msg = await _stream_and_collect(
+            aclient, model=model, max_tokens=max_tokens, system=system,
+            messages=[{"role": "user", "content": user_text}],
+        )
+    else:
+        msg = await _qa_heal_correction_call(
+            None, arch_model=arch_model, user_id=user_id, session_id=session_id,
+            model=_qa_heal_correction_model(None, arch_model), max_tokens=max_tokens,
+            system=system, messages=[{"role": "user", "content": user_text}],
+        )
+    return "".join(
+        getattr(b, "text", "") or ""
+        for b in (getattr(msg, "content", None) or [])
+        if getattr(b, "type", "text") == "text"
+    )
+
+
+async def _decompose_refused_step(
+    aclient, model: str, arch_model: str, *,
+    filename: str, symbol_name: str, description: str, refusal: str,
+    content: str, symbol_map, user_request: str,
+    session_id: str = "", user_id: str = "", budget_s: float = 120.0,
+):
+    """A step the editor declined as one block, split into single-place edits.
+
+    The editor answered "this needs several separate edits" and wrote none. One judge call
+    lists the places; the first that applies to ``content`` is returned as the step's
+    edit and the rest as ``remaining`` for ``_plan_step_followups`` to chain. Parts that
+    could not be written come back in ``unapplied`` so the step is never reported whole.
+
+    Returns ``(first_raw_json | None, remaining, unapplied, status)``. Never raises.
+    """
+    import asyncio as _aio
+    import re as _re
+
+    t0 = time.monotonic()
+
+    def _left() -> float:
+        return max(5.0, budget_s - (time.monotonic() - t0))
+
+    try:
+        text = await _aio.wait_for(_plan_step_judge(
+            aclient, model, arch_model, _PLAN_DECOMPOSE_SYSTEM,
+            f"Symbol: {symbol_name} in {filename}\n\nPlan step:\n{description}\n\n"
+            f"The editor declined to write one edit and said:\n{refusal[:1500]}"
+            + _plan_text_block(user_request, filename, symbol_name)
+            + (lambda o: f"\n\nOUTLINE of `{symbol_name}` (line: text):\n{o}" if o else "")(
+                _outline_for(symbol_map, symbol_name, content)),
+            session_id=session_id, user_id=user_id, max_tokens=900,
+        ), timeout=_left())
+    except _AnthropicCreditExhaustedError:
+        return None, [], [], "credit_exhausted"
+    except Exception as e:
+        _dlog("plan_decompose_judge_error", session_id=session_id, user_id=user_id,
+              filename=filename, symbol=symbol_name, error=str(e)[:200])
+        return None, [], [], "judge_error"
+    parts = parse_plan_followup_verdict(text, max_parts=PLAN_DECOMPOSE_MAX_PARTS)
+    _dlog("plan_decompose_verdict", session_id=session_id, user_id=user_id,
+          filename=filename, symbol=symbol_name, parts=parts, refusal=refusal[:300])
+    if not parts:
+        return None, [], [], "no_parts"
+    unapplied: list = []
+    for n, part_text in enumerate(parts):
+        try:
+            raw = await _plan_part_edit(
+                aclient, model, arch_model, filename=filename, symbol_name=symbol_name,
+                description=(
+                    f"{part_text}\n\n(This is one part of the plan step: {description}\n"
+                    "The other parts are made separately. Do ONLY this part.)"
+                ),
+                content=content, symbol_map=symbol_map, user_request=user_request,
+                session_id=session_id, user_id=user_id,
+                window_description=part_text, max_wait_s=_left(),
+            )
+        except _AnthropicCreditExhaustedError:
+            unapplied.extend(parts[n:])
+            return None, [], unapplied, "credit_exhausted"
+        except Exception as e:
+            _dlog("plan_decompose_part_error", session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, part=part_text[:200], error=str(e)[:200])
+            unapplied.append(part_text)
+            continue
+        raw_json = _followup_raw_to_json(raw) if raw else None
+        new_content, _parsed_part = apply_plan_edit_to_content(raw_json or raw or "", content)
+        if _is_satisfied_noop(_parsed_part):
+            # The editor found the change already in place: nothing to write, nothing missing.
+            _dlog("plan_decompose_part_already_satisfied", session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, part=part_text[:200])
+            continue
+        if new_content is None or new_content == content:
+            _dlog("plan_decompose_part_not_applicable", session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, part=part_text[:200], raw_len=len(raw or ""))
+            unapplied.append(part_text)
+            continue
+        return raw_json, parts[n + 1:], unapplied, "split"
+    return None, [], unapplied, "no_part_applied"
+
+
 async def _plan_step_followups(
     aclient, model: str, *,
     filename: str, symbol_name: str, description: str,
@@ -1017,6 +1238,9 @@ async def _plan_step_followups(
     session_id: str = "", user_id: str = "",
     budget_s: float = 120.0, on_progress=None,
     unapplied: list | None = None,
+    arch_model: str = "",
+    preset_parts: list | None = None,
+    rounds: int = 1,
 ):
     """Finish the parts of a plan step that one focused window could not reach.
 
@@ -1034,6 +1258,15 @@ async def _plan_step_followups(
     ("render 'Editor 9/10' when compact") came back as a signature-only edit in
     3 of 3 replays, and the judge named the missing button text 3 of 3 times.
     ``plan_step_followup_small=false`` restores the old mega-symbol-only judge.
+
+    Provider: with a Claude client (``aclient``) every call is exactly what it always was.
+    Without one, the judge and the parts run on the user's GPT or Grok model
+    (``arch_model``). Before, those users got no follow-up at all.
+
+    ``preset_parts``: parts already listed by ``_decompose_refused_step``; the first
+    judge call is skipped. ``rounds``: after the parts of one round are applied, the
+    judge looks again (with every edit so far) up to this many rounds in total, so a
+    step with more places than one judge may list still finishes.
     """
     import asyncio as _aio
     import json as _json
@@ -1049,48 +1282,17 @@ async def _plan_step_followups(
             target = s_
             break
     if target is None:
+        # Parts already listed by a decomposed step must not vanish with the step.
+        if unapplied is not None:
+            unapplied.extend(preset_parts or [])
         return [], content, "symbol_not_in_map"
     sym_lines = int(target.end_line) - int(target.start_line) + 1
     if (
-        sym_lines <= PLAN_EXECUTE_MAX_WINDOW
+        not preset_parts
+        and sym_lines <= PLAN_EXECUTE_MAX_WINDOW
         and get_setting("plan_step_followup_small", "true") == "false"
     ):
         return [], content, "small_symbol"
-
-    try:
-        try:
-            first_view = _json.dumps(_json.loads(first_raw), indent=1)[:6000]
-        except Exception:
-            first_view = (first_raw or "")[:6000]
-        msg = await _aio.wait_for(
-            _stream_and_collect(
-                aclient, model=model, max_tokens=700, system=_PLAN_FOLLOWUP_SYSTEM,
-                messages=[{"role": "user", "content": (
-                    f"Symbol: {symbol_name} in {filename}\n\n"
-                    f"Plan step:\n{description}\n\n"
-                    f"The edit made for it:\n{first_view}"
-                )}],
-            ),
-            timeout=_left(),
-        )
-        verdict_text = "".join(
-            getattr(b, "text", "") or ""
-            for b in (getattr(msg, "content", None) or [])
-            if getattr(b, "type", "") == "text"
-        )
-    except _AnthropicCreditExhaustedError:
-        return [], content, "credit_exhausted"
-    except Exception as e:
-        _dlog("plan_followup_judge_error", session_id=session_id, user_id=user_id,
-              filename=filename, symbol=symbol_name, error=str(e)[:200])
-        return [], content, "judge_error"
-
-    parts = parse_plan_followup_verdict(verdict_text)
-    _dlog("plan_followup_verdict", session_id=session_id, user_id=user_id,
-          filename=filename, symbol=symbol_name, remaining=parts,
-          complete=not parts, response_preview=verdict_text[:300])
-    if not parts:
-        return [], content, "complete"
 
     # Names an earlier edit just created exist in the file only because of that
     # edit. They say where the work WAS, not where it still is, so they must not
@@ -1116,74 +1318,124 @@ async def _plan_step_followups(
     cur = content
     cur_map = symbol_map
     status = "done"
-    for n, part in enumerate(parts):
-        if on_progress is not None:
+    for round_no in range(max(1, rounds)):
+        if round_no == 0 and preset_parts:
+            parts = list(preset_parts)
+        else:
             try:
-                on_progress(f"Finishing the rest of this step ({n + 1}/{len(parts)})...")
-            except Exception:
-                pass
-        # Later passes must see earlier ones: re-parse so symbol lines are current.
-        if n:
+                try:
+                    shown = [first_raw] + extra if round_no else [first_raw]
+                    views = []
+                    for raw_ in shown:
+                        try:
+                            views.append(_json.dumps(_json.loads(raw_), indent=1))
+                        except Exception:
+                            views.append(raw_ or "")
+                    first_view = "\n".join(views)[:6000]
+                except Exception:
+                    first_view = (first_raw or "")[:6000]
+                verdict_text = await _aio.wait_for(
+                    _plan_step_judge(
+                        aclient, model, arch_model, _PLAN_FOLLOWUP_SYSTEM,
+                        f"Symbol: {symbol_name} in {filename}\n\n"
+                        f"Plan step:\n{description}\n\n"
+                        f"The edit{'s' if round_no else ''} made for it:\n{first_view}"
+                        + (_plan_text_block(user_request, filename, symbol_name) if preset_parts else "")
+                        + (lambda o: f"\n\nOUTLINE of `{symbol_name}` (line: text):\n{o}" if o else "")(
+                            _outline_for(cur_map, symbol_name, cur) if preset_parts else ""),
+                        session_id=session_id, user_id=user_id,
+                    ),
+                    timeout=_left(),
+                )
+            except _AnthropicCreditExhaustedError:
+                return extra, cur, "credit_exhausted"
+            except Exception as e:
+                _dlog("plan_followup_judge_error", session_id=session_id, user_id=user_id,
+                      filename=filename, symbol=symbol_name, error=str(e)[:200])
+                return extra, cur, "judge_error"
+            parts = parse_plan_followup_verdict(verdict_text)
+            _dlog("plan_followup_verdict", session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, remaining=parts,
+                  complete=not parts, response_preview=verdict_text[:300], round=round_no)
+        if not parts:
+            return extra, cur, ("complete" if not extra else status)
+
+        applied_before = len(extra)
+        for n, part in enumerate(parts):
+            if on_progress is not None:
+                try:
+                    on_progress(f"Finishing the rest of this step ({n + 1}/{len(parts)})...")
+                except Exception:
+                    pass
+            # Later passes must see earlier ones: re-parse so symbol lines are current.
+            if n or round_no:
+                try:
+                    cur_map = parser.parse(cur, filename)
+                except Exception:
+                    pass
             try:
-                cur_map = parser.parse(cur, filename)
-            except Exception:
-                pass
-        try:
-            raw = await _execute_single_edit(
-                aclient, model, filename, symbol_name,
-                (
-                    f"{part}\n\n(This is one remaining part of the plan step: "
-                    f"{description}\nThe other parts are handled separately or are "
-                    "already in the file shown. Do ONLY this part.)"
-                ),
-                cur, cur_map, user_request, session_id, user_id,
-                max_wait_s=_left(), hard_ceiling_s=_left(),
-                window_description=_re.sub(
-                    r"[A-Za-z_][A-Za-z0-9_]{2,}",
-                    lambda m: "" if m.group(0) in introduced else m.group(0),
-                    part,
-                ),
-                anchored_only=True,
-            )
-        except _PlanStepTimeout:
-            status = "timeout"
-            for p_ in parts[n:]:
-                _miss(p_)
-            break
-        except _AnthropicCreditExhaustedError:
-            status = "credit_exhausted"
-            for p_ in parts[n:]:
-                _miss(p_)
-            break
-        except Exception as e:
-            _dlog("plan_followup_pass_error", session_id=session_id, user_id=user_id,
-                  filename=filename, symbol=symbol_name, part=part[:200], error=str(e)[:200])
-            status = "pass_error"
-            _miss(part)
-            continue
-        if not raw:
-            _dlog("plan_followup_no_block", session_id=session_id, user_id=user_id,
-                  filename=filename, symbol=symbol_name, part=part[:200])
-            _miss(part)
-            continue
-        # The model answers in the forms any edit block can take, not only strict
-        # JSON. Read it the way the main edit parser does (session 5f3fb45a).
-        raw_json = _followup_raw_to_json(raw)
-        new_content, parsed = apply_plan_edit_to_content(raw_json or raw, cur)
-        if new_content is None or new_content == cur:
-            _dlog("plan_followup_not_applicable", session_id=session_id, user_id=user_id,
+                raw = await _plan_part_edit(
+                    aclient, model, arch_model, filename=filename, symbol_name=symbol_name,
+                    description=(
+                        f"{part}\n\n(This is one remaining part of the plan step: "
+                        f"{description}\nThe other parts are handled separately or are "
+                        "already in the file shown. Do ONLY this part.)"
+                    ),
+                    content=cur, symbol_map=cur_map, user_request=user_request,
+                    session_id=session_id, user_id=user_id,
+                    window_description=_re.sub(
+                        r"[A-Za-z_][A-Za-z0-9_]{2,}",
+                        lambda m: "" if m.group(0) in introduced else m.group(0),
+                        part,
+                    ),
+                    max_wait_s=_left(),
+                )
+            except _PlanStepTimeout:
+                status = "timeout"
+                for p_ in parts[n:]:
+                    _miss(p_)
+                return extra, cur, status
+            except _AnthropicCreditExhaustedError:
+                status = "credit_exhausted"
+                for p_ in parts[n:]:
+                    _miss(p_)
+                return extra, cur, status
+            except Exception as e:
+                _dlog("plan_followup_pass_error", session_id=session_id, user_id=user_id,
+                      filename=filename, symbol=symbol_name, part=part[:200], error=str(e)[:200])
+                status = "pass_error"
+                _miss(part)
+                continue
+            if not raw:
+                _dlog("plan_followup_no_block", session_id=session_id, user_id=user_id,
+                      filename=filename, symbol=symbol_name, part=part[:200])
+                _miss(part)
+                continue
+            # The model answers in the forms any edit block can take, not only strict
+            # JSON. Read it the way the main edit parser does (session 5f3fb45a).
+            raw_json = _followup_raw_to_json(raw)
+            new_content, parsed = apply_plan_edit_to_content(raw_json or raw, cur)
+            if preset_parts and _is_satisfied_noop(parsed):
+                # A part of a split step the file already satisfies (an earlier part wrote it).
+                _dlog("plan_followup_already_satisfied", session_id=session_id, user_id=user_id,
+                      filename=filename, symbol=symbol_name, part=part[:200])
+                continue
+            if new_content is None or new_content == cur:
+                _dlog("plan_followup_not_applicable", session_id=session_id, user_id=user_id,
+                      filename=filename, symbol=symbol_name, part=part[:200],
+                      has_old_code=bool(parsed and parsed.get("old_code")),
+                      parsed=bool(raw_json), raw_len=len(raw))
+                _miss(part)
+                continue
+            parsed["_chain_seq"] = chain_seq
+            extra.append(_json.dumps(parsed))
+            introduced |= _new_names(raw_json or raw)
+            cur = new_content
+            _dlog("plan_followup_applied", session_id=session_id, user_id=user_id,
                   filename=filename, symbol=symbol_name, part=part[:200],
-                  has_old_code=bool(parsed and parsed.get("old_code")),
-                  parsed=bool(raw_json), raw_len=len(raw))
-            _miss(part)
-            continue
-        parsed["_chain_seq"] = chain_seq
-        extra.append(_json.dumps(parsed))
-        introduced |= _new_names(raw_json or raw)
-        cur = new_content
-        _dlog("plan_followup_applied", session_id=session_id, user_id=user_id,
-              filename=filename, symbol=symbol_name, part=part[:200],
-              file_len_before=len(content), file_len_after=len(cur))
+                  file_len_before=len(content), file_len_after=len(cur))
+        if len(extra) == applied_before:
+            break
     return extra, cur, status
 
 
@@ -7267,7 +7519,7 @@ async def run_natural_pipeline_stream(
                             p_content, p_smap, user_request,
                             session_id, user_id,
                             max_wait_s=max(5.0, min(_step_cap, _budget_left)),
-                            on_text=_on_text,
+                            on_text=_on_text, report_truncation=True,
                             hard_ceiling_s=max(5.0, _budget_left),
                         )
                     elif _is_grok_model(arch_model):
@@ -7288,7 +7540,7 @@ async def run_natural_pipeline_stream(
                             get_setting=get_setting,
                             session_id=session_id, user_id=user_id,
                             max_wait_s=max(5.0, min(_step_cap, _budget_left)),
-                            on_text=_on_text,
+                            on_text=_on_text, report_truncation=True,
                         )
                     else:
                         # No Anthropic key configured (GPT-only user) — fall
@@ -7307,7 +7559,7 @@ async def run_natural_pipeline_stream(
                             get_setting=get_setting,
                             session_id=session_id, user_id=user_id,
                             max_wait_s=max(5.0, min(_step_cap, _budget_left)),
-                            on_text=_on_text,
+                            on_text=_on_text, report_truncation=True,
                         )
                     if _serial_plan:
                         _focused_attempts[p_filename] += 1
@@ -7334,8 +7586,45 @@ async def run_natural_pipeline_stream(
                                        "content": f"⏳ Still editing {p_symbol}... ({_elapsed}s)"})
                     # Normalize before live completion, checkpoints, chaining and
                     # QA. An explicit no-op is not a completed plan step.
-                    result_raw = _followup_raw_to_json(_edit_task.result())
+                    _raw_edit = _edit_task.result()
+                    result_raw = _followup_raw_to_json(_raw_edit)
                     _blocked_reason = "QA found the step incomplete: Focused edit call produced no valid edit block"
+                    # The editor may answer "this needs several separate edits" and write
+                    # none (session 7ece0955). Split the step into single-place edits
+                    # instead of reporting it as unwritable; the rest chain below.
+                    _split_parts: list = []
+                    _split_unapplied: list = []
+                    _split_refusal = (
+                        "" if get_setting("plan_step_decompose", "true") == "false"
+                        or get_setting("plan_step_followup", "true") == "false"
+                        else parse_plan_step_refusal(_raw_edit)
+                    )
+                    if _split_refusal:
+                        yield sse({"type": "progress",
+                                   "content": f"Splitting {p_symbol} into smaller edits..."})
+                        _split_task = asyncio.ensure_future(_decompose_refused_step(
+                            aclient, model_for("plan_step"), arch_model,
+                            filename=p_filename, symbol_name=p_symbol, description=p_description,
+                            refusal=_split_refusal, content=p_content, symbol_map=p_smap,
+                            user_request=user_request, session_id=session_id, user_id=user_id,
+                            budget_s=max(5.0, min(_step_cap * 2, PIPELINE_DEADLINE_S - _pipeline_elapsed())),
+                        ))
+                        while not _split_task.done():
+                            await asyncio.wait({_split_task}, timeout=15)
+                            if not _split_task.done():
+                                yield sse({"type": "progress", "content": f"⏳ Still splitting {p_symbol}..."})
+                        try:
+                            _split_first, _split_parts, _split_unapplied, _split_status = _split_task.result()
+                        except Exception as _split_err:
+                            _split_first, _split_parts, _split_unapplied, _split_status = None, [], [], "error"
+                            _dlog("plan_decompose_error", session_id=session_id, user_id=user_id,
+                                  filename=p_filename, symbol=p_symbol, error=str(_split_err)[:200])
+                        _dlog("plan_decompose_done", session_id=session_id, user_id=user_id,
+                              filename=p_filename, symbol=p_symbol, status=_split_status,
+                              first=bool(_split_first), remaining=len(_split_parts),
+                              unapplied=len(_split_unapplied))
+                        if _split_first:
+                            result_raw = _split_first
                     _parsed = json.loads(result_raw) if result_raw else None
                     _anchor_failed = False
                     _resolver_edit = _parsed
@@ -7553,14 +7842,13 @@ async def run_natural_pipeline_stream(
                         # only (the Grok/GPT fallbacks are unchanged).
                         _fu_content = file_content_lookup_stream.get(p_filename)
                         if (
-                            aclient is not None
-                            and get_setting("plan_step_followup", "true") != "false"
+                            get_setting("plan_step_followup", "true") != "false"
                             and _fu_content
                             and _fu_content != p_content
                             and (not _serial_plan or not _serial._syntax(p_filename, p_content, _fu_content))
                         ):
                             _fu_msgs: list = []
-                            _fu_unapplied: list = []
+                            _fu_unapplied: list = list(_split_unapplied)
                             _fu_budget = max(
                                 5.0, min(_step_cap * 2, PIPELINE_DEADLINE_S - _pipeline_elapsed()),
                             )
@@ -7573,6 +7861,9 @@ async def run_natural_pipeline_stream(
                                 session_id=session_id, user_id=user_id,
                                 budget_s=_fu_budget, on_progress=_fu_msgs.append,
                                 unapplied=_fu_unapplied,
+                                arch_model=arch_model,
+                                preset_parts=_split_parts or None,
+                                rounds=2 if _split_parts else 1,
                             ))
                             while not _fu_task.done():
                                 await asyncio.wait({_fu_task}, timeout=5)
@@ -7582,6 +7873,10 @@ async def run_natural_pipeline_stream(
                                 _fu_blocks, _fu_new, _fu_status = _fu_task.result()
                             except Exception as _fu_err:
                                 _fu_blocks, _fu_new, _fu_status = [], _fu_content, "error"
+                                if not _fu_blocks:
+                                    # The chained parts never ran; the step is not whole.
+                                    _fu_unapplied.extend(
+                                        p_ for p_ in _split_parts if p_ not in _fu_unapplied)
                                 _dlog("plan_followup_error",
                                       session_id=session_id, user_id=user_id,
                                       filename=p_filename, symbol=p_symbol,
@@ -7603,6 +7898,14 @@ async def run_natural_pipeline_stream(
                                   filename=p_filename, symbol=p_symbol,
                                   added_blocks=len(_fu_blocks), status=_fu_status,
                                   unapplied=len(_fu_unapplied))
+                        elif _split_parts or _split_unapplied:
+                            # The split step's remaining parts could not be chained (the file
+                            # did not change or failed the syntax check). Say so; never report
+                            # the step as whole.
+                            for _part in list(_split_parts) + list(_split_unapplied):
+                                _plan_unapplied_parts.append({
+                                    "filename": p_filename, "symbol": p_symbol, "part": _part,
+                                })
                     else:
                         if _serial_plan:
                             _missing_draft = _blocked_reason
