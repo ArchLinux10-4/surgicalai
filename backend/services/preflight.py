@@ -265,7 +265,13 @@ def stamp_grok_preflight(native_turn, dropped_raws, message: str) -> None:
 
 # ── Splice ───────────────────────────────────────────────────────────────────
 
-def _lookup_symbol(symbol_maps, filename: str, symbol_name: str):
+def _lookup_symbol(symbol_maps, filename: str, symbol_name: str, edit: Optional[dict] = None):
+    """The symbol an edit targets, or None when the label and the code do not agree on one.
+
+    A file path or an unknown name gives None unless the edit's own code (old_code or line
+    numbers) sits inside exactly one symbol. None means the caller treats it as a file-level
+    edit; it never splices the edit over a symbol that merely resembles the label.
+    """
     if not symbol_maps or not symbol_name:
         return None
     entry = symbol_maps.get(filename)
@@ -273,9 +279,11 @@ def _lookup_symbol(symbol_maps, filename: str, symbol_name: str):
     if smap is None:
         return None
     try:
-        from services.pipeline import _fuzzy_find_symbol
-        symbol, _method = _fuzzy_find_symbol(smap, symbol_name)
-        return symbol
+        from services.symbol_label import resolve_symbol_for_edit
+        edit = edit or {}
+        return resolve_symbol_for_edit(
+            smap, symbol_name, filename, str(edit.get("old_code") or ""),
+            edit.get("edit_start_line"), edit.get("edit_end_line")).symbol
     except Exception:
         return None
 
@@ -349,7 +357,7 @@ def apply_edits_to_text(original: str, edits: List[dict], symbol_maps, filename:
         if method == "line_splice":
             nxt = _splice_lines(text, start, end, new_code)
         elif method == "old_code_fallback" and edit.get("old_code"):
-            symbol = _lookup_symbol(symbol_maps, filename, str(edit.get("symbol") or ""))
+            symbol = _lookup_symbol(symbol_maps, filename, str(edit.get("symbol") or ""), edit)
             nxt, refusal = _apply_old_code(text, edit.get("old_code") or "", new_code, symbol, filename)
             if refusal:
                 skipped.append({"key": block_key(edit), "reason": "line splice did not apply", "refusal": refusal})
@@ -361,7 +369,7 @@ def apply_edits_to_text(original: str, edits: List[dict], symbol_maps, filename:
         applied.append(block_key(edit))
 
     for edit in other_edits:
-        symbol = _lookup_symbol(symbol_maps, filename, str(edit.get("symbol") or ""))
+        symbol = _lookup_symbol(symbol_maps, filename, str(edit.get("symbol") or ""), edit)
         new_code = edit.get("new_code")
         old_code = edit.get("old_code")
         nxt = None
@@ -704,7 +712,7 @@ def _original_snippet(original: str, edit: dict, symbol_maps, filename: str) -> 
         return str(edit.get("old_code"))
     if edit.get("edit_start_line") and edit.get("edit_end_line"):
         return _span_text(original, int(edit["edit_start_line"]), int(edit["edit_end_line"]))
-    symbol = _lookup_symbol(symbol_maps, filename, str(edit.get("symbol") or ""))
+    symbol = _lookup_symbol(symbol_maps, filename, str(edit.get("symbol") or ""), edit)
     if symbol is not None:
         return symbol.code or ""
     return ""

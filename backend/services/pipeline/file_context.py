@@ -544,95 +544,26 @@ def _build_focused_window(
     return "\n".join(parts)
 
 
-def _fuzzy_find_symbol(smap, symbol_name: str):
+def _fuzzy_find_symbol(smap, symbol_name: str, filename: str = ""):
     """
-    Comprehensive symbol finder — tries 6 strategies before giving up.
-    Returns (symbol, method_description) or (None, None).
+    Find the symbol a model's ``symbol`` label names. Returns (symbol, method) or (None, None).
 
-    Strategies (in order of confidence):
-    1. Exact full_path match
-    2. Exact name match
-    3. Case-insensitive match
-    4. Substring containment (either direction)
-    5. Token overlap (splits camelCase/snake_case and finds shared tokens)
-    6. Character-set similarity (shared chars ratio ≥ 0.70)
+    A label is a hint, not evidence, so this only answers when the name is unambiguous:
+    an exact name, the same name in another case or naming style, ``A.b`` through an
+    indexed ancestor or qualifier, or a phrase that contains the name as a whole word
+    ("the executemany function"). A file path is a file-level edit and names no symbol.
+    Several candidates, or a name that merely resembles another, give (None, None) and
+    the caller anchors the edit by the code it points at (``resolve_symbol_for_edit``).
+
+    The earlier version guessed by substring, shared words and shared letters. On this
+    repo's own files that sent a bare file path to an unrelated symbol 47% of the time
+    and a new name to the existing symbol that resembled it 94% of the time. See
+    ``services/symbol_label.py`` and ``tests/symbol_match_sim.py``.
     """
-    if not smap or not smap.symbols or not symbol_name:
-        return None, None
+    from services.symbol_label import resolve_symbol_label
 
-    sn = symbol_name
-    sn_lower = sn.lower()
-
-    # 1. Exact full_path
-    for s in smap.symbols:
-        if getattr(s, "full_path", "") == sn:
-            return s, "exact"
-
-    # 2. Exact name
-    for s in smap.symbols:
-        if getattr(s, "name", "") == sn:
-            return s, "exact_name"
-
-    # 3. Case-insensitive
-    for s in smap.symbols:
-        if getattr(s, "full_path", "").lower() == sn_lower:
-            return s, "case_insensitive"
-        if getattr(s, "name", "").lower() == sn_lower:
-            return s, "case_insensitive"
-
-    # 4. Substring containment (prefer smallest match = most specific)
-    sub_candidates = []
-    for s in smap.symbols:
-        fp = getattr(s, "full_path", "").lower()
-        nm = getattr(s, "name", "").lower()
-        size = getattr(s, "end_line", 0) - getattr(s, "start_line", 0)
-        if sn_lower in fp or sn_lower in nm:
-            sub_candidates.append((size, s, "substring_in_symbol"))
-        elif fp in sn_lower or nm in sn_lower:
-            sub_candidates.append((size, s, "symbol_in_request"))
-    if sub_candidates:
-        sub_candidates.sort(key=lambda x: x[0])
-        _, sym, method = sub_candidates[0]
-        return sym, method
-
-    # 5. Token overlap — split camelCase/snake_case into tokens, score shared tokens
-    def _tokens(name: str) -> set:
-        # Split on capital letters and underscores
-        parts = re.sub(r'([A-Z])', r'_\1', name).replace('-', '_').lower().split('_')
-        return {p for p in parts if len(p) >= 3}
-
-    sn_tokens = _tokens(sn)
-    if sn_tokens:
-        token_candidates = []
-        for s in smap.symbols:
-            nm = getattr(s, "name", "")
-            sym_tokens = _tokens(nm)
-            overlap = sn_tokens & sym_tokens
-            if overlap:
-                size = getattr(s, "end_line", 0) - getattr(s, "start_line", 0)
-                token_candidates.append((len(overlap), -size, s))
-        if token_candidates:
-            token_candidates.sort(key=lambda x: (-x[0], x[1]))
-            _, _, sym = token_candidates[0]
-            return sym, "token_overlap"
-
-    # 6. Character-set similarity ≥ 70%
-    sn_chars = set(sn_lower)
-    best_ratio = 0.0
-    best_sym = None
-    for s in smap.symbols:
-        nm = getattr(s, "name", "").lower()
-        if len(nm) < 3:
-            continue
-        shared = len(sn_chars & set(nm))
-        ratio = shared / max(len(sn_lower), len(nm))
-        if ratio > best_ratio:
-            best_ratio = ratio
-            best_sym = s
-    if best_sym and best_ratio >= 0.70:
-        return best_sym, f"char_similarity({best_ratio:.0%})"
-
-    return None, None
+    resolution = resolve_symbol_label(smap, symbol_name, filename)
+    return resolution.symbol, resolution.method
 
 
 _REJECTED_EDIT_CLIP = 24000

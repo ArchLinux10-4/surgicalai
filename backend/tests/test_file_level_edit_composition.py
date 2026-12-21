@@ -165,14 +165,23 @@ def test_logged_chatpanel_edits_apply_to_the_file_the_model_asked_for(monkeypatc
     assert shipped == oracle(CHATPANEL_SRC, CHATPANEL_BLOCKS)
 
 
-def test_the_reviewer_is_shown_the_edits_not_a_copy_of_the_file(monkeypatch):
-    """What the reviewer scored 2/10: no planned edit present, a file-sized change."""
+def test_the_reviewer_sees_the_function_edits_and_the_import_as_separate_small_changes(monkeypatch):
+    """What the reviewer scored 2/10 was a file-sized change with no planned edit in it.
+
+    The function change shows the function edits and nothing from outside it. The import is its
+    own small change, and the model's duplicate import edit is not a second one.
+    """
     trace = ship(monkeypatch, [_file(SIDEBAR, SIDEBAR_SRC)], SIDEBAR_BLOCKS)
-    for call in trace.reviews:
-        assert "useDeployActivity(!offlineModeActive)" in call.new_code
-        assert "deployActive[id]" in call.new_code
-        assert "function Helper0" not in call.new_code, "the reviewer was shown code from outside the symbol"
-        assert call.new_code.count("import { useDeployActivity }") <= 1
+    function = [r for r in trace.reviews if r.symbol == "Sidebar"]
+    assert len(function) == 1
+    assert "useDeployActivity(!offlineModeActive)" in function[0].new_code
+    assert "deployActive[id]" in function[0].new_code
+    assert "function Helper0" not in function[0].new_code, "the reviewer was shown code from outside the symbol"
+    assert "import {" not in function[0].new_code
+    imports = [r for r in trace.reviews if r.symbol != "Sidebar"]
+    assert len(imports) == 1
+    assert imports[0].new_code.count("import { useDeployActivity }") == 1
+    assert len(imports[0].new_code.splitlines()) <= 4
 
 
 def test_the_import_is_added_once(monkeypatch):

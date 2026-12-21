@@ -574,7 +574,7 @@
  },
  "_fuzzy_find_symbol": {
   "type": "function",
-  "signature": "(smap, symbol_name: str)"
+  "signature": "(smap, symbol_name: str, filename: str = '')"
  },
  "_gemini_metered": {
   "type": "function",
