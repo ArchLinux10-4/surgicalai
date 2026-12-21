@@ -148,6 +148,28 @@ def test_attacker_cannot_delete_or_rename_session(idor_env):
     assert row["title"] == "keep-me"
 
 
+def test_owner_rename_clears_auto_title_pending(idor_env):
+    db, client = idor_env["db"], idor_env["client"]
+    sid = _create_session(db, "user-a", title="New Chat")
+    with db.get_db_ctx() as conn:
+        conn.execute("UPDATE chat_sessions SET auto_title_pending = 1 WHERE id = ?", (sid,))
+        conn.commit()
+
+    r = client.patch(
+        f"/api/chat/sessions/{sid}",
+        json={"title": "My own name"},
+        headers={"X-Test-User": "user-a"},
+    )
+    assert r.status_code == 200
+
+    with db.get_db_ctx() as conn:
+        row = conn.execute(
+            "SELECT title, auto_title_pending FROM chat_sessions WHERE id = ?", (sid,)
+        ).fetchone()
+    assert row["title"] == "My own name"
+    assert row["auto_title_pending"] == 0
+
+
 def test_legacy_null_owner_session_readable_by_authed_user(idor_env):
     """Matches list_sessions: user_id IS NULL rows are visible to any authed user."""
     db, client = idor_env["db"], idor_env["client"]

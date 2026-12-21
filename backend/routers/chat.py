@@ -315,8 +315,9 @@ def create_session(req: NewSessionRequest, request: Request):
             raise HTTPException(status_code=404, detail="Repository not found")
     with get_db_ctx() as conn:
         conn.execute(
-            "INSERT INTO chat_sessions (id, title, file_path, model, user_id, repository_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (session_id, req.title, req.file_path, req.model or get_setting("architect_model", "gpt-4.1"), user_id, repo_id)
+            "INSERT INTO chat_sessions (id, title, file_path, model, user_id, repository_id, auto_title_pending) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (session_id, req.title, req.file_path, req.model or get_setting("architect_model", "gpt-4.1"), user_id, repo_id,
+             1 if (req.title or "").strip() == "New Chat" else 0)
         )
         conn.commit()
     if repo and repo.get("github_owner") and repo.get("github_repo") and repo.get("default_branch"):
@@ -1324,7 +1325,10 @@ def rename_session(session_id: str, body: dict, request: Request):
     if not title:
         raise HTTPException(status_code=400, detail="Title required")
     with get_db_ctx() as conn:
-        conn.execute("UPDATE chat_sessions SET title = ? WHERE id = ?", (title, session_id))
+        conn.execute(
+            "UPDATE chat_sessions SET title = ?, auto_title_pending = 0 WHERE id = ?",
+            (title, session_id),
+        )
         conn.commit()
     return {"ok": True}
 
@@ -2131,6 +2135,18 @@ async def smart_stream(req: dict, request: Request):
             )
             _mark("after_insert")
 
+            # Name a still-untitled chat in this same transaction, so the title
+            # is durable even if the client stops the stream before any reply.
+            # The helper must stay DB-only (no network or model call): it runs
+            # inside the open write transaction. A titling failure is logged and
+            # must never fail the turn.
+            try:
+                from services.chat_titles import name_session_from_prompt
+                name_session_from_prompt(conn, session_id, message, current_user_id)
+            except Exception as e:
+                _dlog("chat_title_failed", session_id=session_id, user_id=current_user_id,
+                      error=f"{type(e).__name__}: {e}")
+
             # Load session_summary
             sess_row = conn.execute(
                 "SELECT session_summary FROM chat_sessions WHERE id = ?", (session_id,)
@@ -2149,7 +2165,6 @@ async def smart_stream(req: dict, request: Request):
             conversation_history = [{"role": r["role"], "content": r["content"]} for r in history]
             _history_count = len(conversation_history)
             _mark("after_history")
-
             # Token-aware compaction trigger: estimate tokens from loaded history.
             # See _estimate_history_tokens() for why this must use cleaned content.
             _history_tokens = _estimate_history_tokens(conversation_history)

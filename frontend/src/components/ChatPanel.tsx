@@ -2009,9 +2009,18 @@ export function ChatPanel() {
         length: messageText.length,
       }, sessionId)
     }
+    // The server names the chat when it saves the first prompt, before the
+    // response starts, so the first SSE event of a turn is enough to pick it up.
+    let sessionListRefreshed = false
+    const refreshSessionsOnFirstEvent = () => {
+      if (sessionListRefreshed) return
+      sessionListRefreshed = true
+      api.chat.getSessions().then(setSessions).catch(() => {})
+    }
     const ctrl = api.stream.smart(
       { session_id: sessionId, message: messageText, file_ids: sessionFiles.map(f => f.id), mode: _sendMode, force_tasks: _sendMode === 'agent', enable_web_research: _sendWebResearch, qa_retry: _isQaRetry },
       (progress) => {
+        refreshSessionsOnFirstEvent()
         setSessionStreamProgress(sessionId, progress)
         if (useAppStore.getState().activeSessions !== sessionId) return
         setProgressHistory(prev => {
@@ -2023,7 +2032,7 @@ export function ChatPanel() {
           return prev
         })
       },
-      (token) => { accumulated += token; queueStreamingText(sessionId, accumulated) },
+      (token) => { refreshSessionsOnFirstEvent(); accumulated += token; queueStreamingText(sessionId, accumulated) },
       (result) => {
         clearStaleFileRequest(sessionId)
         // Diff-first ships the edit before the check finishes. Saving that
@@ -2917,9 +2926,7 @@ export function ChatPanel() {
   // override is given, so it never clobbers whatever the user was mid-typing.
   const launchFresh = useCallback((sid: string, text: string, isFirst = false) => {
     const autoNameSession = () => {
-      api.chat.renameSession(sid, messageTitle(text))
-        .then(() => api.chat.getSessions().then(setSessions).catch(() => {}))
-        .catch(() => {})
+      api.chat.getSessions().then(setSessions).catch(() => {})
     }
     addMessage({
       id: Date.now().toString(),
