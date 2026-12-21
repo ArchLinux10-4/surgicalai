@@ -33,6 +33,8 @@ function diskOf(row?: {disk_state?: string | null}): FileLedger['disk'] {
 export function buildChangeLedger(i: {
   messages: { id: string; session_id?: string; message_type?: string; surgical_data?: string }[]
   appliedIds: Set<string>
+  /** Ids resolved on the server: skipped, dismissed, superseded or already in the file. */
+  resolvedIds?: Set<string>
   sessionId: string
   sessionFiles: { id: string; session_id?: string; filename: string; repo_path?: string | null; disk_state?: string | null }[]
 }): Ledger {
@@ -73,7 +75,7 @@ export function buildChangeLedger(i: {
       seenFiles.add(name)
       const row = resolveChangeFile(i.sessionFiles, i.sessionId, fname, fd || {})
       const fileId = row?.id || ''
-      const { clean, flagged } = splitPendingChanges(fd?.changes || [], i.appliedIds, i.sessionId)
+      const { clean, flagged } = splitPendingChanges(fd?.changes || [], i.appliedIds, i.sessionId, i.resolvedIds)
       const allChanges = fd?.changes || []
       const appliedCount = allChanges.filter((c: any) => c?.id && i.appliedIds.has(c.id)).length
       const disk = diskOf(row)

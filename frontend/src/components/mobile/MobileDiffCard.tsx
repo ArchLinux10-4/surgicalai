@@ -10,7 +10,7 @@ import { assertActiveFile, refreshInBackground, refreshFiles } from '../../lib/f
  * Apply state persisted to both localStorage AND backend DB (survives refresh).
  */
 import React, { useState, useEffect } from 'react'
-import { api } from '../../api/client'
+import { api, type ResolvedChange } from '../../api/client'
 import { toast } from '../../lib/toast'
 import { saveBlob } from '../../lib/saveBlob'
 import { clientLog } from '../../lib/clientLog'
@@ -85,6 +85,8 @@ function FileCard({
   const [confOpen, setConfOpen]     = useState(false)
   // Per-change applied state — keyed by change.id, same as InlineDiffCard
   const [appliedMap, setAppliedMap] = useState<Record<string, boolean>>({})
+  // Closed on the server without an apply: dismissed, skipped, superseded, already in the file.
+  const [resolvedMap, setResolvedMap] = useState<Record<string, ResolvedChange>>({})
   // LLM-only QA ack (Option A) — machine hard-stops never ack-apply on mobile.
   const [llmAck, setLlmAck] = useState<Record<string, boolean>>({})
 
@@ -99,7 +101,7 @@ function FileCard({
   const folderFile = resolveChangeFile(sessionFilesForId, sessionId, filename, fileData)
   const effectiveFileId = folderFile?.id || ''
   const changeIds  = changes.map((c: any) => c.id).filter(Boolean)
-  const allApplied = changeIds.length > 0 && changeIds.every((id: string) => appliedMap[id])
+  const allApplied = changeIds.length > 0 && changeIds.every((id: string) => appliedMap[id] || resolvedMap[id])
 
   const currentChange = changes[activeChange]
   const diff = currentChange?.diff || ''
@@ -112,7 +114,7 @@ function FileCard({
     if (Object.keys(local).length > 0) setAppliedMap(prev => ({ ...local, ...prev }))
     // 2. Backend DB (authoritative — survives clearing localStorage, cross-browser)
     api.surgical.getApplied(sessionId)
-      .then(({ applied_ids }) => {
+      .then(({ applied_ids, resolved }) => {
         const fromDB: Record<string, boolean> = {}
         for (const id of applied_ids) {
           if (changeIds.includes(id)) fromDB[id] = true
@@ -121,6 +123,8 @@ function FileCard({
           // DB overrides localStorage so a later refresh cannot be overwritten by a stale local false
           setAppliedMap(prev => ({ ...prev, ...fromDB }))
         }
+        const mine = (resolved || []).filter(r => changeIds.includes(r.id))
+        if (mine.length) setResolvedMap(prev => ({ ...prev, ...Object.fromEntries(mine.map(r => [r.id, r])) }))
       })
       .catch(() => {})
   }, [sessionId]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -131,7 +135,7 @@ function FileCard({
     // Option A: never bulk-apply machine hard-stops; LLM-only only if acked.
     const applyChanges = changes.filter((c: any) => {
       const gate = gateOf(c)
-      if (gate.kind === 'pending' || gate.kind === 'hard_stop' || appliedMap[c.id]) return false
+      if (gate.kind === 'pending' || gate.kind === 'hard_stop' || appliedMap[c.id] || resolvedMap[c.id]) return false
       if (gate.kind === 'ack_required') return Boolean(llmAck[c?.id])
       return true
     })
@@ -445,7 +449,7 @@ function FileCard({
         <p className="mx-3 mb-2 text-[11px] text-warning">QA unfinished</p>
       )}
 
-      {!allApplied && qaOf(currentChange)?.verdict === 'blocked' && (() => {
+      {!allApplied && !resolvedMap[currentChange?.id] && qaOf(currentChange)?.verdict === 'blocked' && (() => {
         const gate = gateOf(currentChange)
         const evidence = provenanceEvidence(qaOf(currentChange), 3)
         return (
@@ -461,6 +465,20 @@ function FileCard({
             {evidence.map((line, i) => (
               <div key={i} className="font-mono opacity-80 truncate">• {line}</div>
             ))}
+            <button
+              type="button"
+              className="mt-1.5 mr-2 px-2 py-1 rounded border border-white/20 text-[10px] font-semibold"
+              onClick={() => {
+                const row: ResolvedChange = { id: currentChange.id, state: 'dismissed', by: 'user', reason: '' }
+                setResolvedMap(p => ({ ...p, [row.id]: row }))
+                clientLog('client_change_dismissed', { filename, changeId: row.id, mobile: true }, sessionId)
+                api.surgical.setResolution(sessionId, row.id, 'dismissed').then(() => notifyApplied()).catch(() => {
+                  toast.error('Could not save the dismissal. It will come back after a refresh.')
+                })
+              }}
+            >
+              Dismiss
+            </button>
             {gate.kind === 'hard_stop' ? (
               <p className="mt-1 opacity-80">Use Retry with QA on desktop to regenerate.</p>
             ) : (

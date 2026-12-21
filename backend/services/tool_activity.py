@@ -20,7 +20,7 @@ _KINDS = {
     "file", "search", "repo", "github", "history", "preview", "web",
     "git", "aws", "mcp", "edit", "qa", "step", "local", "process", "sheet",
     "browser", "proposal", "plan_output", "diagram", "blocker",
-    "browser_agent", "app_capture", "plans", "deploy_watch",
+    "browser_agent", "app_capture", "plans", "deploy_watch", "resolve_change",
 }
 
 _REDACTIONS = (
@@ -271,6 +271,9 @@ def _describe(kind, data):
     elif ck == "app_capture":
         label, done = "Screenshotting SurgicalAI", "Screenshotted SurgicalAI"
         target = "SurgicalAI UI"
+    elif ck == "resolve_change":
+        label, done = "Closing a flagged change", "Checked a flagged change"
+        target = _clip(str((parsed or {}).get("change_id") if isinstance(parsed, dict) else parsed or "")[:MAX_TARGET], MAX_TARGET)
     elif ck == "deploy_watch":
         label, done = "Watching the deploy", "Watched the deploy"
         if isinstance(parsed, dict):

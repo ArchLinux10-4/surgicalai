@@ -93,6 +93,14 @@ describe('splitPendingChanges', () => {
     assert.equal(flagged.length, 0)
   })
 
+  it('treats a server-resolved change as closed, whether it was blocked or clean', () => {
+    const blocked = { id: 'dup', diff: realDiff, qa_result: { verdict: 'blocked' } }
+    const open = { id: 'open', diff: realDiff, qa_result: { verdict: 'blocked' } }
+    const { clean, flagged } = splitPendingChanges([blocked, open, { id: 'ok', diff: realDiff }], new Set(), sessionId, new Set(['dup']))
+    assert.deepEqual(flagged.map(c => c.id), ['open'])
+    assert.deepEqual(clean.map(c => c.id), ['ok'])
+  })
+
   it('ignores ids already in the DB applied set', () => {
     const { clean, flagged } = splitPendingChanges(
       [{ id: 'a', diff: realDiff }],

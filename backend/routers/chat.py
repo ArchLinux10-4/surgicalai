@@ -1204,6 +1204,7 @@ async def stream_message(req: ChatRequest, request: Request):
 _SESSION_AUX_TABLES = (
     "change_history",
     "applied_changes",
+    "change_resolutions",
     "qa_log",
     "compliance_log",
     "credit_pauses",

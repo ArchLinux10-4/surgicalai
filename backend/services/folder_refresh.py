@@ -91,6 +91,11 @@ def _stored_cards(conn, sid, skipped):
     from routers.surgical import _ensure_applied
     _ensure_applied(conn)
     done = skipped | {r[0] for r in conn.execute('SELECT change_id FROM applied_changes WHERE session_id=?', (sid,))}
+    # A change the user skipped or dismissed, or that a proof showed is already in the file or
+    # contained in another change, is no longer pending review. None of these count as applied.
+    from services import change_resolutions as _cr
+    _cr.ensure(conn)
+    done |= {r[0] for r in conn.execute('SELECT change_id FROM change_resolutions WHERE session_id=?', (sid,))}
     pending = set()
     seen = set()
     for (content,) in conn.execute(
