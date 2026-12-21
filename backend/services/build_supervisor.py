@@ -323,7 +323,19 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
         from services.task_planner import update_task
         from services import component_repair, behavior_gate
         identity = await asyncio.to_thread(project_identity, session_id)
-        files, history = await asyncio.to_thread(build_journal.load, session_id, run_id, identity)
+        try:
+            files, history = await asyncio.to_thread(build_journal.load, session_id, run_id, identity)
+        except build_journal.IdentityMismatch as moved:
+            if not moved.recoverable:
+                raise
+            # Same project, folder and branch, but another commit (for example you
+            # committed or pulled while the Build was paused). Trust the saved record
+            # only after every saved file reads back exactly as verified.
+            files, history = moved.files, moved.history
+            await asyncio.to_thread(build_receipts.confirm, session_id, files, identity)
+            await asyncio.to_thread(build_journal.rebaseline, session_id, run_id, identity, moved.stored_hash)
+            _dlog('build_journal_rebaselined', session_id=session_id, run_id=run_id, files=len(files))
+            await progress('The project is on a new commit. Every saved file still matches, so the Build continues.')
         original = sequence.original_steps(_plan_tasks(session_id, run_id))
         inherited = await asyncio.to_thread(
             behavior_gate.prior_contracts, session_id, run_id, identity,

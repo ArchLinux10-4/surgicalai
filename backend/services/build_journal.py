@@ -16,6 +16,37 @@ def _fingerprint(identity):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+class IdentityMismatch(RuntimeError):
+    """The saved record belongs to a different project state than the current one.
+
+    ``recoverable`` is true only when the saved record was made in the same
+    repository, folder and branch (or predates that being recorded), so that only
+    the commit moved. The caller must then prove every saved file still reads
+    back exactly before it calls ``rebaseline``; nothing here trusts the record.
+    """
+
+    def __init__(self, message, *, recoverable=False, files=None, history=None, stored_hash=None):
+        super().__init__(message)
+        self.recoverable = recoverable
+        self.files = files
+        self.history = history
+        self.stored_hash = stored_hash
+
+
+def _stable(identity):
+    """Repository, folder and branch, without the commit."""
+    if not identity:
+        return _fingerprint(())
+    return _fingerprint(list(identity)[:3])
+
+
+def _branch_name(identity):
+    try:
+        return str(identity[2][1]) if identity[2][0] == 0 else ''
+    except (IndexError, TypeError, KeyError):
+        return ''
+
+
 def _validate(files, history):
     if (not isinstance(files, dict) or not isinstance(history, list)
             or not all(isinstance(row, dict) for row in history)):
@@ -41,21 +72,63 @@ def load(session_id, run_id, identity):
             raise RuntimeError('Cannot read Build journal') from None
     if row is None:
         return {}, []
-    if row['identity_hash'] != fingerprint:
-        raise RuntimeError('Build project identity mismatch; cannot resume')
     try:
         snapshot = json.loads(row['snapshot'])
         files, history = snapshot['files'], snapshot['history']
     except (ValueError, TypeError, KeyError):
+        if row['identity_hash'] != fingerprint:
+            raise IdentityMismatch('Build project identity mismatch; cannot resume') from None
         raise RuntimeError('Invalid Build journal snapshot') from None
+    if row['identity_hash'] != fingerprint:
+        stored = snapshot.get('stable')
+        if stored is not None and stored != _stable(identity):
+            branch = snapshot.get('branch') or ''
+            raise IdentityMismatch(
+                'Build project identity mismatch; cannot resume. This plan was started in a different '
+                'project folder or branch' + (f' ({branch})' if branch else '') + '. Switch back to it, '
+                'or start a new plan for the current project.')
+        _validate(files, history)
+        raise IdentityMismatch(
+            'Build project identity mismatch; cannot resume', recoverable=True,
+            files={path: tuple(pair) for path, pair in files.items()}, history=history,
+            stored_hash=row['identity_hash'])
     _validate(files, history)
     return {path: tuple(pair) for path, pair in files.items()}, history
+
+
+def rebaseline(session_id, run_id, identity, stored_hash):
+    """Move a verified record to the project's current commit (one atomic update)."""
+    fingerprint = _fingerprint(identity)
+    with get_db_ctx() as conn:
+        try:
+            row = conn.execute('''
+                SELECT snapshot FROM build_journal
+                WHERE session_id = ? AND run_id = ? AND identity_hash = ?
+            ''', (session_id, run_id, stored_hash)).fetchone()
+            snapshot = json.loads(row['snapshot']) if row else None
+            if snapshot is not None:
+                snapshot['stable'] = _stable(identity)
+                snapshot['branch'] = _branch_name(identity)
+                cursor = conn.execute('''
+                    UPDATE build_journal SET identity_hash = ?, snapshot = ?
+                    WHERE session_id = ? AND run_id = ? AND identity_hash = ?
+                ''', (fingerprint, json.dumps(snapshot, separators=(',', ':')),
+                      session_id, run_id, stored_hash))
+                written = cursor.rowcount
+            else:
+                written = 0
+            conn.commit()
+        except Exception:
+            raise RuntimeError('Cannot save Build journal') from None
+    if written != 1:
+        raise RuntimeError('Build project identity mismatch or session deleted')
 
 
 def save(session_id, run_id, identity, files, history):
     fingerprint = _fingerprint(identity)
     _validate(files, history)
-    snapshot = json.dumps({'files': files, 'history': history}, separators=(',', ':'))
+    snapshot = json.dumps({'files': files, 'history': history, 'stable': _stable(identity),
+                           'branch': _branch_name(identity)}, separators=(',', ':'))
     with get_db_ctx() as conn:
         try:
             # One atomic statement: no read/check/write race or resurrection
