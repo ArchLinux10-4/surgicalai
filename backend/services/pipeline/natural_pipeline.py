@@ -26,10 +26,12 @@ from services.anthropic_billing import (
 )
 from services.best_practices import BUILD_BEST_PRACTICES
 from services.edit_composition import (
+    covers as _covers_op,
     foreign_lines as _foreign_lines,
     has_foreign_block as _has_foreign_block,
     merge_companion_ops as _merge_companion_ops,
 )
+from services.symbol_label import resolve_symbol_for_edit as _resolve_symbol_for_edit
 from services.grok_agent_tools import (
     StreamedToolCallAccumulator as _GrokToolCallAccumulator,
     aiter_sync as _grok_aiter_sync,
@@ -4240,7 +4242,7 @@ async def run_natural_pipeline_stream(
                                 _smap, _ = _maps.get(_fn, (None, None))
                                 if not _smap:
                                     return None
-                                _sym, _ = _fuzzy_find_symbol(_smap, _sn)
+                                _sym, _ = _fuzzy_find_symbol(_smap, _sn, _fn)
                                 return _sym
 
                             def _arch_file_text(_fn, _maps=symbol_maps_by_name):
@@ -7466,7 +7468,7 @@ async def run_natural_pipeline_stream(
                                     _smap, _ = _maps.get(_fn, (None, None))
                                     if not _smap:
                                         return None
-                                    _sym, _ = _fuzzy_find_symbol(_smap, _sn)
+                                    _sym, _ = _fuzzy_find_symbol(_smap, _sn, _fn)
                                     return _sym
 
                                 def _plan_file_text(_fn, _maps=symbol_maps_by_name):
@@ -8591,7 +8593,24 @@ async def run_natural_pipeline_stream(
                             })
                             continue
                     else:
-                        symbol, match_method = _fuzzy_find_symbol(smap, symbol_name)
+                        # The label is a hint. A file path names a file-level edit (the
+                        # prompt tells the model to use the filename), and a name that
+                        # could be several symbols or none is not guessed from similarity.
+                        # When the name cannot decide, the code the edit points at does;
+                        # code outside every symbol (imports) is a file-level edit and
+                        # goes to the new-symbol / file-level route below.
+                        _label_res = _resolve_symbol_for_edit(
+                            smap, symbol_name, filename, old_code,
+                            edit_start_line, edit_end_line, verify_named=False)
+                        symbol, match_method = _label_res.symbol, _label_res.method
+                        if _label_res.by_anchor:
+                            _dlog("symbol_label_resolved_by_code" if symbol else "symbol_label_unresolved",
+                                  session_id=session_id, user_id=user_id,
+                                  filename=filename, label=symbol_name,
+                                  reason=_label_res.reason,
+                                  resolved=getattr(symbol, "name", None),
+                                  method=match_method,
+                                  candidates=[getattr(c, "name", "?") for c in _label_res.candidates][:6])
 
                 # ── Fix C: Auto-resolve symbol from line numbers / old_code ──
                 # When the model targets the right CODE but names the wrong
@@ -9778,31 +9797,87 @@ async def run_natural_pipeline_stream(
                                 file_content, _ns_old, new_code, filename, symbol_name,
                             )
                             if _ns_kept and _ns_sym is not None:
-                                edit_data["new_code"] = _ns_new
-                                edit_data.pop("old_code", None)
-                                edit_data.pop("edit_start_line", None)
-                                edit_data.pop("edit_end_line", None)
-                                _ns_key = (
-                                    filename,
-                                    f"{_ns_sym.name}:{_ns_sym.start_line}-{_ns_sym.end_line}",
-                                )
-                                _entry = {
-                                    "edit_data": edit_data,
-                                    "symbol": _ns_sym,
-                                    "sf_entry": sf_entry,
-                                    "file_content": file_content,
-                                    "filename": filename,
-                                    "_written": [new_code],
-                                }
-                                _resolved_by_symbol[_ns_key] = _entry
-                                resolved_edits.append(_entry)
-                                _resolved_raw_keys.add((filename, symbol_name))
-                                _dlog("new_symbol_file_level_kept",
-                                      session_id=session_id, user_id=user_id,
-                                      filename=filename, symbol=symbol_name,
-                                      anchor_line=_ns_sym.start_line,
-                                      reason=_ns_reason, locate=_ns_why)
-                                _kept_new_symbol = True
+                                # Two file-level edits may touch the same lines: the model
+                                # often sends an import twice, once with more context. Keep
+                                # one change that says it, never two that both apply.
+                                _ns_op = {"find": _ns_sym.code, "replace": _ns_new}
+                                _ns_clash = [
+                                    _e for _e in resolved_edits
+                                    if _e.get("_file_level") and _e["filename"] == filename
+                                    and _e["symbol"].start_line <= _ns_sym.end_line
+                                    and _ns_sym.start_line <= _e["symbol"].end_line
+                                ]
+                                _ns_prior = [
+                                    {"find": _e["symbol"].code,
+                                     "replace": _e["edit_data"].get("new_code") or ""}
+                                    for _e in _ns_clash
+                                ]
+                                if any(_covers_op(_op, _ns_op) for _op in _ns_prior):
+                                    _dlog("file_level_edit_already_collected",
+                                          session_id=session_id, user_id=user_id,
+                                          filename=filename, symbol=symbol_name,
+                                          lines=f"{_ns_sym.start_line}-{_ns_sym.end_line}")
+                                    _resolved_raw_keys.add((filename, symbol_name))
+                                    _kept_new_symbol = True
+                                elif _ns_clash and not all(_covers_op(_ns_op, _op) for _op in _ns_prior):
+                                    _dlog("file_level_edit_overlaps_earlier_edit",
+                                          session_id=session_id, user_id=user_id,
+                                          filename=filename, symbol=symbol_name,
+                                          lines=f"{_ns_sym.start_line}-{_ns_sym.end_line}",
+                                          earlier=[f"{_e['symbol'].start_line}-{_e['symbol'].end_line}"
+                                                   for _e in _ns_clash])
+                                    still_unresolved.append({
+                                        "filename": filename,
+                                        "symbol": symbol_name,
+                                        "new_code": new_code,
+                                        "description": description,
+                                        "old_code": old_code or "",
+                                        "_raw": edit_raw,
+                                        "_snippet_reason": (
+                                            "This edit overlaps an earlier edit to the same lines without "
+                                            "including it. Send one edit that does both."
+                                        ),
+                                        "_symbol_code": _ns_clash[0]["edit_data"].get("new_code") or "",
+                                        "_symbol_start": _ns_clash[0]["symbol"].start_line,
+                                    })
+                                    _kept_new_symbol = True
+                                else:
+                                    # This edit includes the earlier ones it overlaps: it replaces them.
+                                    if _ns_clash:
+                                        resolved_edits[:] = [
+                                            _r for _r in resolved_edits
+                                            if not any(_r is _c for _c in _ns_clash)
+                                        ]
+                                        for _k in [_k for _k, _v in _resolved_by_symbol.items()
+                                                   if any(_v is _c for _c in _ns_clash)]:
+                                            del _resolved_by_symbol[_k]
+                                    edit_data["new_code"] = _ns_new
+                                    edit_data.pop("old_code", None)
+                                    edit_data.pop("edit_start_line", None)
+                                    edit_data.pop("edit_end_line", None)
+                                    _ns_key = (
+                                        filename,
+                                        f"{_ns_sym.name}:{_ns_sym.start_line}-{_ns_sym.end_line}",
+                                    )
+                                    _entry = {
+                                        "edit_data": edit_data,
+                                        "symbol": _ns_sym,
+                                        "sf_entry": sf_entry,
+                                        "file_content": file_content,
+                                        "filename": filename,
+                                        "_written": [new_code],
+                                        "_file_level": True,
+                                    }
+                                    _resolved_by_symbol[_ns_key] = _entry
+                                    resolved_edits.append(_entry)
+                                    _resolved_raw_keys.add((filename, symbol_name))
+                                    _dlog("new_symbol_file_level_kept",
+                                          session_id=session_id, user_id=user_id,
+                                          filename=filename, symbol=symbol_name,
+                                          anchor_line=_ns_sym.start_line,
+                                          reason=_ns_reason, locate=_ns_why,
+                                          replaced_earlier=len(_ns_clash))
+                                    _kept_new_symbol = True
                     if not _kept_new_symbol:
                         still_unresolved.append({
                             "filename": filename,

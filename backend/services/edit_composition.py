@@ -12,8 +12,8 @@ one place so the resolver, the promotion and the tests agree on them:
 
 * ``span_touches_symbol``: a window may join a symbol only when the edit sits
   next to it. An import 1,300 lines away is not part of the function.
-* ``merge_companion_ops``: two operations that say the same thing (the model
-  often sends an edit twice, once with more context) become one.
+* ``merge_companion_ops`` and ``covers``: two operations that say the same thing (the
+  model often sends an edit twice, once with more context) become one.
 * ``foreign_lines``: a correctly combined symbol contains only lines that were
   already in it or that an edit wrote. Anything else came from somewhere it
   should not have.
@@ -47,7 +47,7 @@ def span_touches_symbol(
     return span_start <= symbol_end + gap + 1 and span_end >= symbol_start - gap - 1
 
 
-def _covers(big: dict, small: dict) -> bool:
+def covers(big: dict, small: dict) -> bool:
     """``small`` is already satisfied by ``big``.
 
     ``big`` replaces a larger piece of the file, and what it writes already
@@ -80,12 +80,12 @@ def merge_companion_ops(existing: Iterable[dict], incoming: Iterable[dict]) -> t
     merged = [dict(op) for op in existing or []]
     dropped: list = []
     for op in incoming or []:
-        if any(_covers(prev, op) for prev in merged):
+        if any(covers(prev, op) for prev in merged):
             dropped.append(op)
             continue
         kept = []
         for prev in merged:
-            if _covers(op, prev):
+            if covers(op, prev):
                 dropped.append(prev)
             else:
                 kept.append(prev)
