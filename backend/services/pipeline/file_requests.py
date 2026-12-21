@@ -262,6 +262,7 @@ CONTEXT_TAG_KINDS = (
     "app_capture",
     "plans",
     "deploy_watch",
+    "resolve_change",
 )
 
 

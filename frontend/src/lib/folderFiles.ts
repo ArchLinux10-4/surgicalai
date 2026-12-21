@@ -72,8 +72,11 @@ async function reconcile(sid: string, files: SessionFile[]) {
     // Protect live cards not yet persisted. The server independently checks
     // stored proposals, including when history is still loading on this device.
     if (state.messages.some(m => m.surgical_data)) {
-      const { applied_ids } = await api.surgical.getApplied(sid)
-      const ledger = buildChangeLedger({ messages: state.messages, appliedIds: new Set(applied_ids), sessionId: sid, sessionFiles: files })
+      const { applied_ids, resolved } = await api.surgical.getApplied(sid)
+      const ledger = buildChangeLedger({
+        messages: state.messages, appliedIds: new Set(applied_ids),
+        resolvedIds: new Set((resolved || []).map(r => r.id)), sessionId: sid, sessionFiles: files,
+      })
       for (const f of ledger.files) if (f.clean.length || f.flagged.length) held.add(f.filename)
     }
     const prefix = `sai-skipped:${sid}:`

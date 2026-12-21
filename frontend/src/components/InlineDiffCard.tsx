@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { vscDarkPlus, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { useThemeStore } from '../stores/themeStore'
-import { api } from '../api/client'
+import { api, type ResolvedChange } from '../api/client'
 import { TestRunnerPanel } from './TestRunnerPanel'
 import { toast } from '../lib/toast'
 import { saveBlob } from '../lib/saveBlob'
@@ -21,6 +21,7 @@ import { ApplyProgressStrip } from './ApplyProgressStrip'
 import type { ApplyProgress } from '../lib/applyProgress'
 import { applyStageLabel } from '../lib/applyProgress'
 import { clientLog } from '../lib/clientLog'
+import { buildQARetryReportText } from '../lib/qaRetryReport'
 import { getApplyGate, provenanceEvidence } from '../lib/qaApplyPolicy'
 import { parseServerUtc, relativeTimeFromServer } from '../lib/relativeTime'
 
@@ -49,32 +50,18 @@ interface Props {
 // after seeing a failed QA report — filename, symbol, verdict/score, and
 // every concrete issue QA found — formatted as plain text so it reads
 // naturally as a chat message asking for a fix.
-function buildQARetryReportText(filename: string, change: any): string {
-  const qa = change.qa_result || {}
-  const symbol = change.symbol?.full_path || change.symbol?.name || 'this change'
-  const lines: string[] = []
-  lines.push(`QA failed for ${symbol} in ${filename} (verdict: ${qa.verdict || 'blocked'}, score: ${qa.qa_score ?? 'n/a'}/10). Please fix it.`)
-  if (qa.summary) lines.push(`Summary: ${qa.summary}`)
-  const bucket = (label: string, items?: string[]) => {
-    if (items && items.length) lines.push(`${label}:\n` + items.map(i => `- ${i}`).join('\n'))
-  }
-  bucket('Type/compile errors', qa.type_errors)
-  bucket('Import issues', qa.import_issues)
-  bucket('Logic errors', qa.logic_errors)
-  bucket('Downstream risks', qa.downstream_risks)
-  if (qa.plan_deviation) lines.push(`Plan deviation: ${qa.plan_deviation}`)
-  const sources = Array.isArray(qa.block_sources) ? qa.block_sources.filter(Boolean) : []
-  if (sources.length) {
-    lines.push(`Block sources: ${sources.join(', ')}${qa.machine_verified ? ' (machine-verified)' : ''}`)
-  }
-  return lines.join('\n\n')
-}
-
 // --- localStorage helpers for skipped state. Applied state lives on the server. ---
 const skippedKey = skippedStorageKey
 
 const loadApplied = (_sessionId: string, _changeIds: string[]): Record<string, boolean> => {
   return {}
+}
+
+function resolutionLabel(res?: ResolvedChange): string {
+  if (!res) return 'Skipped'
+  return ({
+    dismissed: 'Dismissed', skipped: 'Skipped', superseded: 'Superseded by another change', already_applied: 'Already in your file',
+  } as Record<string, string>)[res.state] || 'Closed'
 }
 
 const loadSkipped = (sessionId: string, changeIds: string[]): Record<string, boolean> => {
@@ -89,6 +76,8 @@ const saveApplied = (_sessionId: string, _changeId: string) => {}
 
 const saveSkipped = (sessionId: string, changeId: string) => {
   try { localStorage.setItem(skippedKey(sessionId, changeId), '1') } catch {}
+  // Also record it on the server so the agent and folder refresh can see it. Best effort.
+  if (sessionId) api.surgical.setResolution(sessionId, changeId, 'skipped').catch(() => {})
 }
 
 /** Count added/removed lines in a unified diff — used to track per-file diff stats. */
@@ -751,6 +740,25 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   const [skipped, setSkipped] = useState<Record<string, boolean>>(() =>
     loadSkipped(sessionId, changeIds)
   )
+  // Server-side resolutions for this card's changes (dismissed, superseded, already in the file).
+  const [resolved, setResolved] = useState<Record<string, ResolvedChange>>({})
+  const applyResolved = (rows: ResolvedChange[] | undefined) => {
+    const mine = (rows || []).filter(r => changeIds.includes(r.id))
+    if (!mine.length) return
+    setResolved(prev => ({ ...prev, ...Object.fromEntries(mine.map(r => [r.id, r])) }))
+    setSkipped(prev => ({ ...prev, ...Object.fromEntries(mine.map(r => [r.id, true])) }))
+  }
+  const dismissChange = (changeId: string) => {
+    const row: ResolvedChange = { id: changeId, state: 'dismissed', by: 'user', reason: '' }
+    applyResolved([row])
+    setChecked(p => ({ ...p, [changeId]: false }))
+    clientLog('client_change_dismissed', { filename, changeId }, sessionId)
+    api.surgical.setResolution(sessionId, changeId, 'dismissed')
+      .then(() => notifyApplied())
+      .catch(() => toast.error('Could not save the dismissal. It will come back after a refresh.'))
+  }
+  // For a flagged pending change: does the app already see its code in the file or inside an applied change?
+  const [proofs, setProofs] = useState<Record<string, { proven: boolean; reason: string }>>({})
   const [originalCode, setOriginalCode] = useState<string>('')
   const [modifiedCode, setModifiedCode] = useState<string | undefined>(undefined)
   const [previewKey, setPreviewKey] = useState(0)
@@ -776,7 +784,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   useEffect(() => {
     if (!sessionId) return
     api.surgical.getApplied(sessionId)
-      .then(({ applied_ids }) => {
+      .then(({ applied_ids, resolved: resolvedRows }) => {
         const fromDB: Record<string, boolean> = {}
         for (const id of applied_ids) {
           if (changeIds.includes(id)) fromDB[id] = true
@@ -785,6 +793,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
           // DB overrides localStorage so a later refresh cannot be overwritten by a stale local false
           setApplied(prev => ({ ...prev, ...fromDB }))
         }
+        applyResolved(resolvedRows)
       })
       .catch(() => {})
   }, [sessionId]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -795,18 +804,34 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
     const refresh = () => {
       if (!sessionId) return
       api.surgical.getApplied(sessionId)
-        .then(({ applied_ids }) => {
+        .then(({ applied_ids, resolved: resolvedRows }) => {
           const fromDB: Record<string, boolean> = {}
           for (const id of applied_ids) {
             if (changeIds.includes(id)) fromDB[id] = true
           }
           if (Object.keys(fromDB).length > 0) setApplied(prev => ({ ...prev, ...fromDB }))
+          applyResolved(resolvedRows)
         })
         .catch(() => {})
     }
     window.addEventListener('sai-applied-refresh', refresh)
     return () => window.removeEventListener('sai-applied-refresh', refresh)
   }, [sessionId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Ask the server about each flagged pending change once (read-only). A proven one shows
+  // "already in your file" instead of the acknowledgement box.
+  const flaggedKey = realChanges
+    .filter((c: any) => !applied[c.id] && !skipped[c.id] && (liveNotes[c.id] || c.qa_result)?.verdict === 'blocked')
+    .map((c: any) => c.id).join(',')
+  useEffect(() => {
+    if (!sessionId || !flaggedKey) return
+    for (const id of flaggedKey.split(',')) {
+      if (proofs[id]) continue
+      api.surgical.changeProof(sessionId, id)
+        .then(r => setProofs(p => ({ ...p, [id]: { proven: !!r.proven, reason: r.reason || '' } })))
+        .catch(() => {})
+    }
+  }, [sessionId, flaggedKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -1507,7 +1532,8 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
             const shownQa = qaFor(change)
             const gate = gateFor(change)
             const acked = Boolean(llmAck[change.id])
-            const applyLocked = (gate.kind === 'ack_required' && !acked) || gate.kind === 'pending'
+            const res = resolved[change.id]
+            const applyLocked = !res && ((gate.kind === 'ack_required' && !acked) || gate.kind === 'pending')
             const isApplied = applied[change.id]
             const isSkipped = !isApplied && skipped[change.id]
             const isChecked = checked[change.id] && !applyLocked && !isSkipped
@@ -1599,14 +1625,33 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
 
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     {isSkipped && !isApplied && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-muted/20 text-muted/70 text-[10px] font-semibold border border-border/50">
-                        <Cancel sx={{ fontSize: 9 }} /> Skipped
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-muted/20 text-muted/70 text-[10px] font-semibold border border-border/50"
+                        title={res ? `${res.by === 'agent' ? 'Closed by the agent' : 'Closed by you'}${res.reason ? `: ${res.reason}` : ''}` : undefined}
+                      >
+                        <Cancel sx={{ fontSize: 9 }} /> {resolutionLabel(res)}
                       </span>
                     )}
-                    {(gate.kind === 'hard_stop' || change.qa_result?.hard_blocked) && onRetryWithQA && (
+                    {!isApplied && !res && !isSkipped && (gate.kind === 'hard_stop' || gate.kind === 'ack_required' || change.qa_result?.hard_blocked) && (
+                      <button
+                        onClick={() => dismissChange(change.id)}
+                        className="flex items-center gap-1 px-2.5 py-1 bg-surface text-muted border border-border rounded-lg text-[11px] font-semibold hover:bg-overlay hover:text-ink transition-colors"
+                        title="Close this flagged change without applying it"
+                      >
+                        <Close sx={{ fontSize: 12 }} />
+                        <span>Dismiss</span>
+                      </button>
+                    )}
+                    {!res && (gate.kind === 'hard_stop' || change.qa_result?.hard_blocked) && onRetryWithQA && (
                       <button
                         onClick={() => {
-                          const reportText = buildQARetryReportText(fileData.filename || filename, change)
+                          const siblings = realChanges
+                            .filter((c: any) => c.id !== change.id)
+                            .map((c: any) => ({
+                              symbol: c.symbol?.full_path || c.symbol?.name || 'change',
+                              state: applied[c.id] ? 'applied' : (resolved[c.id]?.state || (skipped[c.id] ? 'skipped' : 'pending')),
+                            }))
+                          const reportText = buildQARetryReportText(fileData.filename || filename, change, { siblings })
                           clientLog('qa_retry_with_qa_clicked', {
                             filename,
                             changeId: change.id,
@@ -1636,7 +1681,23 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
                 </div>
 
                 {/* Provenance + Option A apply policy (must not hide Diff/Retry/History) */}
-                {!isApplied && gate.kind !== 'allowed' && !(shownQa?.verdict === 'safe') && (
+                {!isApplied && !res && proofs[change.id]?.proven && (
+                  <div className="px-4 py-2 border-t border-border/40 text-[11px] bg-success/5 text-ink flex items-center gap-2">
+                    <span className="flex-1">This change is already in your file. {proofs[change.id].reason}</span>
+                    <button
+                      onClick={() => {
+                        api.surgical.resolveByProof(sessionId, change.id)
+                          .then(() => { clientLog('client_change_closed_by_proof', { filename, changeId: change.id }, sessionId); notifyApplied() })
+                          .catch(() => toast.error('Could not close this change.'))
+                      }}
+                      className="px-2.5 py-1 bg-surface text-muted border border-border rounded-lg text-[11px] font-semibold hover:bg-overlay hover:text-ink"
+                    >
+                      Close it
+                    </button>
+                  </div>
+                )}
+
+                {!isApplied && !res && !proofs[change.id]?.proven && gate.kind !== 'allowed' && !(shownQa?.verdict === 'safe') && (
                   <div className={`px-4 py-2 border-t border-border/40 text-[11px] ${
                     gate.kind === 'hard_stop'
                       ? 'bg-danger/5 text-danger'
@@ -1872,6 +1933,11 @@ export function InlineDiffCard({ result, sessionId, onApplied, onRetryWithQA, su
         <span className="text-[11px] text-muted/70 flex-shrink-0 tabular-nums">
           {fileCount} file{fileCount !== 1 ? 's' : ''} · {totalChanges} change{totalChanges !== 1 ? 's' : ''}
         </span>
+        {(result as any).qa_autofix_rounds === 0 && fileEntries.some(([, f]) => (f.changes || []).some((c: any) => c?.qa_result?.verdict === 'blocked')) && (
+          <span className="text-[11px] text-warning flex-shrink-0" title="QA auto-fix rounds are set to 0, so a blocked change is not repaired automatically">
+            Auto-fix is off in Settings
+          </span>
+        )}
         {result.reasoning && (
           <button
             type="button"

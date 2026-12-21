@@ -57,13 +57,22 @@ def _saved(sid, root, data):
         targets = result['changes_by_file']
         _require(targets and sorted(targets) == sorted(data['paths']))
         applied = {r[0] for r in db.execute('SELECT change_id FROM applied_changes WHERE session_id=?', (sid,))}
+        # A change proven to be in the file already, or contained in an applied change, needs no apply of its own.
+        # A merely skipped or dismissed one was never applied and still fails the review.
+        from services import change_resolutions as _cr
+        _cr.ensure(db)
+        proven = {r[0] for r in db.execute(
+            "SELECT change_id FROM change_resolutions WHERE session_id=? AND state IN ('superseded','already_applied')",
+            (sid,))}
         fingerprint = [hashlib.sha256(r[2].encode()).hexdigest() for r in rows]
         seen = set()
         for path, info in targets.items():
             _require(info['changes'])
             for change in info['changes']:
-                _require((change.get('qa_result') or {}).get('verdict') != 'blocked')
                 cid = change['id']
+                if cid in proven:
+                    continue
+                _require((change.get('qa_result') or {}).get('verdict') != 'blocked')
                 _require(cid and cid in applied and cid not in seen)
                 seen.add(cid)
             files = db.execute('SELECT id,content,base_sha FROM session_files WHERE session_id=? AND repo_path=?',

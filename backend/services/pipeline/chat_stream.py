@@ -399,6 +399,7 @@ def _ask_plan_strip_tool_tags(text: str) -> str:
     text = re.sub(r'<sheet_request>.*?</sheet_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<plans_request>.*?</plans_request>', '', text, flags=re.DOTALL)
     text = re.sub(r'<deploy_watch>.*?</deploy_watch>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<resolve_change>.*?</resolve_change>', '', text, flags=re.DOTALL)
     return text.strip()
 
 

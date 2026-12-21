@@ -85,6 +85,10 @@ export function dispatchStreamChunk(chunk: StreamEvent, h: StreamHandlers) {
     case 'session_files_refresh':
       h.onSessionFilesRefresh?.()
       return
+    case 'change_resolved':
+      // The agent closed a flagged change. Every card re-reads the applied and resolved lists.
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('sai-applied-refresh'))
+      return
     case 'token':
     case 'chat':
       h.pushToken(String(chunk.content ?? ''))

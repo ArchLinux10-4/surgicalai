@@ -26,6 +26,7 @@ type Props = {
 
 export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSessionFiles, repoMode }: Props) {
   const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set())
+  const [resolvedIds, setResolvedIds] = useState<Set<string>>(new Set())
   const [applying, setApplying] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -42,8 +43,12 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
         .catch(() => {})
         .finally(() => {
           api.surgical.getApplied(sessionId)
-            .then(({ applied_ids }: { applied_ids: string[] }) => {
-              if (current) { setAppliedIds(new Set(applied_ids)); setLoaded(true) }
+            .then(({ applied_ids, resolved }: { applied_ids: string[]; resolved?: { id: string }[] }) => {
+              if (current) {
+                setAppliedIds(new Set(applied_ids))
+                setResolvedIds(new Set((resolved || []).map(r => r.id)))
+                setLoaded(true)
+              }
             })
             .catch(() => { if (current) setLoaded(false) })
         })
@@ -54,8 +59,8 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
   }, [sessionId])
 
   const ledger = useMemo(
-    () => buildChangeLedger({ messages, appliedIds, sessionId, sessionFiles }),
-    [messages, appliedIds, sessionId, sessionFiles],
+    () => buildChangeLedger({ messages, appliedIds, resolvedIds, sessionId, sessionFiles }),
+    [messages, appliedIds, resolvedIds, sessionId, sessionFiles],
   )
 
   const latestMsgKey = messages.filter(m => m.surgical_data).slice(-1)[0]?.id || ''

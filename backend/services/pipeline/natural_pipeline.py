@@ -33,6 +33,7 @@ from services.edit_composition import (
 )
 from services.symbol_label import resolve_symbol_for_edit as _resolve_symbol_for_edit
 from services import correction_snapshot as _correction_snapshot
+from services.change_overlap import collapse_contained
 from services.log_safe import exc_fields, log_swallowed
 
 
@@ -2051,6 +2052,17 @@ async def run_natural_pipeline_stream(
             from services.log_safe import log_swallowed
             log_swallowed("natural_pipeline.edit_questions_block", _eq_err, session_id=session_id)
 
+        # ── Change ledger: what is applied, pending or flagged on the user's screen ──
+        try:
+            from services.change_ledger import ledger_system_block
+            _ledger_block = ledger_system_block(
+                session_id, plan_build=bool(plan_run_id or forced_edit_plan), agent_task=bool(is_agent_task))
+            if _ledger_block:
+                system_prompt.append({"type": "text", "text": _ledger_block})
+                _dlog("change_ledger_injected", session_id=session_id, user_id=user_id, chars=len(_ledger_block))
+        except Exception as _cl_err:
+            log_swallowed("natural_pipeline.change_ledger", _cl_err, session_id=session_id)
+
         # ── GitHub natural-chat tag (flag-gated, per-user) ─────────────────
         # Only active when github_context_tools_enabled=true AND the GitHub
         # App is configured AND this user has a linked installation. When
@@ -2289,6 +2301,26 @@ async def run_natural_pipeline_stream(
                 _dlog("natural_deploy_watch_setup_error", session_id=session_id, user_id=user_id,
                       error=str(_dw_nat_err)[:200])
 
+        # resolve_change: offered only while a flagged change is open on the user's screen, so
+        # every other Edit turn keeps today's prompt and stop sequences byte for byte.
+        _resolve_tools = False
+        _resolve_guidance = ""
+        if (not str(arch_model or "").startswith("ollama") and session_id
+                and not is_agent_task and not (plan_run_id or forced_edit_plan)):
+            try:
+                from services.change_ledger import session_has_open_flagged as _has_open_flagged
+                from services.change_resolve import spec_text as _rc_text
+                _resolve_tools = bool(_has_open_flagged(session_id))
+                if _resolve_tools:
+                    TAG_DEFS["resolve_change"] = {"open": "<resolve_change>", "close": "</resolve_change>"}
+                    if not _native_edit_tools:
+                        _resolve_guidance = "\n" + _rc_text("tag") + "\n"
+            except Exception as _rc_err:
+                _resolve_tools = False
+                _resolve_guidance = ""
+                TAG_DEFS.pop("resolve_change", None)
+                log_swallowed("natural_pipeline.resolve_change_setup", _rc_err, session_id=session_id)
+
         # ── screenshot_app: picture of SurgicalAI UI (hosted-safe). ──
         _screenshot_app_tools = False
         _screenshot_app_guidance = ""
@@ -2515,6 +2547,7 @@ async def run_natural_pipeline_stream(
                     browser_note=_browser_note or "",
                     screenshot_app_enabled=_screenshot_app_tools,
                     deploy_watch_enabled=_deploy_watch_tools,
+                    resolve_enabled=_resolve_tools,
                     dlog=_dlog, session_id=session_id, user_id=user_id)
                 _gpt_system_text += _grok_sys_suffix
                 _dlog("natural_native_system_suffix_appended",
@@ -2793,7 +2826,7 @@ async def run_natural_pipeline_stream(
         # freely use every stop tag. GPT's API only accepts the first four
         # (_agent_stop_seqs[:4] below). "preview" is last, so GPT captures it
         # in the stream parser instead of via a stop sequence, same as aws.
-        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent", "app_capture", "deploy_watch"]
+        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent", "app_capture", "deploy_watch", "resolve_change"]
         _agent_stop_seqs = (
             [TAG_DEFS[t]["close"] for t in _stop_tag_order if t in TAG_DEFS]
             if _tag_stop_enabled else []
@@ -2837,6 +2870,8 @@ async def run_natural_pipeline_stream(
                 return ("process", (_block or "").strip())
             if _kind == "deploy_watch":
                 return ("deploy_watch", (_block or "").strip())
+            if _kind == "resolve_change":
+                return ("resolve_change", (_block or "").strip())
             if _kind == "browser_agent":
                 from services.browser_agent.grammar import parse_body as _ba_parse
                 return ("browser_agent", _ba_parse(_block))
@@ -2897,6 +2932,8 @@ async def run_natural_pipeline_stream(
             _AGENT_INSTRUCTION += _browser_agent_guidance
         if _deploy_watch_guidance:
             _AGENT_INSTRUCTION += _deploy_watch_guidance
+        if _resolve_guidance:
+            _AGENT_INSTRUCTION += _resolve_guidance
         if _screenshot_app_guidance:
             _AGENT_INSTRUCTION += _screenshot_app_guidance
         if _sheet_guidance:
@@ -2923,6 +2960,7 @@ async def run_natural_pipeline_stream(
                 browser_note=_browser_note or "",
                 screenshot_app_enabled=_screenshot_app_tools,
                 deploy_watch_enabled=_deploy_watch_tools,
+                resolve_enabled=_resolve_tools,
                 dlog=_dlog, session_id=session_id, user_id=user_id)
 
         # smart_stream sets this flag only for Edit; execute_task also opts in
@@ -3762,6 +3800,7 @@ async def run_natural_pipeline_stream(
                         browser_agent_enabled=_browser_agent_tools,
                         screenshot_app_enabled=_screenshot_app_tools,
                         deploy_watch_enabled=_deploy_watch_tools,
+                        resolve_enabled=_resolve_tools,
                         diagram_enabled=not _wants_edit,
                         dlog=_dlog, session_id=session_id, user_id=user_id)
                     _gpt_call_kwargs["tools"] = _grok_tools
@@ -5340,6 +5379,20 @@ async def run_natural_pipeline_stream(
                         {"role": "user", "content": _terminal_followup(_proc_note)},
                     ]
                     _dispatch_end(True, _proc_note)
+                    continue
+
+                if _kind == "resolve_change":
+                    from services.change_resolve import run_tool_call as _rc_run
+                    from services.tool_footer import tool_footer as _tool_footer
+                    _rc_note, _rc_done = _rc_run(session_id or "", _data, _dlog)
+                    if _rc_done:
+                        yield sse({"type": "change_resolved", "change_id": _rc_done["change_id"],
+                                   "state": _rc_done["state"]})
+                    current_messages = current_messages + [
+                        {"role": "assistant", "content": _assistant_echo},
+                        {"role": "user", "content": _tool_footer("resolve_change", _rc_note)},
+                    ]
+                    _dispatch_end(bool(_rc_done), _rc_note)
                     continue
 
                 if _kind == "deploy_watch":
@@ -8471,6 +8524,7 @@ async def run_natural_pipeline_stream(
                 file_content_lookup[_pre_fname] = _pre_content
 
         changes_by_file: dict = {}
+        _composed_src: dict = {}  # filename -> text the file's changes were built from
         all_qa_risks: list = []
         summary_parts: list = []
 
@@ -10802,6 +10856,10 @@ async def run_natural_pipeline_stream(
                 "symbol": _ce["symbol"].name,
                 "reason": "composition_mismatch",
             })
+
+        # A change whose span and code a sibling already contains is a duplicate card.
+        resolved_edits[:] = collapse_contained(
+            resolved_edits, _dlog, session_id=session_id, user_id=user_id)
 
         # ── Build SurgicalChange objects with parallel QA ────────────────────
         # Run all QA checks concurrently (asyncio.gather) so 2 changes take the
@@ -15005,6 +15063,36 @@ async def run_natural_pipeline_stream(
                           ],
                           user_id=user_id)
 
+        # ── Composed recheck: an LLM-only block caused by a sibling's missing text ──
+        # QA judges each change before its file-level companions exist (log bd721882:
+        # "CHAT_USER_COLUMN is not defined", defined by a sibling in the same batch).
+        # One recheck per eligible change, with the siblings' BEFORE/AFTER text.
+        if _qa_enabled and not _skip_llm_qa and not _plan_build and len(change_shells) > 1:
+            async def _recheck_qa(_cs, _sibling_text):
+                return await run_qa_agent(
+                    original_code=_cs["qa_original_content"],
+                    new_code=_cs["new_code"],
+                    change_description=(
+                        _cs["description"] + "\n\n" + _cs["_x_note"]
+                        if _cs.get("_x_note") else _cs["description"]
+                    ),
+                    new_logic=_cs["description"],
+                    symbol_path=_cs["symbol"].name,
+                    filename=_cs["filename"],
+                    other_files_context=_qa_other_context,
+                    session_id=session_id or "",
+                    user_id=user_id,
+                    architect_risks=all_qa_risks,
+                    targeted_context=_cs["targeted_ctx"],
+                    qa_feedback=None,
+                    same_run_context=(_cs["same_run"] or "") + "\n\nOther changes in this file, with their text:\n" + _sibling_text,
+                    user_request=user_request,
+                )
+            from services.qa_recheck import recheck_composed as _recheck_composed
+            await _recheck_composed(
+                change_shells, qa_results, run_qa=_recheck_qa, dlog=_dlog,
+                session_id=session_id, user_id=user_id)
+
         # ── Heal outcome: one line per change that QA flagged ─────────────────
         # Answers "what did the reviewer say, did the builder get it, did the
         # re-review agree?" without reading the whole trace.
@@ -15260,6 +15348,24 @@ async def run_natural_pipeline_stream(
                 _plan_lint_texts[filename] = _lint_text
             changes_by_file[filename]["changes"].append(_dumped)
             summary_parts.append(cs["description"] or f"Updated {symbol.name} in {filename}")
+            _composed_src.setdefault(filename, cs.get("file_content"))
+
+        # Changes that each apply alone can still conflict with each other. Apply each file's
+        # changes together, as Apply All will, and block only the first change that breaks.
+        for _cf_name, _cf_entry in changes_by_file.items():
+            try:
+                from services.emit_simulation import simulate_emit_all, block_for_conflict
+                _cf_objs = [SurgicalChange(**c) for c in _cf_entry["changes"]]
+                _cf = simulate_emit_all(_cf_objs, _cf_name, _composed_src.get(_cf_name), session_id=session_id)
+                if not _cf.get("ok"):
+                    _bad = _cf_objs[_cf["failing_index"]]
+                    block_for_conflict(_bad)
+                    _cf_entry["changes"][_cf["failing_index"]]["qa_result"] = _bad.qa_result.model_dump()
+                    _dlog("emit_apply_simulation_failed", session_id=session_id, user_id=user_id,
+                          filename=_cf_name, symbol=_bad.symbol.name, atomic=True, where="emit_composed",
+                          reason=_cf.get("reason"), change_id=_cf.get("failing_id"))
+            except Exception as _cf_exc:
+                log_swallowed("natural_pipeline.emit_composed", _cf_exc, filename=_cf_name)
 
         # ── Process new file blocks ───────────────────────────────────────
         new_files: list = []
@@ -15501,6 +15607,7 @@ async def run_natural_pipeline_stream(
             "risks": [] if _plan_build else all_qa_risks,
             "skipped_changes": skipped_changes_struct,
             "verified_existing": _verified_existing_rows,
+            "qa_autofix_rounds": _qa_auto_fix_rounds if _qa_diff_first else None,
             "changes_by_file": changes_by_file,
             "new_files": new_files,
             "natural_text": "" if _plan_build else _display_text,

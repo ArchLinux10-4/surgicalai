@@ -769,6 +769,19 @@ def _init_sqlite():
         )
     """)
 
+    # change_resolutions — server-side state for changes that are skipped, dismissed or superseded.
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS change_resolutions (
+            session_id TEXT NOT NULL,
+            change_id TEXT NOT NULL,
+            state TEXT NOT NULL,
+            resolved_by TEXT DEFAULT 'user',
+            reason TEXT DEFAULT '',
+            proof TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (session_id, change_id)
+        )
+    """)
     # credit_pauses — Anthropic credit exhaustion pause/resume (session cb380321).
     # Stores remaining plan + already-produced edit blocks + held Grok writes
     # so a run can resume when console credits are topped up.
@@ -1262,6 +1275,19 @@ def _init_postgres():
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_debug_events_session
             ON debug_events(session_id)
+        """)
+        # change_resolutions — server-side state for changes that are skipped, dismissed or superseded
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS change_resolutions (
+                session_id TEXT NOT NULL,
+                change_id TEXT NOT NULL,
+                state TEXT NOT NULL,
+                resolved_by TEXT DEFAULT 'user',
+                reason TEXT DEFAULT '',
+                proof TEXT DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (session_id, change_id)
+            )
         """)
         # credit_pauses — Anthropic credit exhaustion pause/resume (session cb380321)
         conn.execute("""

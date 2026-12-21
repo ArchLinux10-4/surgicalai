@@ -519,6 +519,8 @@ def mark_change_applied(session_id: str, change_id: str, request: Request):
         conn.commit()
     _dlog("change_marked_applied", session_id=session_id, change_id=change_id,
           source=request.query_params.get("source", ""))
+    _dlog("change_state_transition", session_id=session_id, change_id=change_id, to_state="applied", by="user",
+          source="applied_endpoint")
     return {"ok": True}
 
 
@@ -537,6 +539,49 @@ def unmark_change_applied(session_id: str, change_id: str, request: Request):
     return {"ok": True}
 
 
+@router.post("/resolutions/{session_id}/{change_id}")
+def set_change_resolution(session_id: str, change_id: str, body: dict, request: Request):
+    """The user skips or dismisses a change. Proof-based states (superseded, already_applied) are server-only."""
+    require_session_access_from_request(session_id, request)
+    state = str((body or {}).get("state") or "")
+    from services import change_resolutions as _cr
+    if state not in _cr.USER_STATES:
+        raise HTTPException(status_code=400, detail="state must be skipped or dismissed")
+    _cr.set_state(session_id, change_id, state, by="user", reason=str((body or {}).get("reason") or ""))
+    return {"ok": True}
+
+
+@router.get("/proof/{session_id}/{change_id}")
+def check_change_proof(session_id: str, change_id: str, request: Request):
+    """Is this pending change already in the file or inside an applied change? Read-only."""
+    require_session_access_from_request(session_id, request)
+    from services import change_resolve as _res
+    out = _res.prove(session_id, change_id)
+    return {"proven": bool(out.get("ok")) and not out.get("noop"), "state": out.get("state"), "reason": out.get("reason", "")}
+
+
+@router.post("/resolve/{session_id}/{change_id}")
+def resolve_change_by_proof(session_id: str, change_id: str, request: Request):
+    """Close a change the app can prove redundant. The same proof the agent tool uses."""
+    require_session_access_from_request(session_id, request)
+    from services import change_resolve as _res
+    out = _res.resolve_change(session_id, change_id, by="user")
+    _dlog("change_state_transition", session_id=session_id, change_id=change_id, to_state=out.get("state") or "refused",
+          by="user", source="resolve_endpoint", ok=bool(out.get("ok")), changed=out.get("changed"))
+    if not out.get("ok"):
+        raise HTTPException(status_code=409, detail=out.get("reason") or "Cannot close this change.")
+    return {"ok": True, "state": out.get("state")}
+
+
+@router.delete("/resolutions/{session_id}/{change_id}")
+def clear_change_resolution(session_id: str, change_id: str, request: Request):
+    """Undo a skip or dismiss."""
+    require_session_access_from_request(session_id, request)
+    from services import change_resolutions as _cr
+    _cr.clear(session_id, change_id)
+    return {"ok": True}
+
+
 @router.get("/applied/{session_id}")
 def get_applied_changes(session_id: str, request: Request):
     """Return all applied change IDs for a session — used on page load."""
@@ -552,4 +597,15 @@ def get_applied_changes(session_id: str, request: Request):
             "SELECT change_id FROM applied_changes WHERE session_id = ?",
             (session_id,)
         ).fetchall()
-        return {"applied_ids": [r["change_id"] for r in rows]}
+        from services import change_resolutions as _cr
+        _cr.ensure(conn)
+        resolved = conn.execute(
+            "SELECT change_id, state, resolved_by, reason FROM change_resolutions WHERE session_id = ?",
+            (session_id,),
+        ).fetchall()
+        # `resolved` is additive: older clients read only applied_ids.
+        return {
+            "applied_ids": [r["change_id"] for r in rows],
+            "resolved": [{"id": r["change_id"], "state": r["state"], "by": r["resolved_by"], "reason": r["reason"]}
+                         for r in resolved],
+        }

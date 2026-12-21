@@ -60,3 +60,49 @@ def block_for_conflict(change) -> None:
         sources.append("apply_conflict")
     qa.block_sources = sources
     change.qa_result = qa
+
+
+def simulate_emit_all(changes, filename: str, file_content, *, session_id: str = "") -> dict:
+    """Apply every change of one file together, as Apply All would.
+
+    Changes that each apply alone can still fight over the same text (log bd721882). On failure the
+    changes are added one at a time, in emission order, and the first one whose addition fails is
+    named. Earlier changes are never blamed.
+    """
+    if not isinstance(file_content, str) or len(changes) < 2:
+        return {"ok": True, "skipped": True}
+    from services.surgical_editor import apply_changes_to_file
+
+    def run(subset):
+        clones = [c.model_copy(deep=True) for c in subset]
+        try:
+            res = apply_changes_to_file(
+                file_path=filename, changes=clones, file_content=file_content,
+                session_id=session_id, source="emit_simulation",
+            )
+        except ValueError as exc:
+            return str(exc)[:200] or "apply failed"
+        failed = [f for f in (res.failed_changes or []) if not f.get("already_applied")]
+        return (str(failed[0].get("reason") or "failed")[:200] or "failed") if failed else None
+
+    # Same-span replacements do not fail when applied together: the later one silently overwrites the
+    # earlier one (checked against apply_changes_to_file), so an overlap has to be found by span.
+    for n, change in enumerate(changes):
+        for earlier in changes[:n]:
+            if _spans_overlap(earlier, change):
+                return {"ok": False, "failing_index": n, "failing_id": change.id,
+                        "reason": f"overlaps the lines of change {earlier.id[:8]}"}
+    if run(changes) is None:
+        return {"ok": True}
+    for n in range(1, len(changes) + 1):
+        reason = run(changes[:n])
+        if reason is not None:
+            return {"ok": False, "failing_index": n - 1, "failing_id": changes[n - 1].id, "reason": reason}
+    return {"ok": False, "failing_index": len(changes) - 1, "failing_id": changes[-1].id, "reason": "composed apply failed"}
+
+
+def _spans_overlap(a, b) -> bool:
+    sa, sb = a.symbol, b.symbol
+    if not (sa.start_line and sb.start_line):
+        return False  # unknown span (early frame): leave it to the apply check
+    return sa.start_line <= sb.end_line and sb.start_line <= sa.end_line

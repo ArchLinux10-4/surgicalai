@@ -303,6 +303,13 @@ def compose_edit_count_payload(
             system_blocks.append({"type": "text", "text": _eq})
     except Exception:
         pass
+    try:
+        from services.change_ledger import ledger_system_block
+        _cl = ledger_system_block(session_id or "", plan_build=False, agent_task=bool(is_agent_task))
+        if _cl:
+            system_blocks.append({"type": "text", "text": _cl})
+    except Exception:
+        pass
 
     result: dict[str, Any] = {
         "provider": "claude" if for_claude else ("openai" if _is_gpt_model(chat_model) else "unknown"),
