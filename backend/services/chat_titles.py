@@ -14,7 +14,8 @@ Assumptions (adjust the constants below if the schema differs):
   * ``conn`` is a DB-API connection with an ``execute(sql, params)`` method
     using ``?`` placeholders (sqlite3 style) and returning a cursor that
     exposes ``rowcount``.
-  * A ``chats`` table has an ``id`` column and a nullable ``title`` column.
+  * A ``chat_sessions`` table has an ``id`` column, a ``user_id`` column and a
+    nullable ``title`` column.
 """
 
 from __future__ import annotations
@@ -22,9 +23,10 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
-CHATS_TABLE = "chats"
+CHATS_TABLE = "chat_sessions"
 CHAT_ID_COLUMN = "id"
 CHAT_TITLE_COLUMN = "title"
+CHAT_USER_COLUMN = "user_id"
 
 MAX_TITLE_LENGTH = 60
 MIN_TITLE_LENGTH = 3
@@ -85,7 +87,7 @@ def _truncate(text: str, max_length: int) -> str:
     return f"{cut}…"
 
 
-def derive_title(prompt: Optional[str], max_length: int = MAX_TITLE_LENGTH) -> Optional[str]:
+def title_from_prompt(prompt: Optional[str], max_length: int = MAX_TITLE_LENGTH) -> Optional[str]:
     """Return a short title for ``prompt``, or ``None`` if it isn't meaningful.
 
     Pure function with no I/O. Prose is preferred over fenced code; if the
@@ -118,8 +120,10 @@ def derive_title(prompt: Optional[str], max_length: int = MAX_TITLE_LENGTH) -> O
     return None
 
 
-def maybe_title_chat(conn: Any, chat_id: Any, prompt: Optional[str]) -> Optional[str]:
-    """Name the chat from ``prompt`` if it is still untitled.
+def name_session_from_prompt(
+    conn: Any, session_id: Any, prompt: Optional[str], user_id: Any = None
+) -> Optional[str]:
+    """Name the chat session from ``prompt`` if it is still untitled.
 
     Runs inside the caller's transaction: no commit, rollback or close here,
     and database errors propagate so the caller's transaction handling decides
@@ -127,12 +131,13 @@ def maybe_title_chat(conn: Any, chat_id: Any, prompt: Optional[str]) -> Optional
 
     The check and the write are a single conditional UPDATE, so two concurrent
     requests cannot overwrite each other's title and a user-chosen title is
-    never replaced.
+    never replaced. When ``user_id`` is given, only a session owned by that user
+    (or a legacy session with no owner) is updated.
 
     Returns the new title if this call set it, otherwise ``None`` (prompt not
     meaningful, chat already titled, or chat not found).
     """
-    title = derive_title(prompt)
+    title = title_from_prompt(prompt)
     if title is None:
         return None
 
@@ -144,5 +149,9 @@ def maybe_title_chat(conn: Any, chat_id: Any, prompt: Optional[str]) -> Optional
         f"OR TRIM({CHAT_TITLE_COLUMN}) = '' "
         f"OR LOWER(TRIM({CHAT_TITLE_COLUMN})) IN ({placeholders}))"
     )
-    cursor = conn.execute(sql, (title, chat_id, *PLACEHOLDER_TITLES))
+    params = [title, session_id, *PLACEHOLDER_TITLES]
+    if user_id is not None:
+        sql += f" AND ({CHAT_USER_COLUMN} = ? OR {CHAT_USER_COLUMN} IS NULL)"
+        params.append(user_id)
+    cursor = conn.execute(sql, tuple(params))
     return title if getattr(cursor, "rowcount", 0) == 1 else None
