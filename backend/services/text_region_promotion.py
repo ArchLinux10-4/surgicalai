@@ -45,6 +45,7 @@ with no circular import back into pipeline.py.
 from typing import Callable, Optional, Tuple
 
 from models.schemas import SymbolInfo, SymbolType
+from services.edit_composition import span_touches_symbol
 
 
 def _noop_dlog(_event: str, **_kwargs):  # pragma: no cover - trivial
@@ -186,6 +187,20 @@ def promote_to_text_region_edit(
              filename=filename, symbol=symbol_name, site=site,
              reason="no_anchor_source", user_id=user_id)
         return None, None, False, "no_anchor_source"
+
+    # ── Only an edit that touches the symbol belongs in its window ─────────
+    # Session 53541a52: an import at line 8 was "promoted" together with the
+    # Sidebar function at line 1334, producing an 80,000-character window for a
+    # one-line change. That window overlapped every other edit to the function
+    # and replaced them. An edit far from the symbol is a file-level edit; the
+    # caller attaches it to the change as a companion operation instead.
+    if sym_start and sym_end and not span_touches_symbol(span_start, span_end, sym_start, sym_end):
+        dlog("text_region_promotion_skipped", session_id=session_id,
+             filename=filename, symbol=symbol_name, site=site,
+             reason="span_not_adjacent_to_symbol",
+             span=f"{span_start}-{span_end}", symbol_range=f"{sym_start}-{sym_end}",
+             user_id=user_id)
+        return None, None, False, f"span_not_adjacent_to_symbol:{span_start}-{span_end}/{sym_start}-{sym_end}"
 
     # ── Build the window: union of the edit span and the resolved symbol ──
     # Unioning with the resolved symbol keeps the promotion coherent with what

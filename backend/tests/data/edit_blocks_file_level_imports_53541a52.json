@@ -1,0 +1,72 @@
+[
+ {
+  "filename": "frontend/src/components/ChatPanel.tsx",
+  "symbol": "ChatPanel",
+  "description": "launchFresh: replace the client-side rename with a plain sidebar refresh; the server owns the title",
+  "old_code": "    const autoNameSession = () => {\n      api.chat.renameSession(sid, messageTitle(text))\n        .then(() => api.chat.getSessions().then(setSessions).catch(() => {}))\n        .catch(() => {})\n    }",
+  "new_code": "    const refreshSessionList = () => {\n      api.chat.getSessions().then(setSessions).catch(() => {})\n    }"
+ },
+ {
+  "filename": "frontend/src/components/ChatPanel.tsx",
+  "symbol": "ChatPanel",
+  "description": "launchFresh: pass the renamed refresh callback to doStream",
+  "old_code": "    doStream(sid, text, isFirst, autoNameSession)",
+  "new_code": "    doStream(sid, text, isFirst, refreshSessionList)"
+ },
+ {
+  "filename": "frontend/src/components/ChatPanel.tsx",
+  "symbol": "ChatPanel",
+  "description": "doStream: add a once-per-turn sidebar refresh helper so the server-saved title shows even if the turn is stopped",
+  "old_code": "    let streamModel = ''\n    const planUpdate: { current: PlanUpdateNote | null } = { current: null }",
+  "new_code": "    let streamModel = ''\n    const planUpdate: { current: PlanUpdateNote | null } = { current: null }\n    // The server names the chat when it saves the first prompt, before any\n    // event is sent. Refresh the sidebar once per turn so a stopped turn shows it.\n    let listRefreshed = false\n    const refreshListOnce = () => {\n      if (listRefreshed) return\n      listRefreshed = true\n      api.chat.getSessions().then(setSessions).catch(() => {})\n    }"
+ },
+ {
+  "filename": "frontend/src/components/ChatPanel.tsx",
+  "symbol": "ChatPanel",
+  "description": "doStream: refresh the session list on the first progress event of the turn",
+  "old_code": "      (progress) => {\n        setSessionStreamProgress(sessionId, progress)\n        if (useAppStore.getState().activeSessions !== sessionId) return\n        setProgressHistory(prev => {",
+  "new_code": "      (progress) => {\n        refreshListOnce()\n        setSessionStreamProgress(sessionId, progress)\n        if (useAppStore.getState().activeSessions !== sessionId) return\n        setProgressHistory(prev => {"
+ },
+ {
+  "filename": "frontend/src/components/ChatPanel.tsx",
+  "symbol": "ChatPanel",
+  "description": "doStream: also refresh on the first token in case no progress event arrives first",
+  "old_code": "      (token) => { accumulated += token; queueStreamingText(sessionId, accumulated) },",
+  "new_code": "      (token) => { refreshListOnce(); accumulated += token; queueStreamingText(sessionId, accumulated) },"
+ },
+ {
+  "filename": "frontend/src/components/Sidebar.tsx",
+  "symbol": "Sidebar",
+  "description": "Poll provider deploy activity from the sidebar, off in Offline Mode",
+  "old_code": "  const offlineModeActive = !!settings?.ollama_enabled",
+  "new_code": "  const offlineModeActive = !!settings?.ollama_enabled\n  useDeployActivity(!offlineModeActive)"
+ },
+ {
+  "filename": "frontend/src/components/Sidebar.tsx",
+  "symbol": "Sidebar",
+  "description": "Rail phase: deployRail (failure/watch) wins, deployActive falls back to the building dot",
+  "old_code": "          const railPhase =\n            (id === 'vercel' || id === 'railway') ? deployRail[id] : undefined",
+  "new_code": "          const railPhase =\n            (id === 'vercel' || id === 'railway')\n              ? (deployRail[id] ?? (deployActive[id] ? ('building' as const) : undefined))\n              : undefined"
+ },
+ {
+  "filename": "frontend/src/components/Sidebar.tsx",
+  "symbol": "frontend/src/components/Sidebar.tsx",
+  "description": "Import the deploy activity hook used by Sidebar",
+  "old_code": "import { api } from '../api/client'\nimport { ChatSession, FileNode, Repository, SessionFile } from '../types'",
+  "new_code": "import { api } from '../api/client'\nimport { useDeployActivity } from './useDeployActivity'\nimport { ChatSession, FileNode, Repository, SessionFile } from '../types'"
+ },
+ {
+  "filename": "frontend/src/components/ChatPanel.tsx",
+  "symbol": "frontend/src/components/ChatPanel.tsx",
+  "description": "Remove the unused messageTitle import now that the server names chats",
+  "old_code": "import { messageTitle, newPastedId, parsePastedBlocks,",
+  "new_code": "import { newPastedId, parsePastedBlocks,"
+ },
+ {
+  "filename": "frontend/src/components/Sidebar.tsx",
+  "symbol": "frontend/src/components/Sidebar.tsx",
+  "description": "Import the deploy activity hook used by Sidebar",
+  "old_code": "import { api } from '../api/client'\n",
+  "new_code": "import { api } from '../api/client'\nimport { useDeployActivity } from './useDeployActivity'\n"
+ }
+]

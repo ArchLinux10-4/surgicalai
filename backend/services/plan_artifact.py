@@ -1357,6 +1357,12 @@ def plain_skip_reason(item: dict) -> str:
             f"`{symbol}` in `{filename}` was not changed. The first attempt could not be "
             "applied and the retry failed or timed out. There is nothing to apply for this step."
         )
+    if low == "composition_mismatch":
+        return (
+            f"`{symbol}` in `{filename}` was not changed. The edits to it could not be combined "
+            "without adding code that none of them wrote, so nothing was applied. "
+            "There is nothing to apply for this step. Ask again and the edits will be re-sent."
+        )
     if low == "edit_anchor_unmatched":
         return (
             f"`{symbol}` in `{filename}` was not changed. The edit did not line up with the "

@@ -25,6 +25,11 @@ from services.anthropic_billing import (
     save_credit_pause as _save_credit_pause,
 )
 from services.best_practices import BUILD_BEST_PRACTICES
+from services.edit_composition import (
+    foreign_lines as _foreign_lines,
+    has_foreign_block as _has_foreign_block,
+    merge_companion_ops as _merge_companion_ops,
+)
 from services.grok_agent_tools import (
     StreamedToolCallAccumulator as _GrokToolCallAccumulator,
     aiter_sync as _grok_aiter_sync,
@@ -9085,6 +9090,14 @@ async def run_natural_pipeline_stream(
                     # Multiple edits to the same symbol splice cumulatively and
                     # collapse into ONE change (see _symbol_accum below).
                     _akey = (filename, symbol.full_path)
+                    # The entry already collected for this key owns the span.
+                    # An earlier edit may have promoted it to a wider text
+                    # region; the running code in _symbol_accum then covers that
+                    # region, so later edits must read their line numbers and
+                    # code from the same span, not from the symbol they named.
+                    _entry_prev = _resolved_by_symbol.get(_akey)
+                    if _entry_prev is not None:
+                        symbol = _entry_prev["symbol"]
                     if edit_start_line and edit_end_line:
                         # ── Option B: line-number splice (preferred) ─────────
                         # Claude supplied edit_start_line / edit_end_line instead
@@ -9343,20 +9356,27 @@ async def run_natural_pipeline_stream(
                                     from services.text_region_promotion import (
                                         promote_to_text_region_edit as _promote_trp,
                                     )
-                                    _trp_sym, _trp_new, _trp_ok, _trp_reason = _promote_trp(
-                                        file_content=file_content_lookup.get(filename, ""),
-                                        resolved_symbol=symbol,
-                                        new_code=new_code,
-                                        edit_start_line=_isl,
-                                        edit_end_line=_iel,
-                                        apply_by_lines=_apply_snippet_by_lines,
-                                        dlog=_dlog,
-                                        session_id=session_id,
-                                        filename=filename,
-                                        symbol_name=symbol_name,
-                                        user_id=user_id,
-                                        site="option_b_line_splice",
-                                    )
+                                    if _akey in _resolved_by_symbol:
+                                        # The window is cut from the untouched file, so it
+                                        # would replace the edits already collected for
+                                        # this symbol. Send the edit to correction, which
+                                        # shows the model the current code.
+                                        _trp_reason = "symbol_already_has_collected_edits"
+                                    else:
+                                        _trp_sym, _trp_new, _trp_ok, _trp_reason = _promote_trp(
+                                            file_content=file_content_lookup.get(filename, ""),
+                                            resolved_symbol=symbol,
+                                            new_code=new_code,
+                                            edit_start_line=_isl,
+                                            edit_end_line=_iel,
+                                            apply_by_lines=_apply_snippet_by_lines,
+                                            dlog=_dlog,
+                                            session_id=session_id,
+                                            filename=filename,
+                                            symbol_name=symbol_name,
+                                            user_id=user_id,
+                                            site="option_b_line_splice",
+                                        )
                                 except Exception as _trp_err:
                                     _dlog("text_region_promotion_error",
                                           session_id=session_id, filename=filename,
@@ -9517,19 +9537,27 @@ async def run_natural_pipeline_stream(
                                     from services.text_region_promotion import (
                                         promote_to_text_region_edit as _promote_trp,
                                     )
-                                    _trp_sym, _trp_new, _trp_ok, _trp_reason = _promote_trp(
-                                        file_content=_rf_file,
-                                        resolved_symbol=symbol,
-                                        new_code=new_code,
-                                        located_old_code=_rf_old,
-                                        apply_by_lines=_apply_snippet_by_lines,
-                                        dlog=_dlog,
-                                        session_id=session_id,
-                                        filename=filename,
-                                        symbol_name=symbol_name,
-                                        user_id=user_id,
-                                        site="option_a_file_level",
-                                    )
+                                    if _akey in _resolved_by_symbol:
+                                        # Promotion builds its window from the untouched
+                                        # file (_rf_file), so it would replace the edits
+                                        # already collected for this symbol (session
+                                        # 53541a52). The companion operation below folds
+                                        # into the running code instead.
+                                        _trp_reason = "symbol_already_has_collected_edits"
+                                    else:
+                                        _trp_sym, _trp_new, _trp_ok, _trp_reason = _promote_trp(
+                                            file_content=_rf_file,
+                                            resolved_symbol=symbol,
+                                            new_code=new_code,
+                                            located_old_code=_rf_old,
+                                            apply_by_lines=_apply_snippet_by_lines,
+                                            dlog=_dlog,
+                                            session_id=session_id,
+                                            filename=filename,
+                                            symbol_name=symbol_name,
+                                            user_id=user_id,
+                                            site="option_a_file_level",
+                                        )
                                 except Exception as _trp_err:
                                     _dlog("text_region_promotion_error",
                                           session_id=session_id, filename=filename,
@@ -9677,11 +9705,22 @@ async def run_natural_pipeline_stream(
                         _prev["edit_data"]["new_code"] = edit_data["new_code"]
                         # Preserve file-level companion ops from THIS edit —
                         # without this merge, a second edit to the same symbol
-                        # silently discarded them (session 228e17ec fix).
+                        # silently discarded them (session 228e17ec fix). The
+                        # model often sends an import edit twice, once with more
+                        # context; the pair becomes one operation.
                         if edit_data.get("_extra_ops"):
-                            _prev["edit_data"].setdefault("_extra_ops", []).extend(
-                                edit_data["_extra_ops"]
+                            _merged_ops, _redundant_ops = _merge_companion_ops(
+                                _prev["edit_data"].get("_extra_ops") or [],
+                                edit_data["_extra_ops"],
                             )
+                            _prev["edit_data"]["_extra_ops"] = _merged_ops
+                            if _redundant_ops:
+                                _dlog("companion_op_redundant_dropped",
+                                      session_id=session_id, user_id=user_id,
+                                      filename=filename, symbol=symbol_name,
+                                      dropped=len(_redundant_ops),
+                                      kept=len(_merged_ops))
+                        _prev.setdefault("_written", []).append(new_code)
                         _d_old = _prev["edit_data"].get("description", "")
                         _d_new = edit_data.get("description", "")
                         if _d_new and _d_new not in _d_old:
@@ -9695,6 +9734,10 @@ async def run_natural_pipeline_stream(
                             "sf_entry": sf_entry,
                             "file_content": file_content,
                             "filename": filename,
+                            # What the model wrote for this symbol. The composition
+                            # check after resolution compares the combined code with
+                            # the original symbol plus these texts.
+                            "_written": [new_code],
                         }
                         _resolved_by_symbol[_akey] = _entry
                         resolved_edits.append(_entry)
@@ -9749,6 +9792,7 @@ async def run_natural_pipeline_stream(
                                     "sf_entry": sf_entry,
                                     "file_content": file_content,
                                     "filename": filename,
+                                    "_written": [new_code],
                                 }
                                 _resolved_by_symbol[_ns_key] = _entry
                                 resolved_edits.append(_entry)
@@ -10485,6 +10529,41 @@ async def run_natural_pipeline_stream(
                         "reason": "correction_no_edit_produced",
                     })
                 break
+
+        # ── Composition self-check ───────────────────────────────────────────
+        # A correctly combined symbol holds only lines that were already in it
+        # or that an edit wrote. A block of other code means the edits were
+        # combined wrongly (session 53541a52: a window cut from the untouched
+        # file replaced every edit collected so far, and the change would have
+        # duplicated 60 helper functions on Apply). Do not show such a change
+        # or spend a review and repair rounds on it.
+        for _ce in list(resolved_edits):
+            _ce_written = _ce.get("_written")
+            if _ce_written is None:
+                continue
+            _ce_excess = _foreign_lines(
+                _ce["edit_data"].get("new_code") or "",
+                _ce["symbol"].code or "",
+                _ce_written,
+            )
+            if not _has_foreign_block(_ce_excess):
+                continue
+            resolved_edits[:] = [_r for _r in resolved_edits if _r is not _ce]
+            _dlog("composition_check_failed",
+                  session_id=session_id, user_id=user_id,
+                  filename=_ce["filename"], symbol=_ce["symbol"].name,
+                  symbol_range=f"{_ce['symbol'].start_line}-{_ce['symbol'].end_line}",
+                  foreign_line_count=sum(_ce_excess.values()),
+                  examples=[ln[:120] for ln in list(_ce_excess)[:5]])
+            skipped_messages.append(
+                f"Edits to '{_ce['symbol'].name}' in {_ce['filename']} could not be combined "
+                f"without adding {sum(_ce_excess.values())} lines that none of them wrote."
+            )
+            skipped_changes_struct.append({
+                "filename": _ce["filename"],
+                "symbol": _ce["symbol"].name,
+                "reason": "composition_mismatch",
+            })
 
         # ── Build SurgicalChange objects with parallel QA ────────────────────
         # Run all QA checks concurrently (asyncio.gather) so 2 changes take the
