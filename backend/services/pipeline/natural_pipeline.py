@@ -120,6 +120,8 @@ from .plan_window import (
     compiler_context,
     compute_plan_execute_window,
     expand_plan_execute_window_for_declarations,
+    names_introduced_by_edit,
+    window_text_without_names,
     parse_plan_followup_verdict,
     parse_plan_step_refusal,
     plan_step_excerpt,
@@ -718,6 +720,7 @@ def _build_single_edit_prompt(
                   window_reason=_win.get("reason"),
                   center_line=_win.get("center_line"),
                   term_hit=bool(_win.get("term_hit")),
+                  phrase_anchored=bool(_win.get("phrase_anchored")),
                   terms=(_win.get("terms") or [])[:12],
                   decl_expand_pulled=_win.get("decl_expand_pulled") or [],
                   description=(change_description or "")[:200])
@@ -1087,6 +1090,22 @@ def _is_satisfied_noop(parsed) -> bool:
     )
 
 
+def _noop_satisfies_part(parsed, part: str, introduced: set) -> bool:
+    """A part answered "no change": true only if the place really holds what the part adds.
+
+    Identical old and new code used to mean "already done". A model that cannot place the
+    change answers the same way ("No change: the statement has no `repository_id`"), and the
+    part was then counted as done (session 53541a52, Postgres CREATE: the column was never
+    written, QA blocked the step). When the part names code the step itself is writing,
+    the shown place must contain every such name to count as done.
+    """
+    if not _is_satisfied_noop(parsed):
+        return False
+    import re as _re
+    written = sorted({t for t in _re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", part or "") if t in introduced})
+    return all(t in parsed["old_code"] for t in written)
+
+
 async def _plan_part_edit(
     aclient, model: str, arch_model: str, *,
     filename: str, symbol_name: str, description: str, content: str, symbol_map,
@@ -1299,16 +1318,26 @@ async def _plan_step_followups(
     # pull the next window back to it.
     import re as _re
 
-    def _new_names(raw: str) -> set:
+    def _symbol_text(file_text: str, smap=None) -> str:
+        # Names are judged against the symbol the part edits: a name that an earlier
+        # step wrote into ANOTHER symbol is still new to this one.
         try:
-            d = _json.loads(raw)
-            old_t = set(_re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", d.get("old_code") or ""))
-            new_t = set(_re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", d.get("new_code") or ""))
-            return new_t - old_t
+            tgt = target
+            if smap is None and file_text is not content:
+                smap = parser.parse(file_text, filename)
+            for s_ in getattr(smap, "symbols", None) or []:
+                if symbol_name in (getattr(s_, "full_path", ""), getattr(s_, "name", "")):
+                    tgt = s_
+                    break
+            file_lines = file_text.split("\n")
+            return "\n".join(file_lines[int(tgt.start_line) - 1:int(tgt.end_line)])
         except Exception:
-            return set()
+            return file_text
 
-    introduced = _new_names(first_raw)
+    def _new_names(raw: str, file_text: str, smap=None) -> set:
+        return names_introduced_by_edit(raw, _symbol_text(file_text, smap))
+
+    introduced = _new_names(first_raw, content, symbol_map)
 
     def _miss(p: str) -> None:
         if unapplied is not None:
@@ -1379,15 +1408,14 @@ async def _plan_step_followups(
                     description=(
                         f"{part}\n\n(This is one remaining part of the plan step: "
                         f"{description}\nThe other parts are handled separately or are "
-                        "already in the file shown. Do ONLY this part.)"
+                        "already in the file shown. Do ONLY this part. If the part names a "
+                        "neighbouring line that is not in the statement you are editing, do "
+                        "not decline: make the change in that statement, where it fits its "
+                        "existing order.)"
                     ),
                     content=cur, symbol_map=cur_map, user_request=user_request,
                     session_id=session_id, user_id=user_id,
-                    window_description=_re.sub(
-                        r"[A-Za-z_][A-Za-z0-9_]{2,}",
-                        lambda m: "" if m.group(0) in introduced else m.group(0),
-                        part,
-                    ),
+                    window_description=window_text_without_names(part, introduced),
                     max_wait_s=_left(),
                 )
             except _PlanStepTimeout:
@@ -1415,7 +1443,7 @@ async def _plan_step_followups(
             # JSON. Read it the way the main edit parser does (session 5f3fb45a).
             raw_json = _followup_raw_to_json(raw)
             new_content, parsed = apply_plan_edit_to_content(raw_json or raw, cur)
-            if preset_parts and _is_satisfied_noop(parsed):
+            if preset_parts and _noop_satisfies_part(parsed, part, introduced):
                 # A part of a split step the file already satisfies (an earlier part wrote it).
                 _dlog("plan_followup_already_satisfied", session_id=session_id, user_id=user_id,
                       filename=filename, symbol=symbol_name, part=part[:200])
@@ -1424,12 +1452,13 @@ async def _plan_step_followups(
                 _dlog("plan_followup_not_applicable", session_id=session_id, user_id=user_id,
                       filename=filename, symbol=symbol_name, part=part[:200],
                       has_old_code=bool(parsed and parsed.get("old_code")),
+                      old_code_in_file=bool(parsed and parsed.get("old_code") and parsed.get("old_code") in cur),
                       parsed=bool(raw_json), raw_len=len(raw))
                 _miss(part)
                 continue
             parsed["_chain_seq"] = chain_seq
             extra.append(_json.dumps(parsed))
-            introduced |= _new_names(raw_json or raw)
+            introduced |= _new_names(raw_json or raw, new_content)
             cur = new_content
             _dlog("plan_followup_applied", session_id=session_id, user_id=user_id,
                   filename=filename, symbol=symbol_name, part=part[:200],
