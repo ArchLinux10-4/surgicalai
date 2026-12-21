@@ -123,6 +123,34 @@ def _extract_json_from_text(text: str) -> str:
     return extracted  # Return as-is and let caller surface the error
 
 
+def _extract_json_with_keys(text: str, required: tuple) -> str:
+    """Return the last JSON object in ``text`` that has every key in ``required``.
+
+    Reviews often quote code such as ``.catch(() => {})`` in prose before the
+    verdict, so the first ``{`` is not necessarily the answer. Every ``{`` is
+    tried with ``raw_decode``. When no object qualifies, this falls back to
+    ``_extract_json_from_text`` so callers keep their existing error handling.
+    """
+    if not text:
+        return text
+    decoder = json.JSONDecoder()
+    found = None
+    start = text.find("{")
+    while start != -1:
+        try:
+            obj, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            obj, end = None, start + 1
+        if isinstance(obj, dict) and all(k in obj for k in required):
+            found = obj
+        else:
+            end = start + 1
+        start = text.find("{", end)
+    if found is not None:
+        return json.dumps(found)
+    return _extract_json_from_text(text)
+
+
 def _salvage_fields_from_truncated_json(raw_text: str) -> dict:
     """
     Best-effort field recovery for a QA response that WAS valid JSON but got
