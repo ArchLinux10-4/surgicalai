@@ -6,6 +6,7 @@
 import type { TapEndReason, TapMeta } from './streamTap.ts'
 import { buildTitle } from './title.ts'
 import { buildCoverage } from '../lib/buildCoverage.ts'
+import { buildPauseNotice } from '../lib/buildPause.ts'
 import { countHunkRows, hunkFromEvent, liveCardToHunks } from './hunks.ts'
 import {
   isTerminalStatus,
@@ -439,7 +440,9 @@ function applyChunk(run: BuildRun, chunk: Chunk, streamSeq: number, now: number)
   }
   if (type === 'build_paused') {
     reveal(run)
-    run.error = 'Anthropic credits paused this build. Add credits and press Build again.'
+    const notice = buildPauseNotice(chunk)
+    if (notice.runError) run.error = notice.runError
+    else run.detail = notice.toastBody
     return
   }
   if (type === 'plan_coverage') {

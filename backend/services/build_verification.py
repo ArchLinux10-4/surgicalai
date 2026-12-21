@@ -133,6 +133,7 @@ def verify_segment(session_id: str, parsed: dict, *, prior=None) -> Verification
             applied = apply_changes_to_file(
                 file_path=fn, file_content=row["content"] or "",
                 changes=[SurgicalChange(**ch) for ch in fd["changes"]],
+                session_id=session_id, source="build_stage",
             )
             if any(not f.get("already_applied") for f in applied.failed_changes or []):
                 raise RuntimeError(f"Cannot stage every edit in {fn}")

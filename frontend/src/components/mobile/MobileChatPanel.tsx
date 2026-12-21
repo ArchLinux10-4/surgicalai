@@ -59,6 +59,7 @@ import { ReleaseReview } from '../ReleaseReview'
 import { McpApprovalCard } from '../McpApprovalCard'
 import { PlanQuestionsCard } from '../PlanQuestionsCard'
 import { normalizeQuestions, stripPlanQuestionsFence } from '../../lib/planQuestions'
+import { activeEntry, answerTo as buildAnswerTo, shouldShowQuestions } from '../../lib/pendingQuestions'
 import { useTaskPolling } from '../../hooks/useTaskPolling'
 import { VoiceButton } from '../VoiceButton'
 import { PromptEngineer } from '../PromptEngineer'
@@ -678,7 +679,9 @@ export function MobileChatPanel() {
   const setTaskPreamble = useAppStore(s => s.setTaskPreamble)
   const setAgentPhase = useAppStore(s => s.setAgentPhase)
   const applyPlanEvent = useAppStore(s => s.applyPlanEvent)
-  const pendingPlanQuestions = useAppStore(s => s.pendingPlanQuestions)
+  const pendingQuestions = useAppStore(s => s.pendingQuestions)
+  // Set by the question card; consumed once by the next send (ties a Build answer to its decision).
+  const answerToRef = useRef<{ decisionId: string; runId?: string } | undefined>(undefined)
   const planTabs = useAppStore(s => s.planTabs)
   const activePlanId = planTabs.activeId
   const activeSlice = useAppStore(s => {
@@ -696,11 +699,10 @@ export function MobileChatPanel() {
   // is active (SSE is the instant channel; polling reconciles after drops).
   useTaskPolling(activeSessions)
 
-  // A question card belongs to one session; never carry it across a switch.
+  // Questions are kept per session, so a switch needs no clearing.
   usePlanTabPersistence()
 
   useEffect(() => {
-    useAppStore.getState().clearPendingPlanQuestions()
     useAppStore.setState((s) => ({
       planTabs: planTabAfterSessionSwitch(s.planTabs, s.planMeta, activeSessions),
     }))
@@ -793,14 +795,13 @@ export function MobileChatPanel() {
   const availableModes: ChatMode[] = offline ? ['edit', 'ask'] : CHAT_MODES
   const effectiveMode = degradeModeForOffline(chatMode, offline)
   // Clarifying-question card: live SSE event first, else derived from the last
-  // saved message (reload). Plan mode only — answers go out as a Plan turn.
+  // saved message (reload). Plan questions show in Plan mode; Edit and Build
+  // questions show in any mode because the answer resumes what asked.
   const lastMessage: any = messages[messages.length - 1]
-  const planQuestionsToShow = (
-    effectiveMode === 'plan' && !isStreaming
-      ? (pendingPlanQuestions
-          ?? (lastMessage?.role === 'assistant' ? normalizeQuestions(lastMessage._plan_questions) : null))
-      : null
-  )
+  const questionEntry = activeEntry(pendingQuestions, activeSessions, lastMessage, normalizeQuestions)
+  const planQuestionsToShow = shouldShowQuestions(questionEntry, effectiveMode, isStreaming)
+    ? questionEntry!.questions
+    : null
   const researchAvailable = webResearchAvailableFor(settings, offline)
   const selectChatMode = (m: ChatMode) => {
     setChatMode(m)
@@ -1040,7 +1041,7 @@ export function MobileChatPanel() {
       useAppStore.getState().clearPastedBlocks(draftKey)
       if (textareaRef.current) textareaRef.current.style.height = 'auto'
     }
-    useAppStore.getState().clearPendingPlanQuestions()
+    if (activeSessions) useAppStore.getState().clearPendingQuestions(activeSessions)
 
     const sessionId = await ensureSession()
     const isFirst   = messages.length === 0
@@ -1082,6 +1083,8 @@ export function MobileChatPanel() {
     const _rawMode = readChatMode()
     const _sendMode = degradeModeForOffline(_rawMode, isOfflineSettings(settings))
     const _isQaRetry = /^\s*QA failed for\b/i.test(text)
+    const _answerTo = answerToRef.current
+    answerToRef.current = undefined
     const _sendWebResearch = !_isQaRetry && webResearchAvailableFor(settings, isOfflineSettings(settings))
       && webResearchEnabledRef.current
 
@@ -1248,6 +1251,7 @@ export function MobileChatPanel() {
         force_tasks: _sendMode === 'agent',
         enable_web_research: _sendWebResearch,
         qa_retry: _isQaRetry,
+        ...(_answerTo ? { answer_to: _answerTo } : {}),
       },
       (progress) => {
         setProgress(progress)
@@ -2056,7 +2060,10 @@ export function MobileChatPanel() {
               <PlanQuestionsCard
                 key={planQuestionsToShow.map(q => q.id + q.question).join('|')}
                 questions={planQuestionsToShow}
-                onSubmit={(text) => { void handleSend(text) }}
+                onSubmit={(text) => {
+                  answerToRef.current = buildAnswerTo(questionEntry)
+                  void handleSend(text)
+                }}
                 canAutoFocus={() => {
                   const ta = textareaRef.current
                   return !ta || (!ta.value && document.activeElement !== ta)

@@ -87,7 +87,15 @@ def parse_plan_questions(text: str) -> list[dict] | None:
         payload = json.loads(raw)
     except Exception:
         return None
+    return normalize_questions_payload(payload)
 
+
+def normalize_questions_payload(payload) -> list[dict] | None:
+    """Normalize ``{"questions": [...]}`` or a bare list; ``None`` when unusable.
+
+    Shared by the fence parser and the typed step-worker outcome so both obey
+    the same limits.
+    """
     items = payload.get("questions") if isinstance(payload, dict) else payload
     if not isinstance(items, list):
         return None
@@ -236,3 +244,67 @@ _BLOCK_CLOSED = (
 def plan_questions_block(allowed: bool) -> str:
     """Prompt block appended last (recency) to the Plan directive."""
     return _BLOCK_ALLOWED if allowed else _BLOCK_CLOSED
+
+
+# ── Edit turns and Build ──────────────────────────────────────────────────
+# Edit (and the Build worker) may also stop and ask, but only when the code, the
+# plan and the conversation cannot decide. One round per user answer; the answer
+# arrives as the next message (Edit) or as a decision on a paused Build step.
+
+def edit_questions_enabled() -> bool:
+    """Kill switch: ``edit_questions`` setting, on by default."""
+    try:
+        from database import get_setting
+        return str(get_setting("edit_questions", "on")).strip().lower() not in ("off", "0", "false", "no")
+    except Exception:
+        return False
+
+
+def edit_questions_allowed(session_id: str) -> bool:
+    """False only when the latest assistant message already asked (this turn is the answer).
+
+    Unlike ``questions_allowed`` it does not look at a running plan: Build has its own
+    pause path. Fails closed.
+    """
+    try:
+        from database import get_db_ctx
+        with get_db_ctx() as conn:
+            row = conn.execute(
+                "SELECT metadata FROM chat_messages WHERE session_id = ? AND role = 'assistant' "
+                "ORDER BY created_at DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        if row and row["metadata"]:
+            try:
+                meta = json.loads(row["metadata"])
+            except Exception:
+                meta = {}
+            if isinstance(meta, dict) and meta.get("plan_questions"):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+_EDIT_BLOCK = (
+    "\n\n[ASKING THE USER]\n"
+    "Ask only when the code, the plan and the conversation cannot decide, and a wrong guess would "
+    "waste real work. Never ask about style, naming, or anything already stated. At most 3 questions, "
+    "each with 2 or 3 concrete options (recommended first, \"recommended\": true). Reply with EITHER "
+    "your edits OR one short sentence and a single ```plan_questions fence "
+    "({\"questions\": [{\"question\": ..., \"options\": [{\"label\": ..., \"description\": ...}]}]}). "
+    "Never both. The user's answer arrives as their next message."
+)
+
+
+def edit_questions_block() -> str:
+    return _EDIT_BLOCK
+
+
+def edit_questions_system_block(session_id: str, *, plan_build: bool, agent_task: bool) -> str:
+    """The block to append to an Edit system prompt, or ``""`` (Build and agent tasks never get it)."""
+    if plan_build or agent_task or not edit_questions_enabled():
+        return ""
+    if session_id and not edit_questions_allowed(session_id):
+        return ""
+    return _EDIT_BLOCK

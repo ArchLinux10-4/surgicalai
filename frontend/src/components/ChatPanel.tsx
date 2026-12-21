@@ -56,6 +56,7 @@ import { isPlanReply } from '../lib/planCardModel'
 import { PlanQuestionsCard } from './PlanQuestionsCard'
 import { BuildLiveStack, BuildRunHeader, useBuildRun } from '../buildux'
 import { normalizeQuestions } from '../lib/planQuestions'
+import { activeEntry, answerTo as buildAnswerTo, shouldShowQuestions } from '../lib/pendingQuestions'
 import { useTaskPolling } from '../hooks/useTaskPolling'
 import type { SessionFile, SmartResult } from '../types'
 import { AccountTree, AdsClick, AttachFile, AttachMoney, AutoFixHigh, Bolt, Close, Delete, Description, LightbulbOutlined, Lock, Psychology, Search, Send, Visibility, VisibilityOff, Warning } from '@mui/icons-material';
@@ -1011,7 +1012,7 @@ export function ChatPanel() {
     sessionFiles, setSessionFiles, addSessionFile,
     agentTasks, setAgentTasks, updateAgentTask, clearAgentTasks, setTaskRunId, setTaskPreamble, setAgentPhase,
     applyPlanEvent,
-    pendingPlanQuestions,
+    pendingQuestions,
     pendingChatInput, setPendingChatInput,
     browserOpen, setBrowserOpen, composerAppend,
     planTabs, planMeta, plansBySession, openPlanTab, closePlanTab, showChat,
@@ -1040,10 +1041,9 @@ export function ChatPanel() {
 
   usePlanTabPersistence()
 
-  // A question card belongs to one session; never carry it across a switch.
-  // Open tabs stay; the view returns to this chat.
+  // Questions are kept per session, so a switch needs no clearing. Open tabs
+  // stay; the view returns to this chat.
   useEffect(() => {
-    useAppStore.getState().clearPendingPlanQuestions()
     useAppStore.setState((s) => ({
       planTabs: planTabAfterSessionSwitch(s.planTabs, s.planMeta, activeSessions),
     }))
@@ -1312,6 +1312,8 @@ export function ChatPanel() {
   const webResearchEnabledRef = useRef(webResearchEnabled)
   webResearchEnabledRef.current = webResearchEnabled
   const qaRetryRef = useRef(false)
+  // Set by the question card; consumed once by the next send so a Build answer is tied to its decision.
+  const answerToRef = useRef<{ decisionId: string; runId?: string } | undefined>(undefined)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -1973,7 +1975,7 @@ export function ChatPanel() {
     streamOutcomeRef.current[sessionId] = 'clean'
     setProvisionalEdit(sessionId, null)
     // Any send (answers card, typed reply, retry) supersedes an open question card.
-    useAppStore.getState().clearPendingPlanQuestions()
+    useAppStore.getState().clearPendingQuestions(sessionId)
     let accumulated = ''
     let gotResult = false
     // True once a diff-first "pending" card was shown; the turn then ends with
@@ -2000,6 +2002,8 @@ export function ChatPanel() {
     // for that override path (and for a pasted QA report with the same prefix).
     const _isQaRetry = qaRetryRef.current || /^\s*QA failed for\b/i.test(messageText)
     qaRetryRef.current = false
+    const _answerTo = answerToRef.current
+    answerToRef.current = undefined
     const _sendWebResearch = !_isQaRetry
       && webResearchAvailableRef.current
       && webResearchEnabledRef.current
@@ -2010,7 +2014,7 @@ export function ChatPanel() {
       }, sessionId)
     }
     const ctrl = api.stream.smart(
-      { session_id: sessionId, message: messageText, file_ids: sessionFiles.map(f => f.id), mode: _sendMode, force_tasks: _sendMode === 'agent', enable_web_research: _sendWebResearch, qa_retry: _isQaRetry },
+      { session_id: sessionId, message: messageText, file_ids: sessionFiles.map(f => f.id), mode: _sendMode, force_tasks: _sendMode === 'agent', enable_web_research: _sendWebResearch, qa_retry: _isQaRetry, ...(_answerTo ? { answer_to: _answerTo } : {}) },
       (progress) => {
         setSessionStreamProgress(sessionId, progress)
         if (useAppStore.getState().activeSessions !== sessionId) return
@@ -3088,15 +3092,14 @@ export function ChatPanel() {
   const hasFiles = sessionFiles.length > 0
 
   // Clarifying-question card: live SSE event first, else derived from the last
-  // saved message (reload). Plan mode only — answers go out as a Plan turn, so
-  // showing the card in another mode would send them to the wrong pipeline.
+  // saved message (reload). Plan questions belong to Plan mode (the answer is a
+  // Plan turn); Edit and Build questions show in any mode because the answer
+  // resumes the Edit or Build that asked.
   const lastMessage: any = messages[messages.length - 1]
-  const planQuestionsToShow = (
-    effectiveMode === 'plan' && !isStreaming
-      ? (pendingPlanQuestions
-          ?? (lastMessage?.role === 'assistant' ? normalizeQuestions(lastMessage._plan_questions) : null))
-      : null
-  )
+  const questionEntry = activeEntry(pendingQuestions, activeSessions, lastMessage, normalizeQuestions)
+  const planQuestionsToShow = shouldShowQuestions(questionEntry, effectiveMode, isStreaming)
+    ? questionEntry!.questions
+    : null
 
   return (
     <div
@@ -3515,7 +3518,10 @@ export function ChatPanel() {
               <PlanQuestionsCard
                 key={planQuestionsToShow.map(q => q.id + q.question).join('|')}
                 questions={planQuestionsToShow}
-                onSubmit={(text) => { void handleSend(text) }}
+                onSubmit={(text) => {
+                  answerToRef.current = buildAnswerTo(questionEntry)
+                  void handleSend(text)
+                }}
                 canAutoFocus={() => {
                   const ta = textareaRef.current
                   return !ta || (!ta.value && document.activeElement !== ta)

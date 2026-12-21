@@ -13,6 +13,7 @@ from services.surgical_editor import apply_changes_to_file
 from services.apply_messages import annotate_failure
 from services.edit_rescue import rescue_failed_changes
 from services.session_auth import require_session_access_from_request
+from services.log_safe import exc_fields
 
 router = APIRouter()
 
@@ -99,6 +100,17 @@ def _remember_success(req: SurgicalApplyRequest, result: SurgicalApplyResponse) 
         req.session_id or "",
         [c.id for c in req.changes if c.id and c.id not in failed],
     )
+
+
+def _failures(result) -> list:
+    """First five failed changes, compact, for the debug log."""
+    out = []
+    for f in (getattr(result, "failed_changes", None) or [])[:5]:
+        out.append({
+            "change_id": f.get("change_id"), "symbol": f.get("symbol"), "code": f.get("code"),
+            "atomic": bool(f.get("atomic_failure")), "reason": str(f.get("reason") or "")[:160],
+        })
+    return out
 
 
 def _attempt_rescue(req: SurgicalApplyRequest, request: Request,
@@ -298,6 +310,8 @@ def apply(req: SurgicalApplyRequest, request: Request):
         wanted.add(req.change_id)
     recorded = _recorded_ids(req.session_id or "")
     if wanted and wanted <= recorded:
+        _dlog("change_apply_result", endpoint="apply", session_id=req.session_id,
+              file_path=req.file_path, error="recorded_ids_short_circuit", where="recorded_ids_short_circuit", change_count=len(wanted))
         return _stamp(SurgicalApplyResponse(
             file_path=req.file_path,
             new_content=req.file_content or "",
@@ -316,7 +330,9 @@ def apply(req: SurgicalApplyRequest, request: Request):
                 file_path=req.file_path,
                 changes=req.changes,
                 change_ids=[req.change_id] if req.change_id else None,
-                file_content=req.file_content
+                file_content=req.file_content,
+                session_id=req.session_id or "",
+                source="user_apply",
             )
             result = _attempt_rescue(req, request, result)
         except ValueError as ve:
@@ -325,6 +341,10 @@ def apply(req: SurgicalApplyRequest, request: Request):
                 change_ids=[req.change_id] if req.change_id else None)
 
         if req.preview_only:
+            _dlog("change_apply_result", endpoint="apply", session_id=req.session_id,
+                  file_path=req.file_path, preview_only=True,
+                  applied_count=result.applied_count, failed_count=result.failed_count,
+                  failures=_failures(result))
             return _stamp(result)
         # Record in change history
         with get_db_ctx() as conn:
@@ -345,6 +365,7 @@ def apply(req: SurgicalApplyRequest, request: Request):
               session_id=req.session_id, file_path=req.file_path,
               applied_count=result.applied_count,
               failed_count=result.failed_count,
+              failures=_failures(result),
               rescued_count=result.rescued_count,
               already_applied_count=sum(
                   1 for f in (result.failed_changes or []) if f.get("already_applied")))
@@ -354,15 +375,15 @@ def apply(req: SurgicalApplyRequest, request: Request):
         raise
     except FileNotFoundError as e:
         _dlog("change_apply_result", endpoint="apply", session_id=req.session_id,
-              file_path=req.file_path, error="file_not_found", detail=str(e))
+              file_path=req.file_path, error="file_not_found", detail=str(e), **exc_fields(e))
         return _file_missing_response(req, str(e))
     except ValueError as e:
         _dlog("change_apply_result", endpoint="apply", session_id=req.session_id,
-              file_path=req.file_path, error="value_error", detail=str(e))
+              file_path=req.file_path, error="value_error", detail=str(e), **exc_fields(e))
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         _dlog("change_apply_result", endpoint="apply", session_id=req.session_id,
-              file_path=req.file_path, error="unhandled", detail=str(e))
+              file_path=req.file_path, error="unhandled", detail=str(e), **exc_fields(e))
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -380,7 +401,9 @@ def apply_all(req: SurgicalApplyRequest, request: Request):
                 file_path=req.file_path,
                 changes=req.changes,
                 change_ids=None,  # Apply all
-                file_content=req.file_content
+                file_content=req.file_content,
+                session_id=req.session_id or "",
+                source="user_apply",
             )
             # Partial failures → AI rescue on the post-apply content
             result = _attempt_rescue(req, request, result)
@@ -391,6 +414,8 @@ def apply_all(req: SurgicalApplyRequest, request: Request):
               session_id=req.session_id, file_path=req.file_path,
               applied_count=result.applied_count,
               failed_count=result.failed_count,
+              failures=_failures(result),
+              preview_only=bool(req.preview_only),
               rescued_count=result.rescued_count,
               already_applied_count=sum(
                   1 for f in (result.failed_changes or []) if f.get("already_applied")))
@@ -401,11 +426,11 @@ def apply_all(req: SurgicalApplyRequest, request: Request):
         raise
     except FileNotFoundError as e:
         _dlog("change_apply_result", endpoint="apply-all", session_id=req.session_id,
-              file_path=req.file_path, error="file_not_found", detail=str(e))
+              file_path=req.file_path, error="file_not_found", detail=str(e), **exc_fields(e))
         return _file_missing_response(req, str(e))
     except Exception as e:
         _dlog("change_apply_result", endpoint="apply-all", session_id=req.session_id,
-              file_path=req.file_path, error="unhandled", detail=str(e))
+              file_path=req.file_path, error="unhandled", detail=str(e), **exc_fields(e))
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -492,6 +517,8 @@ def mark_change_applied(session_id: str, change_id: str, request: Request):
             (session_id, change_id)
         )
         conn.commit()
+    _dlog("change_marked_applied", session_id=session_id, change_id=change_id,
+          source=request.query_params.get("source", ""))
     return {"ok": True}
 
 
@@ -505,6 +532,8 @@ def unmark_change_applied(session_id: str, change_id: str, request: Request):
             (session_id, change_id)
         )
         conn.commit()
+    _dlog("change_unmarked", session_id=session_id, change_id=change_id,
+          source=request.query_params.get("source", ""))
     return {"ok": True}
 
 

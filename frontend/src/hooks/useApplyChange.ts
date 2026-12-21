@@ -1,5 +1,6 @@
 import { api } from '../api/client'
 import { assertActiveFile } from '../lib/folderFiles'
+import { ApplyAtomicError } from '../lib/applyOutcome'
 
 export type ApplyDestination = 'session_copy' | 'disk'
 
@@ -57,7 +58,7 @@ export async function applyChanges(input: {
   // Do not save the unchanged source, download it as a successful edit, or
   // mark anything applied when a required group was rejected in full.
   if (raw?.applied_count === 0 && raw?.failed_changes?.some((f: any) => f.atomic_failure)) {
-    throw new Error('A required replacement no longer matches uniquely. Nothing was applied. Refresh the file and retry.')
+    throw new ApplyAtomicError(raw.failed_changes.map((f: any) => String(f?.change_id || '')).filter(Boolean))
   }
   const failed: ApplyFailure[] = (Array.isArray(raw?.failed_changes) ? raw.failed_changes : []).map((item: any) => {
     const code = item?.code || (item?.already_applied ? 'already_applied' : 'anchor_not_found')

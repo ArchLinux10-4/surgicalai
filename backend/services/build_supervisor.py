@@ -105,6 +105,7 @@ class BuildRun:
     finished_at: float | None = None
     user_request: str = ""
     planned_steps: list[dict] = field(default_factory=list)
+    decisions: list[dict] = field(default_factory=list)  # answers to paused-step questions
 
 
 _runs: dict[str, BuildRun] = {}
@@ -202,6 +203,7 @@ async def start_build(
     user_id: str,
     *,
     user_request: str = "",
+    decisions: list | None = None,
 ) -> dict:
     from services.pipeline import _dlog
     from services.plan_artifact import forced_edit_plan_from_run
@@ -223,6 +225,7 @@ async def start_build(
             user_id=user_id,
             user_request=user_request,
             planned_steps=list(steps),
+            decisions=[d for d in (decisions or []) if isinstance(d, dict)],
         )
         _runs[run_id] = run
         run.task = asyncio.create_task(_supervise(run, steps))
@@ -276,9 +279,12 @@ async def _review_with_stop(run, review, label):
 
 async def _supervise(run: BuildRun, initial_steps: list[dict]):
     from services.pipeline import run_natural_pipeline_stream, _dlog
+    from services.log_safe import exc_fields, log_swallowed
     from services.plan_artifact import (
         note_plan_step,
         apply_segment_coverage,
+        is_unverified_noop_reason,
+        retry_detail,
         compute_plan_coverage,
         coverage_after_crash,
         follow_on_steps,
@@ -345,6 +351,12 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             user_request = history[0]['request']
         else:
             history.insert(0, {'state': 'request', 'request': user_request})
+        for _d in run.decisions:
+            _row = dict(_d, state='decision')
+            if _row not in history:
+                history.append(_row)
+        if run.decisions:
+            await asyncio.to_thread(build_journal.save, session_id, run_id, identity, files, history)
         # The file write and task DB are separate transactions. Recover only
         # after exact readback, never from the presence of a path alone.
         if history[-1].get('state') == 'prepared':
@@ -369,7 +381,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
         if files:
             await asyncio.to_thread(build_receipts.confirm, session_id, files, identity)
         last = history[-1]
-        if last.get('state') == 'checked' and last.get('steps') and last.get('receipts'):
+        if last.get('state') in ('checked', 'verified_existing') and last.get('steps') and (last.get('receipts') or last.get('verified')):
             active = {sequence.key(s) for s in initial_steps}
             completed = {sequence.key(s) for s in last['covered']} - {
                 sequence.key(s) for s in last['pending'] + last['missing']}
@@ -378,7 +390,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 history.append({'state': 'awaiting review', 'steps': initial_steps})
                 await asyncio.to_thread(build_journal.save, session_id, run_id, identity, files, history)
             elif completed:
-                apply_segment_coverage(session_id, run_id, {}, completed)
+                apply_segment_coverage(session_id, run_id, {}, completed,
+                                       verified_existing_keys=sequence.verified_keys(history))
                 initial_steps = [s for s in initial_steps if sequence.key(s) not in completed]
         for step in initial_steps:
             if step['filename'] in files:
@@ -393,7 +406,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             queue = []
             note_plan_step(session_id, run_id, pending_final[0]['filename'], pending_final[0]['symbol'], 'running')
         elif history and history[-1].get('state') == 'repair requested':
-            queue = sequence.schedule(sequence.repair_steps(history[-1]['issues'], original, files))
+            queue = sequence.schedule(sequence.repair_steps(history[-1]['issues'], original, files, build_final_review.verified_files(history)))
         total = len(queue)
         repairs = 0
         steps = []
@@ -402,7 +415,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
         async def record(row):
             # Only the latest rejected creation is useful. Never send drafts
             # to other files or to cumulative review as if they were saved.
-            if row.get('state') in ('held', 'checked'):
+            if row.get('state') in ('held', 'checked', 'verified_existing'):
                 for prior in history:
                     prior.pop('_held_creation', None)
                     prior.pop('_pending_creation', None)
@@ -456,12 +469,13 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     for event in final_events:
                         await _emit_async(run, dict(event, status='blocked', reason='Final review requested a repair'))
                     final_events = []
-                    repair = sequence.repair_steps(issues, original, files)
+                    repair = sequence.repair_steps(issues, original, files, build_final_review.verified_files(history))
                     keys = {sequence.key(s) for s in repair}
                     for t in _plan_tasks(session_id, run_id):
                         if sequence.key(t) in keys and t['status'] != 'cancelled':
                             update_task(t['id'], status='pending', verdict='', result_summary='Final review requested a repair')
-                    apply_segment_coverage(session_id, run_id, {}, {sequence.key(s) for s in pending_final} - keys)
+                    apply_segment_coverage(session_id, run_id, {}, {sequence.key(s) for s in pending_final} - keys,
+                                           verified_existing_keys=sequence.verified_keys(history))
                     await record({'state': 'repair requested', 'issues': issues})
                     await _publish_segment(run, {}, ['**Final review · corrections required**\n' + '\n'.join(
                         f"- {i['filename']}: {i['reason']}" for i in issues)])
@@ -480,7 +494,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 await _publish_segment(run, {}, [note])
                 if stopped():
                     continue
-                apply_segment_coverage(session_id, run_id, {}, {sequence.key(s) for s in pending_final})
+                apply_segment_coverage(session_id, run_id, {}, {sequence.key(s) for s in pending_final},
+                                       verified_existing_keys=sequence.verified_keys(history))
                 for event in final_events:
                     await _emit_async(run, event)
                 await record({'state': 'verified', 'receipts': receipts, 'review_enabled': enabled})
@@ -535,9 +550,13 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             checkpoint_content = None
             error_message = None
             saw_credit_paused = False
+            pending_q = None
             credit_pause_id = None
             credit_pause_view = None
             progress_before = _count_done_steps(session_id, run_id)
+            _dlog("build_attempt_start", session_id=session_id, run_id=run_id, file=name, attempt=attempt,
+                  segment=run.segment, steps=[st.get('symbol') for st in steps][:20],
+                  done_before=progress_before)
 
             budget = segment_budget_s()
             timeouts = _raw_timeouts_for_steps(run, generate)
@@ -660,6 +679,9 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                             checkpoint_content = data.get("content")
                     elif ctype == "error":
                         error_message = data.get("content") or error_message
+                    elif ctype == "plan_questions":
+                        pending_q = data
+                        await _emit_async(run, dict(data, run_id=run_id))
                     elif ctype == "credit_paused":
                         saw_credit_paused = True
                         credit_pause_view = data.get("content")
@@ -700,10 +722,24 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             if run.stop or cancel_requested_for_run(session_id, run_id):
                 release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
                 break
+            if pending_q:
+                # A question pauses the step like a credit pause: nothing is verified or written.
+                parsed = {}
             if saw_credit_paused:
                 # No unreviewed checkpoint can cross the write gate on pause.
                 parsed = {}
                 await record({'filename': name, 'attempt': attempt, 'state': 'credit pause'})
+            if parsed.get('verified_existing'):
+                await progress(label + ' · confirming already-present code')
+                from services import verified_existing as _ve
+                _qa_on = all(str(get_setting(k, '1')).strip().lower() in _TRUTHY for k in ('qa_enabled', 'plan_build_qa'))
+                _ok_rows, _bad_rows = await _ve.confirm(
+                    parsed['verified_existing'], steps, session_id=session_id, user_id=user_id, qa_enabled=_qa_on)
+                parsed['verified_existing'] = _ok_rows
+                if _bad_rows:
+                    parsed.setdefault('skipped_changes', []).extend(_bad_rows)
+                _dlog('build_verified_existing', session_id=session_id, run_id=run_id, file=name,
+                      accepted=[r.get('symbol') for r in _ok_rows], rejected=[r['symbol'] for r in _bad_rows])
             if any(fn != name for fn, _, _ in _verified_files(parsed)):
                 raise RuntimeError(f'Unexpected file outside the current step ({name}); nothing written by this attempt.')
             proposals = parsed.get('new_files') or []
@@ -778,6 +814,22 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             if run.stop or cancel_requested_for_run(session_id, run_id):
                 release_unshipped_plan_steps(session_id, run_id, 'Stopped by you')
                 break
+            if pending_q:
+                release_unshipped_plan_steps(session_id, run_id, "Waiting for your answer")
+                step = pending_q.get("step") if isinstance(pending_q.get("step"), dict) else {"filename": name, "symbol": ""}
+                decision_id = str(uuid.uuid4())
+                await _publish_pause(run, pending_q, step, decision_id)
+                _dlog("build_paused_for_question", session_id=session_id, run_id=run_id, file=name,
+                      step=step.get("symbol"), decision_id=decision_id,
+                      questions=len(pending_q.get("questions") or []))
+                await _emit_async(run, {
+                    "type": "build_paused",
+                    "reason": "question",
+                    "run_id": run_id,
+                    "decision_id": decision_id,
+                    "step": {"filename": step.get("filename"), "symbol": step.get("symbol")},
+                })
+                break
             if saw_credit_paused:
                 release_unshipped_plan_steps(
                     session_id, run_id, "Paused: Anthropic credits ran out",
@@ -786,8 +838,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     try:
                         from services.anthropic_billing import update_credit_pause_status
                         update_credit_pause_status(credit_pause_id, "superseded", dlog=_dlog)
-                    except Exception:
-                        pass
+                    except Exception as _e:
+                        log_swallowed("build_supervisor.credit_pause_status", _e, run_id=run_id)
                 await _emit_async(run, {
                     "type": "build_paused",
                     "reason": "credits",
@@ -816,8 +868,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 )
                 if _syn:
                     collected.append("\n\n**Syntax check**\n" + _syn)
-            except Exception:
-                pass
+            except Exception as _e:
+                log_swallowed("build_supervisor.syntax_notes", _e, run_id=run_id)
             # A step can be built in part: the judge named places the first edit
             # missed and a follow-up pass could not write them. Say so in the
             # message instead of leaving "Built N of N" to stand alone.
@@ -836,8 +888,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                             for u in _unapplied[:12]
                         )
                     )
-            except Exception:
-                pass
+            except Exception as _e:
+                log_swallowed("build_supervisor.unapplied_note", _e, run_id=run_id)
             from services.tool_activity import ToolTracker
             from services import build_qa_lab as lab
 
@@ -1027,8 +1079,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     ],
                     attempts={f"{a}:{b}": n for (a, b), n in (run.attempts or {}).items()},
                 )
-            except Exception:
-                pass
+            except Exception as _e:
+                log_swallowed("build_supervisor.qa_guard_log", _e, run_id=run_id)
             _qa_summary = ""
             try:
                 _blocked_n = len(_qa_added)
@@ -1094,12 +1146,26 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 # A prose no-op claim alone is not evidence of a completed step.
                 produced = compute_plan_coverage(steps, {**parsed, 'skipped_changes': []})
                 proven = {sequence.key(s) for s in produced['covered']}
+                proven |= {sequence.key(v) for v in parsed.get('verified_existing') or [] if isinstance(v, dict)}
                 for item in cov['skipped']:
                     if sequence.key(item) not in proven:
                         parsed.setdefault('skipped_changes', []).append({**item,
                             'reason': 'QA found the step incomplete: no verified change for this step. Check the actual source.'})
                 cov = compute_plan_coverage(steps, parsed)
             receipts = {}
+            if any(_verified_files(parsed)) and prepared and name in prepared and prepared[name][0] == prepared[name][1]:
+                # The edits left the file unchanged. That is a step outcome, not a Build failure:
+                # the steps stay open under the unverified-no-op reason and are retried (bounded).
+                from services.plan_step_outcome import UNVERIFIED_NOOP_REASON
+                (parsed.get('changes_by_file') or {}).pop(name, None)
+                parsed['new_files'] = [f for f in parsed.get('new_files') or [] if f.get('filename') != name]
+                for _st in steps:
+                    if _st.get('filename') == name:
+                        parsed.setdefault('skipped_changes', []).append({
+                            'filename': name, 'symbol': _st.get('symbol') or '',
+                            'reason': UNVERIFIED_NOOP_REASON + ': the proposed edit left the file unchanged.'})
+                _dlog('build_unchanged_proposal_blocked', session_id=session_id, run_id=run_id, file=name,
+                      steps=[_st.get('symbol') for _st in steps if _st.get('filename') == name])
             if any(_verified_files(parsed)):
                 await progress(label + ' · saving and reading back')
                 if not prepared or await asyncio.to_thread(project_identity, session_id) != identity:
@@ -1156,7 +1222,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 cov = coverage_after_crash(steps, parsed, error_message[:220])
             else:
                 cov = compute_plan_coverage(steps, parsed)
-            if cov['ok'] and not receipts:
+            if cov['ok'] and not receipts and not parsed.get('verified_existing'):
                 raise RuntimeError(f'{name}: no verified write for this file. Check the saved plan.')
             comparison = None
             if (behavior and repair and draft == repair[1] and not receipts and not next_challenger
@@ -1177,7 +1243,14 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
             if component and repair and draft and not receipts and not challenger:
                 comparison = (held.get('_comparison') if draft == repair[1] else
                               component_repair.comparison(repair[1], draft))
-            await record(dict(filename=name, attempt=shown_attempt, steps=steps, state='checked' if receipts else 'held',
+            _dlog("build_attempt_result", session_id=session_id, run_id=run_id, file=name, attempt=attempt,
+                  receipts=sorted(receipts) if isinstance(receipts, dict) else bool(receipts),
+                  covered=len(cov['covered']), pending=len(cov['pending']), missing=len(cov['missing']),
+                  verified_existing=len(parsed.get('verified_existing') or []),
+                  pending_reasons=[str(p.get('reason'))[:120] for p in cov['pending']][:5])
+            await record(dict(filename=name, attempt=shown_attempt, steps=steps, state='checked' if receipts else ('verified_existing' if parsed.get('verified_existing') else 'held'),
+                              **({'verified': [{'filename': v.get('filename'), 'symbol': v.get('symbol')} for v in parsed['verified_existing']],
+                                  'evidence': [v.get('evidence') for v in parsed['verified_existing']]} if parsed.get('verified_existing') else {}),
                               **({'_contract': intent['_contract']} if receipts and '_contract' in intent else {}),
                               **({'_challenger': next_challenger} if next_challenger and not receipts else {}),
                               **({'_redesign_of': behavior_gate.digest(repair[1])} if redesign else {}),
@@ -1193,7 +1266,8 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 await record({'state': 'awaiting review', 'steps': steps})
                 await _publish_segment(run, parsed, collected)
                 continue
-            updated = apply_segment_coverage(session_id, run_id, cov, segment_keys)
+            updated = apply_segment_coverage(session_id, run_id, cov, segment_keys,
+                                             verified_existing_keys=sequence.verified_keys(history))
             outcomes = {_norm_key(t["filename"], t["symbol"]): t for t in updated}
             for event in generated:
                 item = execution.get(event.get("id"))
@@ -1236,6 +1310,11 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                     if sequence.key(t) in incomplete and t['status'] != 'cancelled':
                         update_task(t['id'], status='blocked', verdict='plan_coverage',
                                     result_summary=t.get('result_summary') or 'File verification incomplete')
+                _dlog("build_blocked_decision", session_id=session_id, run_id=run_id, file=name, attempt=attempt,
+                      verification_unavailable=bool(verification.unavailable), stalled=bool(stalled),
+                      eligible=len(eligible), incomplete=len(incomplete),
+                      zero_progress_streak=zero_progress_streak,
+                      attempts_exhausted=attempt >= MAX_ATTEMPTS * len(original))
                 if stalled:
                     await progress(label + ' · component repairs did not converge; automatic retries paused')
                 await progress(label + ' · blocked; later files not started')
@@ -1247,6 +1326,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 for s in (cov.get("pending") or [])
                 if isinstance(s, dict) and (
                     "qa found the step incomplete" in (s.get("reason") or "").lower()
+                    or is_unverified_noop_reason(s.get("reason") or "")
                     or (s.get("reason") or "").startswith(COMPILER)
                 )
             }
@@ -1260,10 +1340,6 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 _why = _qa_reasons.get(_k) or ""
                 if not _why:
                     continue
-                _detail = _why
-                _idx = _why.lower().find("qa found the step incomplete")
-                if _idx >= 0:
-                    _detail = _why[_idx + len("qa found the step incomplete"):].lstrip(" :")
                 _prev = str(_s.get("description") or "").rstrip()
                 if _why.startswith(COMPILER):
                     _s["description"] = (
@@ -1276,7 +1352,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 _s["description"] = (
                     _prev
                     + ("\n\n" if _prev else "")
-                    + f"Previous attempt was incomplete: {_detail}"
+                    + retry_detail(_why)
                 )
             if not steps:
                 break
@@ -1299,11 +1375,11 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
     except Exception as exc:
         from services.pipeline import _dlog
         _dlog("build_supervisor_fatal", session_id=session_id, run_id=run_id,
-              error=str(exc)[:300])
+              error=str(exc)[:300], **exc_fields(exc))
         try:
             release_unshipped_plan_steps(session_id, run_id, str(exc)[:300])
-        except Exception:
-            pass
+        except Exception as _e:
+            log_swallowed("build_supervisor.release_after_fatal", _e, run_id=run_id)
         await _emit_async(run, {"type": "error", "content": str(exc)[:300]})
         await _emit_async(run, {"type": "done", "content": ""})
     finally:
@@ -1347,8 +1423,46 @@ async def _publish_segment(
         )
         db.commit()
     await _emit_async(run, {"type": "build_message", "message_id": msg_id})
+    from services.pipeline import _dlog
+    _dlog("build_segment_published", session_id=run.session_id, run_id=run.run_id, segment=run.segment,
+              message_id=msg_id, files=len(parsed.get("changes_by_file") or {}),
+              new_files=len(parsed.get("new_files") or []),
+              verified_existing=len(parsed.get("verified_existing") or []),
+              skipped=len(parsed.get("skipped_changes") or []))
     for ev in plan_step_result_events(run.run_id, parsed):
         await _emit_async(run, ev)
+
+
+async def _publish_pause(run: BuildRun, pending_q: dict, step: dict, decision_id: str) -> None:
+    """Save the question as a chat message the user can answer, even after a reload."""
+    from database import get_db_ctx
+
+    where = f"`{step.get('symbol')}` in `{step.get('filename')}`" if step.get("symbol") else f"`{step.get('filename')}`"
+    meta = {
+        "mode": "plan_implement",
+        "plan_run_id": run.run_id,
+        "plan_questions": pending_q.get("questions") or [],
+        "build_pause": {
+            "run_id": run.run_id,
+            "step": {"filename": step.get("filename"), "symbol": step.get("symbol")},
+            "decision_id": decision_id,
+            "status": "open",
+        },
+    }
+    msg_id = str(uuid.uuid4())
+    from services.pipeline import _dlog
+    _dlog("build_pause_published", session_id=run.session_id, run_id=run.run_id,
+              decision_id=decision_id, step=f"{step.get('filename')}::{step.get('symbol')}",
+              questions=len(pending_q.get("questions") or []))
+    with get_db_ctx() as db:
+        db.execute(
+            "INSERT INTO chat_messages (id, session_id, role, content, metadata) VALUES (?, ?, ?, ?, ?)",
+            (msg_id, run.session_id, "assistant",
+             f"The Build is paused: it needs your answer for {where}. Answer below and it continues.",
+             json.dumps(meta)),
+        )
+        db.commit()
+    await _emit_async(run, {"type": "build_message", "message_id": msg_id})
 
 
 def _count_done_steps(session_id: str, run_id: str) -> int:
@@ -1453,6 +1567,7 @@ def _coverage_from_tasks(planned_steps: list[dict], tasks: list[dict]) -> dict:
     covered = []
     pending = []
     missing = []
+    verified = []  # closed without a write because the code was proven present
     for t in tasks:
         key = _norm_key(t.get("filename") or "", t.get("symbol") or "")
         if key not in planned_keys:
@@ -1461,6 +1576,8 @@ def _coverage_from_tasks(planned_steps: list[dict], tasks: list[dict]) -> dict:
         st = t.get("status") or ""
         if st == "done":
             covered.append({"filename": fn, "symbol": sym})
+            if (t.get("verdict") or "") == "verified_existing":
+                verified.append({"filename": fn, "symbol": sym})
         elif st in ("pending", "blocked"):
             pending.append({
                 "filename": fn,
@@ -1477,6 +1594,7 @@ def _coverage_from_tasks(planned_steps: list[dict], tasks: list[dict]) -> dict:
         "covered": covered,
         "pending": pending,
         "missing": missing,
+        "verified_existing": verified,
         "extra": [],
         "skipped": [],
     }

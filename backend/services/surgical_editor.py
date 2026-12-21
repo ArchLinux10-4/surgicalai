@@ -213,6 +213,30 @@ def apply_operations(
     return result
 
 
+def normalized_operations(change) -> list:
+    """The change's operations with redundant ones collapsed.
+
+    A heal can attach a larger file-level replacement next to the original
+    operation, so a saved change may hold two operations over the same text
+    (the second fails with "expected one anchor, found 0"). ``merge_companion_ops``
+    keeps the larger operation when it already contains what the smaller one
+    writes, and keeps independent operations as they are. Unresolved overlaps
+    still fail in ``apply_change``, so the group stays atomic.
+    """
+    ops = list(getattr(change, "operations", None) or [])
+    if len(ops) > 1:
+        # Real changes carry SurgicalOperation models, saved ones carry dicts.
+        ops = [o if isinstance(o, dict) else {"find": getattr(o, "find", ""), "replace": getattr(o, "replace", "")}
+               for o in ops]
+        try:
+            from services.edit_composition import merge_companion_ops
+            ops, _dropped = merge_companion_ops([], ops)
+        except Exception as exc:
+            from services.log_safe import log_swallowed
+            log_swallowed("surgical_editor.normalized_operations", exc)
+    return ops
+
+
 def apply_change(file_content: str, change) -> str:
     """
     Apply a single SurgicalChange to file_content and return the updated content.
@@ -255,7 +279,7 @@ def apply_change(file_content: str, change) -> str:
     """
     new_code = getattr(change, "new_code", None) or ""
     original_code = getattr(change, "original_code", None) or ""
-    operations = getattr(change, "operations", None) or []
+    operations = normalized_operations(change)
     symbol = getattr(change, "symbol", None)
 
     def _op_get(op, key, default=""):
@@ -574,7 +598,9 @@ def apply_changes_to_file(
     file_path: str,
     changes: list[SurgicalChange],
     change_ids: Optional[list[str]] = None,
-    file_content: Optional[str] = None
+    file_content: Optional[str] = None,
+    session_id: str = "",
+    source: str = "",
 ) -> SurgicalApplyResponse:
     """
     Apply one or more approved changes to a file.
@@ -602,12 +628,12 @@ def apply_changes_to_file(
     if file_content is not None:
         on_disk = False
         original_content = file_content
-        _dlog(f"[surgical_editor] cloud/session mode for {file_path!r} (file_content provided, skipping disk)")
+        _dlog("apply_mode", session_id=session_id, source=source, mode="cloud_session", file=file_path)
     elif os.path.exists(file_path):
         on_disk = True
         with open(file_path, "r", encoding="utf-8") as f:
             original_content = f.read()
-        _dlog(f"[surgical_editor] disk mode for {file_path!r}")
+        _dlog("apply_mode", session_id=session_id, source=source, mode="disk", file=file_path)
     else:
         raise FileNotFoundError(f"File not found and no content provided: {file_path}")
 
@@ -632,7 +658,7 @@ def apply_changes_to_file(
         1 for c in to_apply if getattr(c.symbol, "name", "") == "_gap_bridge"
     )
     _dlog(
-        "apply_all_sort_start",
+        "apply_all_sort_start", session_id=session_id, source=source,
         total_changes=len(to_apply),
         gap_bridge_count=_gap_bridge_count,
         change_names=[getattr(c.symbol, "name", "") for c in to_apply],
@@ -645,7 +671,7 @@ def apply_changes_to_file(
     )
 
     _dlog(
-        "apply_all_sort_result",
+        "apply_all_sort_result", session_id=session_id, source=source,
         sorted_names=[getattr(c.symbol, "name", "") for c in to_apply_sorted],
         sorted_start_lines=[getattr(c.symbol, "start_line", None) for c in to_apply_sorted],
         gap_bridge_moved_first=(
@@ -671,7 +697,7 @@ def apply_changes_to_file(
         try:
             current_content = apply_change(current_content, change)
             applied_count += 1
-            _dlog("apply_all_change_ok", symbol=_c_sym,
+            _dlog("apply_all_change_ok", session_id=session_id, source=source, symbol=_c_sym,
                   applied_count=applied_count)
         except ValueError as e:
             # Structural idempotency check: if this change's new_code is
@@ -684,14 +710,17 @@ def apply_changes_to_file(
             # This is a content check, not a guess based on the error string,
             # so it stays correct even if the error text changes later.
             _new_code = getattr(change, "new_code", None) or ""
-            _compound = len(getattr(change, "operations", None) or []) > 1
+            _compound = len(normalized_operations(change)) > 1
             _already_applied = not _compound and bool(_new_code.strip()) and _new_code in current_content
             if _already_applied:
-                _dlog("apply_idempotency_fallback", symbol=_c_sym,
+                _dlog("apply_idempotency_fallback", session_id=session_id, source=source, symbol=_c_sym,
                       change_id=getattr(change, "id", None))
-            _dlog("apply_all_change_failed", symbol=_c_sym,
+            _dlog("apply_all_change_failed", session_id=session_id, source=source, symbol=_c_sym,
                   change_id=getattr(change, "id", None),
-                  reason=str(e),
+                  reason=str(e)[:200],
+                  atomic=_compound,
+                  ops=len(normalized_operations(change)),
+                  exc_type=type(e).__name__,
                   already_applied=_already_applied)
             failed_changes.append({
                 "change_id": getattr(change, "id", None),
@@ -702,7 +731,8 @@ def apply_changes_to_file(
                 **({"atomic_failure": True} if _compound else {}),
             })
 
-    _dlog("apply_all_batch_summary",
+    _dlog("apply_all_batch_summary", session_id=session_id, source=source,
+          file=file_path,
           total=len(to_apply_sorted),
           applied=applied_count,
           failed=len(failed_changes),

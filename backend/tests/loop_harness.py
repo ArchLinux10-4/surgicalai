@@ -297,7 +297,8 @@ def stub_local(monkeypatch, note="pm\n", run=True):
 async def _run(monkeypatch, user_request, rounds, is_agent_task=False,
                family="claude", logs=None, session_files=None,
                forced_edit_plan=None, plan_run_id=None, session_id="",
-               settings=None, user_id="", client=None, has_anthropic_key=True):
+               settings=None, user_id="", client=None, has_anthropic_key=True,
+               segment_budget_s=None):
     client = _install(
         monkeypatch, rounds, family=family, logs=logs, settings=settings,
         client=client, has_anthropic_key=has_anthropic_key,
@@ -311,6 +312,7 @@ async def _run(monkeypatch, user_request, rounds, is_agent_task=False,
         is_agent_task=is_agent_task,
         forced_edit_plan=forced_edit_plan,
         plan_run_id=plan_run_id,
+        **({'segment_budget_s': segment_budget_s} if segment_budget_s is not None else {}),
     ))
     errors = [e for e in events if e.get("type") == "error"]
     assert not errors, errors

@@ -51,6 +51,8 @@ the proven-working QA / done paths are not disturbed.
 from __future__ import annotations
 
 import uuid
+from services.change_operations import build_operations
+from services.log_safe import exc_fields
 from typing import Any, Callable, List, Optional
 
 # Bumped whenever the recovery payload schema changes. ``1`` (implicit) = the
@@ -134,6 +136,7 @@ def build_recovery_change(
     original_code: Optional[str] = None,
     precomputed_diff: Optional[str] = None,
     qa_result: Optional[dict] = None,
+    extra_ops: Optional[list] = None,
 ) -> Optional[dict]:
     """Build ONE render/apply-ready change dict mirroring
     ``SurgicalChange.model_dump()`` (models/schemas.py).
@@ -168,7 +171,9 @@ def build_recovery_change(
         "applied": False,
         "surgeon_notes": [],
         "qa_result": qa_result,
-        "operations": [{"find": orig, "replace": new_code}],
+        # Same builder as the live card, so a recovered change carries the
+        # companion operations too (a single-operation change was a different edit).
+        "operations": build_operations(orig, new_code, extra_ops)[0],
         "target_element": None,
         "replacement": None,
         "insert_mode": False,
@@ -213,6 +218,7 @@ def build_recovery_changes_by_file(
             new_code = edit_data.get("new_code", ent.get("new_code", ""))
             description = edit_data.get("description", ent.get("description", ""))
             precomputed_diff = ent.get("diff")  # change_shells already have it
+            extra_ops = edit_data.get("_extra_ops") or ent.get("_extra_ops") or []
             if not symbol or not filename or not new_code:
                 skipped_incomplete += 1
                 continue
@@ -223,6 +229,7 @@ def build_recovery_changes_by_file(
                 make_diff=make_diff,
                 confidence=confidence,
                 precomputed_diff=precomputed_diff,
+                extra_ops=extra_ops,
             )
             if change is None:
                 skipped_no_diff += 1
@@ -249,6 +256,7 @@ def build_recovery_changes_by_file(
                 user_id=user_id,
                 filename=(ent.get("filename", "?") if isinstance(ent, dict) else "?"),
                 error=str(e)[:200],
+                **exc_fields(e),
             )
     dlog(
         "checkpoint_recovery_built",

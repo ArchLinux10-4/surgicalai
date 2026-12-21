@@ -8,6 +8,8 @@ import { WriteAccessStatus } from './WriteAccessStatus'
 import { useAuthStore } from '../stores/authStore'
 import { useThemeStore } from '../stores/themeStore'
 import { clientLog } from '../lib/clientLog'
+import { saveBlob } from '../lib/saveBlob'
+import { debugLogQuery, downloadDebugLog } from '../lib/debugLogExport'
 import { effortOptions } from '../lib/effortOptions'
 import { missingModelNote } from '../lib/modelAvailability'
 import { etaMinutes, etaText, pushSample, type EtaSample } from '../lib/indexEta'
@@ -2098,6 +2100,8 @@ function DebugLogsPanel() {
   const [totalCount, setTotalCount] = useState(0)
   const [filteredCount, setFilteredCount] = useState(0)
   const [copied, setCopied] = useState(false)
+  const [includeDebug, setIncludeDebug] = useState(false)
+  const [writer, setWriter] = useState<{ dropped_full?: number; failed_batches?: number; failed_rows?: number } | null>(null)
   const { token } = useAuthStore()
   const { activeSessions } = useAppStore()
 
@@ -2112,16 +2116,18 @@ function DebugLogsPanel() {
   const load = async () => {
     setLoading(true)
     try {
-      const params = new URLSearchParams()
-      if (sessionFilter.trim()) params.set('session_id', sessionFilter.trim())
-      if (userFilter.trim()) params.set('user_id', userFilter.trim())
+      const params = new URLSearchParams(debugLogQuery({ sessionId: sessionFilter, userId: userFilter, includeDebug }))
+      params.set('last', '5000')
       const res = await fetch(`${BASE_URL}/debug/pipeline-log?${params}`, {
         headers: { Authorization: `Bearer ${token}` },
       })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
       const all: LogEvent[] = data.events || []
-      setTotalCount(all.length)
+      // The server total, not what was returned: the viewer used to show the
+      // returned count as the total, so a long session read "500 of 500".
+      setTotalCount(typeof data.total === 'number' ? data.total : all.length)
+      setWriter(data.writer || null)
       const filtered = filter === 'all' ? all : all.filter(e => e.event === filter)
       setFilteredCount(filtered.length)
       setEvents(filtered)
@@ -2132,7 +2138,7 @@ function DebugLogsPanel() {
     }
   }
 
-  useEffect(() => { load() }, [filter, sessionFilter, userFilter])
+  useEffect(() => { load() }, [filter, sessionFilter, userFilter, includeDebug])
 
   useEffect(() => {
     if (!autoRefresh) return
@@ -2156,12 +2162,25 @@ function DebugLogsPanel() {
     }
   }
 
-  const handleDownload = () => {
-    const params = new URLSearchParams()
-    if (token) params.set('token', token)
-    if (sessionFilter.trim()) params.set('session_id', sessionFilter.trim())
-    if (userFilter.trim()) params.set('user_id', userFilter.trim())
-    window.open(`${BASE_URL}/debug/pipeline-log/download?${params}`, '_blank')
+  // Download in the app: fetch with the Authorization header, then save the
+  // blob. window.open sent this to the system browser (and put the token in the URL).
+  const handleDownload = async () => {
+    const started = Date.now()
+    try {
+      const { filename } = await downloadDebugLog(
+        {
+          fetch: (url, init) => fetch(url, init),
+          baseUrl: BASE_URL,
+          token,
+          save: saveBlob,
+        },
+        { sessionId: sessionFilter, userId: userFilter, includeDebug },
+      )
+      clientLog('debug_export_result', { ok: true, filename, ms: Date.now() - started }, sessionFilter.trim())
+    } catch (e: any) {
+      clientLog('debug_export_result', { ok: false, error: String(e?.message || e).slice(0, 120), ms: Date.now() - started }, sessionFilter.trim())
+      toast.error('Download failed', e?.message || 'Could not download the log')
+    }
   }
 
   const handleCopy = async () => {
@@ -2178,7 +2197,14 @@ function DebugLogsPanel() {
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div>
           <div className="text-sm font-bold text-ink">Pipeline Debug Logs</div>
-          <div className="text-xs text-muted">{filteredCount} of {totalCount} events</div>
+          <div className="text-xs text-muted">
+            {filteredCount} shown of {totalCount} events{totalCount > filteredCount ? ' (Download has them all)' : ''}
+          </div>
+          {writer && ((writer.dropped_full || 0) + (writer.failed_batches || 0) + (writer.failed_rows || 0)) > 0 && (
+            <div className="text-xs text-warning">
+              Some events were lost by the log writer: {writer.dropped_full || 0} dropped, {writer.failed_batches || 0} failed writes.
+            </div>
+          )}
         </div>
         <div className="flex gap-1.5 flex-wrap">
           <button onClick={load} disabled={loading} className="btn-ghost border border-border text-xs px-2.5 py-1.5">
@@ -2195,7 +2221,16 @@ function DebugLogsPanel() {
           <button onClick={handleCopy} className="btn-ghost border border-border text-xs px-2.5 py-1.5">
             {copied ? '\u2713 Copied' : 'Copy'}
           </button>
-          <button onClick={handleDownload} className="btn-ghost border border-border text-xs px-2.5 py-1.5">
+          <button
+            onClick={() => setIncludeDebug(v => !v)}
+            className={`text-xs px-2.5 py-1.5 rounded border transition-colors ${
+              includeDebug ? 'bg-accent/20 border-accent text-accent' : 'border-border text-muted hover:text-ink'
+            }`}
+            title="Show chatty low-level events that are hidden by default"
+          >
+            Debug events
+          </button>
+          <button onClick={() => { void handleDownload() }} className="btn-ghost border border-border text-xs px-2.5 py-1.5">
             \u2193 Download
           </button>
           <button onClick={handleClear} className="text-xs px-2.5 py-1.5 rounded border border-red-500/30 text-red-400 hover:bg-red-500/10 transition-colors">

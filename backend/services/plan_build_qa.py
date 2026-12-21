@@ -354,3 +354,38 @@ async def run_segment_qa(
                 "risk_verdicts": [],
             }
     return ran
+
+
+_EXISTING_SYSTEM = (
+    "You check whether code that ALREADY EXISTS satisfies one plan step. You get the step text "
+    "and, for each claimed requirement, the exact lines the app read from the file. Judge only "
+    "those lines. Reply with strict JSON: {\"satisfied\": true|false, \"unmet\": [strings]}. "
+    "satisfied is true only if every requirement of the step is met by the shown lines."
+)
+
+
+async def review_existing(session_id, user_id, step_text, excerpts, *, timeout=60.0) -> dict:
+    """Semantic check of an already-satisfied claim. Raises when the review cannot finish.
+
+    ``excerpts`` come from ``step_evidence.excerpts_for_review`` (re-read from the verified
+    line ranges, never the model's prose). The caller treats an exception as "unverified".
+    """
+    import json
+    from services import build_final_review as bfr
+
+    text = json.dumps({"step": step_text, "excerpts": excerpts}, ensure_ascii=False)
+    raw = await asyncio.wait_for(bfr._ask(session_id, user_id, text, system=_EXISTING_SYSTEM), timeout)
+    return parse_existing_review(raw)
+
+
+def parse_existing_review(raw) -> dict:
+    import json
+    import re
+
+    body = str(raw or "").strip()
+    m = re.search(r"\{[\s\S]*\}", body)
+    data = json.loads(m.group(0) if m else body)
+    if not isinstance(data, dict) or not isinstance(data.get("satisfied"), bool):
+        raise ValueError("Invalid already-satisfied review")
+    unmet = [str(u) for u in (data.get("unmet") or []) if str(u).strip()]
+    return {"satisfied": data["satisfied"] and not unmet, "unmet": unmet}

@@ -452,18 +452,30 @@ def refusal_message(refusal: str, span=None) -> str:
     )
 
 
-def _issue(check: str, message: str, line: int = 0, filename: str = "") -> dict:
+def _issue(check: str, message: str, line: int = 0, filename: str = "", severity: str = "error") -> dict:
     return {
         "check": check,
-        "severity": "error",
+        "severity": severity,
         "message": message,
         "line": int(line or 0),
         "filename": filename,
     }
 
 
-def collect_issues(code: str, filename: str, session_map: Optional[dict] = None) -> List[dict]:
-    """High-precision issues for one full file. Empty list means clean."""
+def collect_issues(
+    code: str,
+    filename: str,
+    session_map: Optional[dict] = None,
+    proposed: Optional[dict] = None,
+    project_has_file=None,
+) -> List[dict]:
+    """High-precision issues for one full file. Empty list means clean.
+
+    ``proposed`` holds files created in the same turn (an import of one is not unresolved).
+    ``project_has_file(filename, spec)`` answers True/False/None for a file on disk the session
+    does not hold; only a definite False is an error, unknown is advisory. Without it (no open
+    folder) the session's files are the whole project and a missing import is an error.
+    """
     issues: List[dict] = []
     text = code or ""
     ext = ("." + filename.rsplit(".", 1)[-1].lower()) if "." in filename else ""
@@ -507,14 +519,24 @@ def collect_issues(code: str, filename: str, session_map: Optional[dict] = None)
             pass
 
     if ext in (".ts", ".tsx", ".js", ".jsx") and session_map is not None:
+        # Judge only this file's own specifiers. The bundle's flattened list also holds
+        # problems of every file it pulls in (a correct hook got 7 problems from client.ts).
         try:
-            from services.preview_bundle import build_bundle
-            bundle = build_bundle(filename, text, dict(session_map))
-            for spec in bundle.get("unresolved") or []:
-                if isinstance(spec, str) and spec.startswith("."):
-                    issues.append(_issue("unresolved_import", f"Unresolved relative import '{spec}'", 0, filename))
-        except Exception:
-            pass
+            from services.preview_bundle import FileIndex, collect_specifiers
+            index = FileIndex({**dict(session_map), **dict(proposed or {})})
+            for spec in dict.fromkeys(collect_specifiers(code)):
+                if not isinstance(spec, str) or not spec.startswith(".") or index.resolve(filename, spec) is not None:
+                    continue
+                # No oracle means no folder: the session's files are the whole project, so absent is missing.
+                known = project_has_file(filename, spec) if project_has_file else False
+                if known is True:
+                    continue
+                issues.append(_issue(
+                    "unresolved_import", f"Unresolved relative import '{spec}'", 0, filename,
+                    severity="error" if known is False else "advisory"))
+        except Exception as exc:
+            from services.log_safe import log_swallowed
+            log_swallowed("preflight.unresolved_import", exc, filename=filename)
     return issues
 
 
@@ -575,6 +597,7 @@ def format_preflight_report(problems: List[dict]) -> str:
 
 
 def _baseline_for(cache: dict, filename: str, original: str, session_map: dict) -> List[dict]:
+    # The baseline is computed without same-turn files: it describes the file as it was.
     if filename not in cache:
         cache[filename] = collect_issues(original or "", filename, session_map)
     return cache[filename]
@@ -586,6 +609,7 @@ def run_preflight(
     symbol_maps,
     file_contents,
     baseline_cache: Optional[dict] = None,
+    project_has_file=None,
 ) -> dict:
     """Check the composed result of the pending blocks.
 
@@ -596,8 +620,16 @@ def run_preflight(
     cache = baseline_cache if isinstance(baseline_cache, dict) else {}
     contents = dict(file_contents or {})
     problems = []
+    advisories = []  # shown and logged, never counted as failures
     failing_keys = []
     skipped = []
+
+    # Files this turn creates: an edit may import one without it being in the session yet.
+    proposed: Dict[str, str] = {}
+    for raw in dedupe_latest(new_file_raws or []):
+        _nf = parse_edit_block(raw)
+        if _nf and isinstance(_nf.get("content"), str):
+            proposed[str(_nf.get("filename") or "new_file.txt")] = _nf["content"]
 
     grouped: Dict[str, List[dict]] = {}
     for raw in dedupe_latest(edit_raws or []):
@@ -636,7 +668,11 @@ def run_preflight(
         if not applied:
             continue
         session_map[filename] = composed
-        fresh = _only_new(before, collect_issues(composed, filename, session_map))
+        fresh = _only_new(before, collect_issues(
+            composed, filename, session_map, proposed=proposed, project_has_file=project_has_file))
+        for issue in [i for i in fresh if i.get("severity") == "advisory"]:
+            advisories.append({k: issue.get(k) for k in ("check", "message", "line", "filename")})
+        fresh = [i for i in fresh if i.get("severity") != "advisory"]
         if not fresh:
             continue
         owners = list(applied)
@@ -660,7 +696,11 @@ def run_preflight(
         if not edit or not isinstance(edit.get("content"), str):
             continue
         filename = str(edit.get("filename") or "new_file.txt")
-        fresh = collect_issues(edit["content"], filename, dict(contents))
+        fresh = collect_issues(
+            edit["content"], filename, dict(contents), proposed=proposed, project_has_file=project_has_file)
+        for issue in [i for i in fresh if i.get("severity") == "advisory"]:
+            advisories.append({k: issue.get(k) for k in ("check", "message", "line", "filename")})
+        fresh = [i for i in fresh if i.get("severity") != "advisory"]
         # A brand-new file has no baseline. Every issue is new.
         key = block_key({"filename": filename, "content": edit["content"]})
         for issue in fresh:
@@ -687,6 +727,7 @@ def run_preflight(
     elapsed_ms = int((time.time() - started) * 1000)
     return {
         "problems": problems,
+        "advisories": advisories,
         "failing_keys": unique_keys,
         "text": format_preflight_report(problems),
         "skipped": skipped,

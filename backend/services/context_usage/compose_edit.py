@@ -114,7 +114,7 @@ def build_edit_messages(
     clean_history = _clean_edit_history(conversation_history)
     if plan_session_id:
         from services.plan_artifact import with_saved_plan_reference
-        user_request = with_saved_plan_reference(user_request, plan_session_id, user_id)
+        user_request = with_saved_plan_reference(user_request, plan_session_id, user_id, include_progress=True)
     image_files = [
         sf for sf in (session_files or [])
         if sf.get("file_type") == "image"
@@ -292,6 +292,15 @@ def compose_edit_count_payload(
         )
         if _domain_block:
             system_blocks.append({"type": "text", "text": _domain_block})
+    except Exception:
+        pass
+    try:
+        # Same block the live Edit turn adds, so the meter matches.
+        from services.plan_questions import edit_questions_system_block
+        _eq = edit_questions_system_block(
+            session_id or "", plan_build=False, agent_task=bool(is_agent_task))
+        if _eq:
+            system_blocks.append({"type": "text", "text": _eq})
     except Exception:
         pass
 

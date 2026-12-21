@@ -107,13 +107,11 @@ def test_regression_triggers_rollback_not_silent_ship():
         "so a regressing correction round is diagnosable from a log, per "
         "the project's logging rule"
     )
-    # The rollback must restore all three pieces of round-mutated state.
-    for expected in (
-        'change_shells[_ri]["new_code"] = _snap["new_code"]',
-        'change_shells[_ri]["diff"] = _snap["diff"]',
-        'qa_results[_ri] = _snap["qa_result"]',
-    ):
-        assert expected in src, f"rollback must restore: {expected}"
+    # The rollback restores every round-mutated field through one atomic
+    # restore (code, diff, companion ops, bookkeeping, QA result); the field
+    # list itself is pinned in test_correction_snapshot.py.
+    assert 'qa_results[_ri] = _correction_snapshot.restore(change_shells[_ri], _snap["full"])' in src
+    assert 'qa_results[_qri] = _correction_snapshot.restore(change_shells[_qri], _snap["full"])' in src
     assert 'qa_results[_ri]["regression_detected"] = True' in src, (
         "rolled-back indices must be flagged regression_detected so the "
         "frontend/history can show what happened, not silently disappear"

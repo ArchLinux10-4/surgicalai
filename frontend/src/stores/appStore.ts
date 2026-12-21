@@ -8,6 +8,7 @@ import type { EditLiveEvent } from '../api/client'
 import { clientLog } from '../lib/clientLog'
 import { normalizeQuestions } from '../lib/planQuestions'
 import type { PlanQuestion } from '../lib/planQuestions'
+import { clearPending, normalizeOrigin, setPending, type PendingMap } from '../lib/pendingQuestions'
 import { applyPlanEventToSlice, emptyPlanSlice, type PlanSlice } from '../lib/planSlices'
 import { closePlan, openPlan, type PlanTabState } from '../lib/planTabs'
 import { isPlanViewActive } from '../lib/planView'
@@ -345,8 +346,9 @@ interface AppState {
   plansBySession: Record<string, PlanSlice>
   planTabs: PlanTabState
   planMeta: Record<string, { sessionId: string; title: string; orphaned: boolean }>
-  pendingPlanQuestions: PlanQuestion[] | null
-  clearPendingPlanQuestions: () => void
+  /** Open clarifying questions per chat session (a Build question must not show in another chat). */
+  pendingQuestions: PendingMap
+  clearPendingQuestions: (sessionId: string) => void
   setPlanSlice: (sessionId: string, slice: PlanSlice) => void
   applyPlanEvent: (sessionId: string, event: any) => void
   markPlansOrphaned: (sessionIds: string[]) => void
@@ -829,8 +831,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   plansBySession: {},
   planTabs: { ids: [], activeId: null },
   planMeta: {},
-  pendingPlanQuestions: null,
-  clearPendingPlanQuestions: () => set({ pendingPlanQuestions: null }),
+  pendingQuestions: {},
+  clearPendingQuestions: (sessionId) => set((s) => ({ pendingQuestions: clearPending(s.pendingQuestions, sessionId) })),
   setPlanSlice: (sessionId, slice) => set((s) => {
     const planMeta = { ...s.planMeta }
     if (slice.planId) {
@@ -848,7 +850,29 @@ export const useAppStore = create<AppState>((set, get) => ({
   applyPlanEvent: (sessionId, event) => {
     if (!sessionId || !event || typeof event !== 'object') return
     if (event.type === 'plan_questions') {
-      set({ pendingPlanQuestions: normalizeQuestions(event.questions) })
+      const questions = normalizeQuestions(event.questions) || []
+      set((s) => ({
+        pendingQuestions: setPending(s.pendingQuestions, sessionId, {
+          questions,
+          origin: normalizeOrigin(event.origin),
+          runId: typeof event.run_id === 'string' ? event.run_id : undefined,
+        }),
+      }))
+      return
+    }
+    if (event.type === 'build_paused' && event.reason === 'question') {
+      // The pause event carries the id the answer must quote.
+      set((s) => {
+        const prev = s.pendingQuestions[sessionId]
+        if (!prev) return s
+        return {
+          pendingQuestions: setPending(s.pendingQuestions, sessionId, {
+            ...prev,
+            decisionId: typeof event.decision_id === 'string' ? event.decision_id : prev.decisionId,
+            runId: typeof event.run_id === 'string' ? event.run_id : prev.runId,
+          }),
+        }
+      })
       return
     }
     set((s) => {
