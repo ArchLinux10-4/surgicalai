@@ -91,6 +91,15 @@ Rules:
 - Gate regressions with `scripts/refactor_gate.sh` against the frozen known-failure lists under `backend/tests/data/`.
 - Use `git blame -C -C <file>` to see pre-split authorship (moved lines are detected from `__init__.py` in the generate commit).
 
+## Symbol labels (which symbol an edit names)
+
+The model's `symbol` field is a hint, not evidence. [`backend/services/symbol_label.py`](backend/services/symbol_label.py) owns the label-to-symbol decision; `_fuzzy_find_symbol` is a thin wrapper over it.
+
+- A file path (or `file::symbol`) is a file-level edit. The prompt tells the model to use the filename for an import or module constant, so it is a normal label and never names a symbol.
+- A name resolves when it is exact, differs only in case or naming style, goes through an indexed ancestor (`A.b`), or appears as a whole word in a phrase. Several candidates, or none, give no answer. The edit's `old_code` or line numbers decide next (`resolve_symbol_for_edit`), then the correction round.
+- Do not add similarity guessing (substring, shared words, shared letters, edit distance). An edit with no anchor replaces the whole symbol it was matched to, so a wrong pick destroys unrelated code. On this repo's files the old matcher was wrong 13% of the time.
+- Measure any change to the matcher with `cd backend && .venv/bin/python tests/symbol_match_sim.py --examples`, and keep `tests/test_symbol_label_corpus.py` green.
+
 ## Domain guides (conditional agent prompts)
 
 Area-specific prompt guides live in [`backend/services/domain_guides/`](backend/services/domain_guides/). They are **not** part of always-on prompts (`NATURAL_SYSTEM`, `PLAN_BEST_PRACTICES`, tool specs).
