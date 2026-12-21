@@ -396,6 +396,89 @@ def expand_plan_execute_window_for_declarations(
 # names. Anything left becomes its own single-window pass, centred on that part.
 
 PLAN_FOLLOWUP_MAX_PARTS = 3
+# A step the editor declined as one block may name more places than a follow-up judge lists.
+PLAN_DECOMPOSE_MAX_PARTS = 6
+
+
+def plan_step_excerpt(plan_text: str, filename: str, symbol_name: str, max_chars: int = 2400) -> str:
+    """The saved plan's own paragraph(s) for one step, or ``""`` when none is found.
+
+    The Build's per-step description is a condensed paraphrase of the plan; it drops the names
+    the plan chose (the plan says ``onSessionTitleSaved``, the paraphrase says "an optional
+    title-saved callback", and a split step then invented ``onTitleSaved``). The plan text is
+    the authority for names, so a split step's judge reads it.
+    """
+    if not plan_text or not filename or not symbol_name:
+        return ""
+    blocks = re.split(r"\n(?=\s*(?:\d+[.)]\s|[-*]\s|#{1,6}\s))", plan_text)
+    sym = f"`{symbol_name}`"
+    sym_json = re.compile(r'"symbol"\s*:\s*"' + re.escape(symbol_name) + '"')
+    picked = [b.strip() for b in blocks if filename in b and (sym in b or sym_json.search(b))]
+    if not picked:
+        return ""
+    out = "\n".join(picked)
+    return out if len(out) <= max_chars else out[:max_chars].rstrip() + " ..."
+
+
+def symbol_outline(content: str, start_line: int, end_line: int,
+                   max_entries: int = 800, max_chars: int = 24000) -> str:
+    """The direct members of one symbol: ``line: text`` for each line at the body's first indent.
+
+    A step split into single-place edits is only as good as the names its parts carry: the
+    editor's window is placed by the identifiers a part names. A judge that has not seen the
+    file writes "the session-list reader" and the window lands somewhere else (session
+    7ece0955, step ``api``: three parts came back "the excerpt omits the reader"). This lists
+    the members as written, so each part can cite one exactly. Language-neutral: it reads
+    indentation only, so an object literal, a class and a function body all work.
+    """
+    lines = (content or "").splitlines()
+    try:
+        ss = max(1, int(start_line))
+        se = min(len(lines), int(end_line))
+    except (TypeError, ValueError):
+        return ""
+    body = [(n, lines[n - 1]) for n in range(ss + 1, se + 1)]
+
+    def _indent(text: str) -> int:
+        return len(text) - len(text.lstrip(" \t"))
+
+    def _skip(text: str) -> bool:
+        t = text.strip()
+        return (not t) or t[0] in "})]" or t.startswith(("//", "/*", "*", "#"))
+
+    kept = [(n, t) for n, t in body if not _skip(t)]
+    if not kept:
+        return ""
+    # The members' indent is the smallest one that recurs, so one oddly dedented line (a
+    # wrapped argument list, a stray label) does not hide every real member.
+    counts: dict = {}
+    for _n, t in kept:
+        counts[_indent(t)] = counts.get(_indent(t), 0) + 1
+    recurring = sorted(i for i, c in counts.items() if c >= 2)
+    base = recurring[0] if recurring else min(counts)
+    deeper = [i for i in recurring if i > base]
+
+    def _render(indents: set) -> tuple:
+        out: list = []
+        used = 0
+        for n, t in kept:
+            if _indent(t) not in indents:
+                continue
+            entry = f"{n}: {t.strip()[:100]}"
+            if len(out) >= max_entries or used + len(entry) > max_chars:
+                return out, False
+            out.append(entry)
+            used += len(entry) + 1
+        return out, True
+
+    # Two levels (a group and the members inside it) when they fit; otherwise the groups
+    # alone, so every part of the symbol stays covered rather than the tail being cut off.
+    out, whole = _render({base, deeper[0]}) if deeper else _render({base})
+    if not whole and deeper:
+        out, whole = _render({base})
+    if not whole:
+        out.append("...")
+    return "\n".join(out)
 
 
 def parse_plan_followup_verdict(text: str, max_parts: int = PLAN_FOLLOWUP_MAX_PARTS) -> list:
@@ -450,3 +533,39 @@ def apply_plan_edit_to_content(raw: str, content: str):
     if old not in (content or ""):
         return None, parsed
     return content.replace(old, new, 1), parsed
+
+
+_REFUSAL_KEYS = frozenset({
+    "filename", "symbol", "description", "new_code", "old_code", "reason", "explanation", "notes",
+})
+
+
+def parse_plan_step_refusal(raw) -> str:
+    """Why the editor declined to write an edit, or ``""`` when ``raw`` is anything else.
+
+    A refusal is a block that names the file and says why but carries no change at all:
+    no ``new_code``, no ``old_code``, no line range, no operations. Session 7ece0955: the
+    step "append a callback to both smart-stream forms ... add cancellation to the session
+    readers" came back as ``{"description": "No edit applied. This change requires separate
+    edits ...", "new_code": ""}``. Any key that could carry a change (line numbers,
+    ``operations``, file-level anchors ...) makes the block an edit, so a deletion or a
+    structured edit is never mistaken for a refusal. Only strict JSON is read: a block
+    that does not parse is left to the normal malformed-edit path.
+    """
+    import json as _json
+
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    try:
+        obj = _json.loads(raw.strip())
+    except ValueError:
+        return ""
+    if not isinstance(obj, dict) or not set(obj) <= _REFUSAL_KEYS:
+        return ""
+    if obj.get("new_code") or obj.get("old_code"):
+        return ""
+    for key in ("description", "reason", "explanation", "notes"):
+        text = obj.get(key)
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+    return ""

@@ -510,6 +510,16 @@ def respects_scope(filename, before, after, targets):
         return False
 
 
+def is_improved_baseline(fresh, previous, trial, selected, local):
+    """True when an ordinary repair passed every established check and is the draft now kept.
+
+    Alternatives from an isolated redesign stay separate from the protected baseline; a blocked or
+    conflicted comparison never promotes anything.
+    """
+    return bool(not fresh and previous and trial and trial != previous and selected == trial
+                and local.get('verdict') != 'blocked')
+
+
 def judge(filename, previous, candidate, cases, qa, pending_conflicts=()):
     """Return the next *unsaved* baseline. Never promote a failing candidate to a write."""
     name = eligible(filename, candidate)

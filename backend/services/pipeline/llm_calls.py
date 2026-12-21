@@ -497,6 +497,10 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
     Also injects max_completion_tokens for reasoning models that require it.
     Retries automatically on transient API errors (429, 500, 503, overloaded)."""
     from services.api_retry import api_call_with_retry as _base_api_call_with_retry
+    # Private flag, never sent to the API: the caller will split a cut-off reply into smaller
+    # edits itself, so the single doubled-budget retry below would only pay for the same
+    # oversized reply again (and outlast the step's time budget).
+    _no_trunc_retry = bool(kwargs.pop("no_truncation_retry", False))
     # normalize_model: lowercases/strips ":suffix" like before, and also maps the `gpt-5.6` alias to
     # Sol and dated snapshots (gpt-5.5-2026-04-23) to the base id so they get the same request shape.
     from services.openai_model_caps import (
@@ -706,7 +710,7 @@ def _chat_create(client: OpenAI, model: str, messages: list, temperature: float 
             if _shim is not None:
                 return _shim
             _dlog("gpt_responses_fallback_to_chat_completions", model=model)
-        if _is_stream or not _gpt_hardened or _gh_create is None:
+        if _is_stream or not _gpt_hardened or _gh_create is None or _no_trunc_retry:
             # Streams cannot be inspected for finish_reason here; hardening-off
             # keeps the original single-shot call.
             _chat_msgs = _strip_internal_keys(messages)

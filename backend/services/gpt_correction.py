@@ -860,6 +860,8 @@ async def execute_single_edit_gpt(
     large_file_window: int = 400,
     *,
     on_text=None,
+    prompt: tuple[str, str] | None = None,
+    report_truncation: bool = False,
 ) -> str | None:
     """GPT analogue of pipeline.py's `_execute_single_edit` (Plan\u2192Execute
     orchestration inside run_natural_pipeline_stream). Same contract: returns
@@ -869,83 +871,87 @@ async def execute_single_edit_gpt(
              session_id=session_id, user_id=user_id, filename=filename, symbol=symbol_name)
         return None
 
-    sym_index = ""
-    if symbol_map and hasattr(symbol_map, "symbols") and symbol_map.symbols:
-        sym_lines = []
-        for s in symbol_map.symbols:
-            size = s.end_line - s.start_line + 1
-            sym_lines.append(f"  [{s.symbol_type.value}] {s.full_path:<45} L{s.start_line}\u2013{s.end_line}  ({size}L)")
-        sym_index = "SYMBOL INDEX:\n" + "\n".join(sym_lines) + "\n\n"
+    if prompt is None:
+        sym_index = ""
+        if symbol_map and hasattr(symbol_map, "symbols") and symbol_map.symbols:
+            sym_lines = []
+            for s in symbol_map.symbols:
+                size = s.end_line - s.start_line + 1
+                sym_lines.append(f"  [{s.symbol_type.value}] {s.full_path:<45} L{s.start_line}\u2013{s.end_line}  ({size}L)")
+            sym_index = "SYMBOL INDEX:\n" + "\n".join(sym_lines) + "\n\n"
 
-    from services.best_practices import BUILD_BEST_PRACTICES
+        from services.best_practices import BUILD_BEST_PRACTICES
 
-    focused_system = (
-        "You are SurgicalAI. Produce exactly ONE <surgical_edit> block for the requested change.\n\n"
-        "Rules:\n"
-        "- For large files: use edit_start_line/edit_end_line (absolute line numbers shown in context)\n"
-        "- For small symbols you can see entirely: include the COMPLETE edited symbol in new_code\n"
-        "- For large symbols (>200 lines): PREFER old_code/new_code \u2014 copy only the few lines changing. "
-        "Avoid edit_start_line/edit_end_line unless the change is a contiguous block you can fully output without truncation.\n"
-        "- Match original indentation exactly\n"
-        "- Copy ALL unchanged lines verbatim\n"
-        "- The JSON must have: filename, symbol, description, new_code (and optionally old_code, "
-        "or edit_start_line + edit_end_line)\n"
-        "- Do NOT produce explanatory text outside the <surgical_edit> block\n"
-        "\n\n"
-        + BUILD_BEST_PRACTICES
-    )
+        focused_system = (
+            "You are SurgicalAI. Produce exactly ONE <surgical_edit> block for the requested change.\n\n"
+            "Rules:\n"
+            "- For large files: use edit_start_line/edit_end_line (absolute line numbers shown in context)\n"
+            "- For small symbols you can see entirely: include the COMPLETE edited symbol in new_code\n"
+            "- For large symbols (>200 lines): PREFER old_code/new_code \u2014 copy only the few lines changing. "
+            "Avoid edit_start_line/edit_end_line unless the change is a contiguous block you can fully output without truncation.\n"
+            "- Match original indentation exactly\n"
+            "- Copy ALL unchanged lines verbatim\n"
+            "- The JSON must have: filename, symbol, description, new_code (and optionally old_code, "
+            "or edit_start_line + edit_end_line)\n"
+            "- Do NOT produce explanatory text outside the <surgical_edit> block\n"
+            "\n\n"
+            + BUILD_BEST_PRACTICES
+        )
 
-    file_lines = file_content.splitlines()
-    file_line_count = len(file_lines)
-    if file_line_count > large_file_window and symbol_map and hasattr(symbol_map, "symbols"):
-        target_sym = None
-        for s in symbol_map.symbols:
-            if getattr(s, "full_path", "") == symbol_name or getattr(s, "name", "") == symbol_name:
-                target_sym = s
-                break
-        if target_sym:
-            padding = 50
-            ws = max(0, target_sym.start_line - 1 - padding)
-            we = min(file_line_count, target_sym.end_line + padding)
-            window_parts = []
-            if ws > 0:
-                window_parts.append(f"... [{ws} lines above] ...\n")
-            numbered = "\n".join(f"{i+1:5d}: {file_lines[i]}" for i in range(ws, we))
-            window_parts.append(numbered)
-            if we < file_line_count:
-                window_parts.append(f"\n... [{file_line_count - we} lines below] ...")
-            file_display = "\n".join(window_parts)
-            dlog("gpt_execute_single_edit_windowed",
-                 session_id=session_id, user_id=user_id,
-                 filename=filename, symbol=symbol_name,
-                 total_lines=file_line_count, window_start=ws + 1, window_end=we,
-                 symbol_start=target_sym.start_line, symbol_end=target_sym.end_line)
+        file_lines = file_content.splitlines()
+        file_line_count = len(file_lines)
+        if file_line_count > large_file_window and symbol_map and hasattr(symbol_map, "symbols"):
+            target_sym = None
+            for s in symbol_map.symbols:
+                if getattr(s, "full_path", "") == symbol_name or getattr(s, "name", "") == symbol_name:
+                    target_sym = s
+                    break
+            if target_sym:
+                padding = 50
+                ws = max(0, target_sym.start_line - 1 - padding)
+                we = min(file_line_count, target_sym.end_line + padding)
+                window_parts = []
+                if ws > 0:
+                    window_parts.append(f"... [{ws} lines above] ...\n")
+                numbered = "\n".join(f"{i+1:5d}: {file_lines[i]}" for i in range(ws, we))
+                window_parts.append(numbered)
+                if we < file_line_count:
+                    window_parts.append(f"\n... [{file_line_count - we} lines below] ...")
+                file_display = "\n".join(window_parts)
+                dlog("gpt_execute_single_edit_windowed",
+                     session_id=session_id, user_id=user_id,
+                     filename=filename, symbol=symbol_name,
+                     total_lines=file_line_count, window_start=ws + 1, window_end=we,
+                     symbol_start=target_sym.start_line, symbol_end=target_sym.end_line)
+            else:
+                file_display = file_content
+                dlog("gpt_execute_single_edit_no_window",
+                     session_id=session_id, user_id=user_id,
+                     filename=filename, symbol=symbol_name,
+                     total_lines=file_line_count, reason="symbol_not_found_in_map")
+            focused_user = (
+                f"Edit the symbol `{symbol_name}` in `{filename}`.\n\n"
+                f"Change: {change_description}\n\n"
+                f"User's original request: {user_request}\n\n"
+                f"{sym_index}"
+                f"\u26a0\ufe0f LARGE FILE ({file_line_count} lines) \u2014 showing focused window "
+                f"with absolute line numbers.\n"
+                f"Use edit_start_line/edit_end_line for precise edits.\n\n"
+                f"File content (focused):\n```\n{file_display}\n```\n\n"
+                "Produce exactly ONE <surgical_edit> block now."
+            )
         else:
-            file_display = file_content
-            dlog("gpt_execute_single_edit_no_window",
-                 session_id=session_id, user_id=user_id,
-                 filename=filename, symbol=symbol_name,
-                 total_lines=file_line_count, reason="symbol_not_found_in_map")
-        focused_user = (
-            f"Edit the symbol `{symbol_name}` in `{filename}`.\n\n"
-            f"Change: {change_description}\n\n"
-            f"User's original request: {user_request}\n\n"
-            f"{sym_index}"
-            f"\u26a0\ufe0f LARGE FILE ({file_line_count} lines) \u2014 showing focused window "
-            f"with absolute line numbers.\n"
-            f"Use edit_start_line/edit_end_line for precise edits.\n\n"
-            f"File content (focused):\n```\n{file_display}\n```\n\n"
-            "Produce exactly ONE <surgical_edit> block now."
-        )
+            focused_user = (
+                f"Edit the symbol `{symbol_name}` in `{filename}`.\n\n"
+                f"Change: {change_description}\n\n"
+                f"User's original request: {user_request}\n\n"
+                f"{sym_index}"
+                f"File content:\n```\n{file_content}\n```\n\n"
+                "Produce exactly ONE <surgical_edit> block now."
+            )
     else:
-        focused_user = (
-            f"Edit the symbol `{symbol_name}` in `{filename}`.\n\n"
-            f"Change: {change_description}\n\n"
-            f"User's original request: {user_request}\n\n"
-            f"{sym_index}"
-            f"File content:\n```\n{file_content}\n```\n\n"
-            "Produce exactly ONE <surgical_edit> block now."
-        )
+        # Built by the caller (the same windowed prompt the Claude executor shows).
+        focused_system, focused_user = prompt
 
     dlog("gpt_execute_single_edit_entry",
          session_id=session_id, user_id=user_id,
@@ -957,6 +963,9 @@ async def execute_single_edit_gpt(
     ]
 
     def _call():
+        if report_truncation:
+            # The Build splits a cut-off reply; no doubled-budget retry of the same giant edit.
+            return chat_create(client, model=model, messages=_msgs, no_truncation_retry=True)
         return chat_create(client, model=model, messages=_msgs)
 
     single_edit_timeout = max(5.0, float(max_wait_s))
@@ -1032,5 +1041,10 @@ async def execute_single_edit_gpt(
 
     dlog("gpt_execute_single_edit_no_block",
          session_id=session_id, user_id=user_id,
-         filename=filename, symbol=symbol_name, response_preview=text[:300])
+         filename=filename, symbol=symbol_name, response_preview=text[:300],
+         finish_reason=_finish_logged)
+    if report_truncation and _finish_logged == "length":
+        # Cut off at the output limit: too big for one block, so the Build splits it.
+        from services.plan_step_refusal import truncated_step_refusal
+        return truncated_step_refusal(filename, symbol_name)
     return None

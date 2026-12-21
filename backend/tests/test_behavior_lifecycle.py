@@ -90,7 +90,8 @@ def test_native_qa_transaction_through_provider_adapter(env, monkeypatch, outcom
     assert 'Python compile and Pyflakes' in labels and 'Isolated Python tests' in labels
     if outcome in ('interrupted','dispute','invented'):
         assert not files and not (root/path).exists() and h[-1]['_qa_probes']['cases'][0]==[' X ','X']
-        assert calls==['generate','scout','verdict'] and not any(row.get('_behavior') for row in h)
+        # An invented (non-verbatim) basis gets exactly one correction round, then the pause is kept.
+        assert calls==['generate','scout','verdict']+(['verdict'] if outcome=='invented' else []) and not any(row.get('_behavior') for row in h)
         if outcome!='interrupted':
             return
         events=run(sid,rid)
