@@ -1,0 +1,26 @@
+Both in-symbol changes match the request, and I found no logic or syntax errors. The `messageTitle` import removal sits outside this symbol, so I could not check it here.
+
+- **`launchFresh`:** `autoNameSession` now only calls `api.chat.getSessions().then(setSessions).catch(() => {})`. The `renameSession` call and the `messageTitle(text)` usage are gone. The dependency array and the `doStream(..., autoNameSession)` call are unchanged.
+- **`doStream`:** the turn-local `sawFirstEvent` flag and the `refreshSessionsOnFirstEvent` helper are declared before `api.stream.smart(...)`. The helper is called at the start of the progress and token callbacks. The flag lives inside `doStream`, so it resets for every turn, including queued or steered turns launched through `launchFresh`. Tracing a first turn: the first progress or token event fires one `getSessions` refresh, then later events do nothing. The backend already writes the title when it saves the prompt, so the refreshed list carries the new title.
+- **Unchanged paths:** the `isFirst ? autoRename() : getSessions()` branches in the result, done and run-finish callbacks are untouched. `autoRename` still refreshes the list, which matches the plan.
+- **`messageTitle` import:** it was used only in the removed `renameSession` line inside this symbol, so removing it there leaves nothing in the symbol to flag. The import itself lives outside the symbol and is not visible here.
+
+One minor point: only the progress and token callbacks trigger the refresh. If a turn's first SSE event is a thinking, plan or task frame, the refresh waits until the first progress or token event. `launchFresh` sets "Thinking..." before the stream starts, but I could not confirm from the shown code that a progress event follows promptly. I would call this acceptable, since the backend title is already persisted before any event.
+
+The native TypeScript and syntax checks reported no new blocking diagnostics, but they are not a test-suite pass.
+
+```json
+{
+  "verdict": "safe",
+  "qa_score": 8,
+  "summary": "launchFresh's autoNameSession is now a plain sessions-list refresh with no renameSession/messageTitle use, and doStream refreshes the list once on the first progress or token event of each turn; the rest of the symbol is unchanged.",
+  "import_issues": [],
+  "downstream_risks": [
+    "The first-event refresh is hooked only into the progress and token callbacks. If a turn's first SSE frame is thinking, plan or task, the refresh is delayed until the first progress or token event. The backend already persists the title before streaming, so this is minor."
+  ],
+  "type_errors": [],
+  "logic_errors": [],
+  "plan_deviation": "",
+  "risk_verdicts": []
+}
+```

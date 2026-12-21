@@ -263,6 +263,7 @@ from .chat_stream import (  # noqa: F401
 from .json_repair import (  # noqa: F401
     _build_architect_checkpoint_resolved,
     _extract_json_from_text,
+    _extract_json_with_keys,
     _infer_new_file_from_raw,
     _json_unescape_string,
     _regex_extract_edit_block,

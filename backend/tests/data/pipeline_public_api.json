@@ -87,6 +87,9 @@
   "type": "_SpecialForm",
   "signature": "(*args, **kwds)"
  },
+ "PLAN_DECOMPOSE_MAX_PARTS": {
+  "type": "int"
+ },
  "PLAN_EXECUTE_DECL_EXPAND_BUDGET": {
   "type": "int"
  },
@@ -497,6 +500,10 @@
   "type": "function",
   "signature": "(text: str) -> str"
  },
+ "_extract_json_with_keys": {
+  "type": "function",
+  "signature": "(text: str, required: tuple) -> str"
+ },
  "_extract_local_declared_identifiers": {
   "type": "function",
   "signature": "(code: str) -> set"
@@ -672,7 +679,7 @@
  },
  "_grok_run_ask_plan_native_stream": {
   "type": "function",
-  "signature": "(*, client, chat_model: str, all_messages: list, mode: str, gh_nat_enabled: bool, gh_known_repos: list, symbol_maps_by_name: dict, file_content_lookup: dict, execute_tool_round_fn: Callable, chat_create_fn: Callable, iter_chunks_fn: Callable, max_rounds: int, deadline_s: float, session_id: str, user_id: str, dlog: Optional[Callable] = None, history_enabled: bool = False, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_enabled: bool = False, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False, process_enabled: bool = False, browser_agent_enabled: bool = False, screenshot_app_enabled: bool = False, deploy_watch_enabled: bool = False, sheet_enabled: bool = False, plans_enabled: bool = False, openai_client=None, web_search_sources: Optional[list] = None, client_inbox=None, steer_inbox=None, requested_images=None)"
+  "signature": "(*, client, chat_model: str, all_messages: list, mode: str, gh_nat_enabled: bool, gh_known_repos: list, symbol_maps_by_name: dict, file_content_lookup: dict, execute_tool_round_fn: Callable, chat_create_fn: Callable, iter_chunks_fn: Callable, max_rounds: int, deadline_s: float, lookup_state=None, research_budget=None, session_id: str, user_id: str, dlog: Optional[Callable] = None, history_enabled: bool = False, aws_enabled: bool = False, websearch_enabled: bool = False, mcp_enabled: bool = False, repo_enabled: bool = False, git_enabled: bool = False, local_enabled: bool = False, process_enabled: bool = False, browser_agent_enabled: bool = False, screenshot_app_enabled: bool = False, deploy_watch_enabled: bool = False, sheet_enabled: bool = False, plans_enabled: bool = False, openai_client=None, web_search_sources: Optional[list] = None, client_inbox=None, steer_inbox=None, requested_images=None)"
  },
  "_grok_summarize_translation_progress": {
   "type": "function",
@@ -1161,12 +1168,20 @@
   "type": "function",
   "signature": "(text: str, max_parts: int = 3) -> list"
  },
+ "parse_plan_step_refusal": {
+  "type": "function",
+  "signature": "(raw) -> str"
+ },
  "parser": {
   "type": "ASTParser"
  },
  "pick_no_edits_notice": {
   "type": "function",
   "signature": "(hit_agent_max_turns: bool, has_skipped_changes: bool, normal_buf: str, full_response: str, agent_max_turns: int, edit_requested: bool = True)"
+ },
+ "plan_step_excerpt": {
+  "type": "function",
+  "signature": "(plan_text: str, filename: str, symbol_name: str, max_chars: int = 2400) -> str"
  },
  "plan_window": {
   "type": "module"
@@ -1210,7 +1225,7 @@
  },
  "run_chat_stream": {
   "type": "function",
-  "signature": "(messages: list, file_content: Optional[str] = None, symbol_context: Optional[str] = None, model: Optional[str] = None, pinned_context: Optional[list] = None, project_memory: Optional[str] = None, user_id: str = '', session_id: Optional[str] = None, session_files: Optional[list] = None, mode: Optional[str] = None, web_search_enabled: bool = False, client_inbox=None, steer_inbox=None, session_summary: str = '')"
+  "signature": "(messages: list, file_content: Optional[str] = None, symbol_context: Optional[str] = None, model: Optional[str] = None, pinned_context: Optional[list] = None, project_memory: Optional[str] = None, user_id: str = '', session_id: Optional[str] = None, session_files: Optional[list] = None, mode: Optional[str] = None, web_search_enabled: bool = False, client_inbox=None, steer_inbox=None, session_summary: str = '', research_budget=None)"
  },
  "run_impact_analysis": {
   "type": "function",
@@ -1218,7 +1233,7 @@
  },
  "run_natural_pipeline_stream": {
   "type": "function",
-  "signature": "(session_files: list, user_request: str, conversation_history: list, session_id: str = None, project_memory: str = None, session_summary: str = '', user_id: str = '', client_inbox=None, steer_inbox=None, is_agent_task: bool = False, answer_only: bool = False, web_search_enabled: bool = False, forced_edit_plan: list = None, resume_completed_edit_blocks: list = None, resume_completed_new_file_blocks: list = None, resume_held_grok_writes: list = None, resume_file_content_snapshot: dict = None, resume_pause_id: str = None, plan_run_id: str = None, segment_budget_s: float | None = None, plan_step_timeouts: dict | None = None, allow_build_handoff: bool = False)"
+  "signature": "(session_files: list, user_request: str, conversation_history: list, session_id: str = None, project_memory: str = None, session_summary: str = '', user_id: str = '', client_inbox=None, steer_inbox=None, is_agent_task: bool = False, answer_only: bool = False, web_search_enabled: bool = False, forced_edit_plan: list = None, resume_completed_edit_blocks: list = None, resume_completed_new_file_blocks: list = None, resume_held_grok_writes: list = None, resume_file_content_snapshot: dict = None, resume_pause_id: str = None, plan_run_id: str = None, segment_budget_s: float | None = None, plan_step_timeouts: dict | None = None, allow_build_handoff: bool = False, creation_repair: tuple[str, str] | tuple[str, str, bool] | None = None)"
  },
  "run_qa_agent": {
   "type": "function",
@@ -1257,6 +1272,10 @@
  "strip_unsupported_params": {
   "type": "function",
   "signature": "(kwargs, dlog=None, session_id: str = '', user_id: str = '')"
+ },
+ "symbol_outline": {
+  "type": "function",
+  "signature": "(content: str, start_line: int, end_line: int, max_entries: int = 800, max_chars: int = 24000) -> str"
  },
  "time": {
   "type": "module"

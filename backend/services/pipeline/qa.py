@@ -11,6 +11,7 @@ from .common import (
 )
 from .json_repair import (
     _extract_json_from_text,
+    _extract_json_with_keys,
     _salvage_fields_from_truncated_json,
 )
 from .llm_calls import (
@@ -1111,6 +1112,8 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
                           'Never change the verdict to accommodate the test cases.')
     _last_qa_err = None
     _qa_had_starvation = False  # tracks thinking-starvation for retry logic
+    _qa_required = ("behavior_cases",) if isinstance(targeted_context, ProbeRequest) else ("verdict", "qa_score")
+    _qa_reask = ""
     for _qa_attempt in range(2):
       try:
         if _qa_use_claude:
@@ -1126,7 +1129,7 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
                 _qa_aclient, model=_qa_model,
                 desired_text_tokens=16000,
                 system=review_system,
-                messages=[{"role": "user", "content": user_msg}],
+                messages=[{"role": "user", "content": user_msg + _qa_reask}],
             )
             if _is_refusal_response(_qa_msg):
                 # Refusal text can be partial prose — never let the prose
@@ -1167,7 +1170,7 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
                   raw_preview=_qa_raw_text,
                   user_id=user_id)
             # Robust JSON extraction — Claude sometimes adds preamble or markdown fences
-            _raw_qa = _extract_json_from_text(_qa_raw_text)
+            _raw_qa = _extract_json_with_keys(_qa_raw_text, _qa_required)
             try:
                 data = json.loads(_raw_qa) if isinstance(_raw_qa, str) else _raw_qa
             except json.JSONDecodeError:
@@ -1201,6 +1204,8 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
             # Not an assessment: no QA score, verdict log or release decision.
             return {"behavior_cases": data.get("behavior_cases"), "phase": "probe_request"}
         if strict_review and (type(data.get('qa_score')) is not int or not 1 <= data['qa_score'] <= 10):
+            if _qa_attempt == 0 and not isinstance(targeted_context, VerdictRequest):
+                raise ValueError(f"QA verdict has no integer qa_score from 1 to 10 (got {data.get('qa_score')!r})")
             return {"verdict": "skipped", "skipped_reason": "invalid QA score"}
         result = {
             "verdict":          data.get("verdict", "skipped" if strict_review else "warning"),
@@ -1268,6 +1273,9 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
         # immediately (no inner retries).  Don't waste another cycle here either.
         if (_qa_attempt == 0 and not _qa_is_overloaded
                 and not isinstance(_qa_e, _QARefusalError)):
+            if isinstance(_qa_e, ValueError):
+                _qa_reask = (f"\n\nYour previous reply could not be used: {str(_qa_e)[:300]}. "
+                             "Reply with only the JSON verdict object, with no prose or code fences.")
             await asyncio.sleep(1)
             continue  # retry once (non-overload errors only)
         # Both attempts failed — surface the real error type
