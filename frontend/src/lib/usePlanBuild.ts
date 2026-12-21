@@ -1,3 +1,4 @@
+import { isConfirmedOutcome } from './buildPause'
 import { useEffect, useState } from 'react'
 import { api } from '../api/client'
 import { toast } from './toast'
@@ -94,7 +95,7 @@ export function usePlanBuild(sessionId?: string | null) {
     let receivedOutcome = false
     const onPlan = (event: any) => {
       if (buildControllers.get(sid) !== controller || (event.run_id && event.run_id !== runId)) return
-      if (event.type === 'plan_coverage' || event.type === 'plan_failed') receivedOutcome = true
+      if (isConfirmedOutcome(event)) receivedOutcome = true
       applyPlanEvent(sid, event)
       handleBuildEvent(sid, event)
       if (event?.type === 'plan_coverage') {

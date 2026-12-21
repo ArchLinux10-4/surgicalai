@@ -95,6 +95,7 @@ def prepare(session_id: str, parsed: dict, verification: build_verification.Veri
                 result = apply_changes_to_file(
                     file_path=name, file_content=before,
                     changes=[SurgicalChange(**change) for change in fd['changes']],
+                    session_id=session_id, source='build_receipt',
                 )
             except Exception as exc:
                 raise RuntimeError(f'{name}: cannot compose edits: {str(exc)[:250]}') from exc

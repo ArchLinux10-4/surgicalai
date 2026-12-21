@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import { toast } from './toast'
 import { sliceFromPayload } from './planSlices'
 import { buildCoverage } from './buildCoverage'
+import { buildPauseNotice } from './buildPause'
 import { useAppStore } from '../stores/appStore'
 
 const attachInFlight = new Set<string>()
@@ -36,10 +37,9 @@ export function handleBuildEvent(sessionId: string, event: any) {
     return
   }
   if (event.type === 'build_paused') {
-    toast.error(
-      'Credits ran out',
-      'Add Anthropic credits and press Build to continue.',
-    )
+    const notice = buildPauseNotice(event)
+    if (notice.kind === 'question') toast.info(notice.toastTitle, notice.toastBody)
+    else toast.error(notice.toastTitle, notice.toastBody)
   }
 }
 

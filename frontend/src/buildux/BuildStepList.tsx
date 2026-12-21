@@ -27,7 +27,10 @@ export function BuildStepList({ steps, current }: { steps: BuildStep[]; current:
             className={`flex min-h-[44px] items-center gap-2 px-3 text-[12px] ${active ? 'bg-accent/10' : ''}`}
           >
             <span className={`w-4 shrink-0 text-center ${icon.className}`} aria-hidden>{icon.mark}</span>
-            <span className="min-w-0 flex-1 truncate text-ink">{step.label}</span>
+            <span className="min-w-0 flex-1 text-ink" title={step.reason || undefined}>
+              <span className="block truncate">{step.label}</span>
+              {step.reason ? <span className="block truncate text-[10px] text-muted">{step.reason}</span> : null}
+            </span>
             {step.filename ? (
               <span className="max-w-[40%] shrink-0 truncate rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted" title={step.filename}>
                 {step.filename.split(/[/\\]/).pop()}

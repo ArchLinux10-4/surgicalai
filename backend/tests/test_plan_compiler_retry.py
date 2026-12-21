@@ -62,7 +62,12 @@ def test_identical_edit_is_retryable_before_success(monkeypatch, plan_db):
     assert not result["changes_by_file"]
     skip, = result["skipped_changes"]
     assert skip["filename"] == FILE and skip["symbol"] == "ChatPanel"
-    assert skip["reason"].startswith("QA found the step incomplete: ")
+    # An unchanged block is not a QA verdict: it carries its own label, is retried,
+    # and is never counted done (nothing confirmed the step was already present).
+    from services.plan_artifact import is_retryable_reason, is_unverified_noop_reason
+    assert is_unverified_noop_reason(skip["reason"])
+    assert not skip["reason"].startswith("QA found the step incomplete")
+    assert is_retryable_reason(skip["reason"])
     assert "NOT APPLIED" in skip["reason"]
     assert not any(k in ("plan_execute_success", "plan_chain_update") for k, _ in logs)
     assert not any("✅ ChatPanel complete" in str(e) for e in events)

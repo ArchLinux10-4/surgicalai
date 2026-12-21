@@ -971,6 +971,14 @@ def get_messages(session_id: str, request: Request):
                 _pq_meta = _meta.get("plan_questions")
                 if isinstance(_pq_meta, list) and _pq_meta:
                     d["_plan_questions"] = _pq_meta
+                _bp_meta = _meta.get("build_pause")
+                if isinstance(_bp_meta, dict) and _bp_meta.get("decision_id"):
+                    d["_build_pause"] = _bp_meta
+                if isinstance(_pq_meta, list) and _pq_meta:
+                    d["_question_origin"] = (
+                        "build" if isinstance(_bp_meta, dict) and _bp_meta.get("decision_id")
+                        else ("plan" if _meta.get("mode") == "plan" else "edit")
+                    )
                 # What a Plan turn did to the plan (created / updated / unchanged...).
                 _pu_meta = _meta.get("plan_update")
                 if isinstance(_pu_meta, dict) and _pu_meta.get("kind"):
@@ -1248,6 +1256,7 @@ def _purge_session(conn, session_id: str) -> None:
     except Exception:
         pass
     _preserve_plans_and_stop_build(conn, session_id)
+    _dlog("session_purged", session_id=session_id)
     conn.execute("DELETE FROM session_files WHERE session_id = ?", (session_id,))
     conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
     conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
@@ -1512,7 +1521,7 @@ def continue_plan_in_new_chat(
     if not user_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
     from services.plan_search import get_owned_plan, plan_folder
-    from services.plan_artifact import latest_plan_run
+    from services.plan_artifact import latest_plan_run, CARRY_OVER_SQL
     plan = get_owned_plan(user_id, plan_id)
     if not plan:
         raise HTTPException(status_code=404, detail="Plan not found")
@@ -1567,11 +1576,13 @@ def continue_plan_in_new_chat(
             "UPDATE session_plan_revisions SET session_id = ? WHERE plan_id = ?",
             (new_id, plan_id),
         )
-        conn.execute(
-            "UPDATE agent_tasks SET session_id = ? WHERE session_id = ? AND source = 'plan'",
+        _moved = conn.execute(
+            CARRY_OVER_SQL,
             (new_id, old),
         )
         conn.commit()
+    _dlog("plan_transferred", session_id=new_id, old_session_id=old, plan_id=plan_id,
+          tasks_moved=getattr(_moved, "rowcount", None), repository_id=repo_id or "")
     if repo_id:
         # Same GitHub target a normal new chat in this folder gets. Best effort:
         # the plan is already moved, so a failure here must not undo it.
@@ -2937,8 +2948,21 @@ async def smart_stream(req: dict, request: Request):
                     activate_first_plan_step,
                     serialize_plan_task,
                 )
-                if mode == "edit" and message_requests_plan_build(message):
+                _answer = None
+                if mode == "edit" and req.get("answer_to"):
+                    # An answer to a paused Build step: valid once, then it is just a message.
+                    try:
+                        from services.build_decisions import claim_answer
+                        _answer = claim_answer(session_id, req.get("answer_to"), message)
+                    except Exception as _ans_err:
+                        from services.log_safe import log_swallowed
+                        log_swallowed("chat.claim_build_answer", _ans_err, session_id=session_id)
+                    _dlog("build_answer_routed", session_id=session_id, user_id=current_user_id,
+                          accepted=bool(_answer))
+                if mode == "edit" and (_answer or message_requests_plan_build(message)):
                     _built = build_saved_plan(session_id)
+                    if _built and _answer and _built["run_id"] != _answer["run_id"]:
+                        _built = None  # the paused run was replaced; this is a normal message
                     if _built:
                         from services.build_supervisor import (
                             build_continuation_enabled,
@@ -2952,6 +2976,7 @@ async def smart_stream(req: dict, request: Request):
                                 _built["run_id"],
                                 current_user_id,
                                 user_request=_built["user_request"],
+                                decisions=[_answer] if _answer else None,
                             )
                             if _b_start.get("ok"):
                                 _saved = True
@@ -2977,6 +3002,7 @@ async def smart_stream(req: dict, request: Request):
                             "tasks": [serialize_plan_task(t) for t in _activated],
                         }) + "\n\n"
             _handoff = None
+            _edit_pq = None  # questions the Edit turn asked instead of editing
             async for chunk in _with_heartbeat(_pipeline(**_pipe_kwargs)):
                 _emit_phase_done = False
                 chunk_type = ""
@@ -2990,6 +3016,8 @@ async def smart_stream(req: dict, request: Request):
                             result_content = data.get("content", "")
                         elif chunk_type == "plan_handoff":
                             _handoff = data
+                        elif chunk_type == "plan_questions":
+                            _edit_pq = data.get("questions") or None
                         elif chunk_type == "qa_note":
                             _qa_notes.append(data)
                         elif chunk_type == "qa_done":
@@ -3026,6 +3054,9 @@ async def smart_stream(req: dict, request: Request):
                             with get_db_ctx() as db:
                                 resp_id = str(uuid.uuid4())
                                 natural_text = "".join(collected_tokens).strip()
+                                if _edit_pq:
+                                    from services.plan_questions import strip_plan_questions_fence as _strip_pq
+                                    natural_text = _strip_pq(natural_text).strip()
                                 try:
                                     from services.diagram_spec import log_diagram_lint as _log_diagram_lint
                                     _log_diagram_lint(
@@ -3073,6 +3104,8 @@ async def smart_stream(req: dict, request: Request):
                                     saved_content = natural_text
 
                                 _single_pass_metadata = {"model": _resolved_model}
+                                if _edit_pq:
+                                    _single_pass_metadata["plan_questions"] = _edit_pq
                                 if _single_pass_ws_sources:
                                     _single_pass_metadata["web_search_sources"] = _single_pass_ws_sources
                                     _dlog("single_pass_web_search_persisted", session_id=session_id,

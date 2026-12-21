@@ -13,6 +13,8 @@ import { ApplyProgressStrip } from './ApplyProgressStrip'
 import type { ApplyProgress } from '../lib/applyProgress'
 import { applyStageLabel } from '../lib/applyProgress'
 import { toast } from '../lib/toast'
+import { clientLog } from '../lib/clientLog'
+import { ApplyAtomicError, summarizeApply, type FileApplyResult } from '../lib/applyOutcome'
 
 type Props = {
   messages: any[]
@@ -63,7 +65,7 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
 
   if (!loaded) return null
   if (ledger.status === 'none' || (ledger.status === 'clean' && !showClean)) {
-    return error ? <p role="alert" className="text-xs text-danger [overflow-wrap:anywhere]">{error}</p> : null
+    return error ? <p role="alert" className="text-xs text-danger whitespace-pre-line [overflow-wrap:anywhere]">{error}</p> : null
   }
 
   const focusFile = (fileId: string) => {
@@ -103,6 +105,7 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
     let failedChanges = 0
     let skippedLocked = 0
     let firstFailReason = ''
+    const results: FileApplyResult[] = []
     const markPromises: Promise<any>[] = []
     try {
       // Execute exactly the validated ledger, not a second filename lookup.
@@ -142,12 +145,24 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
               appliedFiles++
               appliedChanges += applied.applied_count ?? applyChanges.length
             }
-            failedChanges += outcome.failed.filter(f => f.code !== 'already_applied').length
+            const realFailed = outcome.failed.filter(f => f.code !== 'already_applied')
+            failedChanges += realFailed.length
+            results.push({
+              name: fd.filename,
+              applied: outcome.changed ? (applied.applied_count ?? applyChanges.length) : 0,
+              failed: realFailed.length,
+              error: realFailed[0]?.detail,
+              atomic: !!applied?.failed_changes?.some((f: any) => f.atomic_failure),
+            })
             for (const id of outcome.appliedIds) {
-              markPromises.push(api.surgical.markApplied(sessionId, id).catch(() => {}))
+              markPromises.push(api.surgical.markApplied(sessionId, id).catch((err: any) => {
+                clientLog('mark_applied_failed', { change_id: id, error: String(err?.message || err).slice(0, 200) }, sessionId)
+              }))
             }
           } catch (e: any) {
             failed++
+            const atomic = e instanceof ApplyAtomicError
+            results.push({ name: fd.filename, applied: 0, failed: applyChanges.length, error: e?.message || '', atomic })
             if (!firstFailReason) firstFailReason = e?.message || ''
           } finally {
             releaseApplyLock(fdFileId)
@@ -156,13 +171,23 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
       await Promise.all(markPromises)
       await refreshFiles(sessionId)
       notifyApplied()
+      const summary = summarizeApply(results)
+      clientLog('apply_all_result', {
+        severity: summary.severity, files: results.length, applied_files: appliedFiles,
+        applied_changes: appliedChanges, failed_files: failed, failed_changes: failedChanges,
+        skipped_locked: skippedLocked,
+        failures: results.filter(r => r.failed > 0 || r.error).map(r => ({ file: r.name, atomic: !!r.atomic, error: (r.error || '').slice(0, 160) })),
+      }, sessionId)
       if (failed === 0 && failedChanges === 0 && !skippedLocked && appliedFiles > 0) {
         const dest = wroteDisk === appliedFiles ? 'Written to disk' : wroteDisk ? `${wroteDisk} written to disk · check Files for the rest` : 'Saved to the session copy'
         toast.success(`${dest}. Applied ${appliedChanges} change(s) across ${appliedFiles} file(s)`)
       } else if (failedChanges > 0 || failed > 0 || skippedLocked) {
-        setError(firstFailReason || (skippedLocked ? 'A file is already being updated. Please wait.' : 'Some changes could not be applied.'))
+        const detail = summary.lines.length ? [summary.title, ...summary.lines].join('\n') : ''
+        setError(detail || firstFailReason || (skippedLocked ? 'A file is already being updated. Please wait.' : 'Some changes could not be applied.'))
+        if (summary.severity === 'partial') toast.success(`Applied ${appliedChanges} change(s) in ${appliedFiles} file(s). ${results.filter(r => r.failed > 0 || r.error).length} file(s) still need attention.`)
       }
     } catch (e: any) {
+      clientLog('apply_all_error', { error: String(e?.message || e).slice(0, 200) }, sessionId)
       setError(e.message || 'Apply all failed')
     } finally {
       setApplying(false)

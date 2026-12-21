@@ -831,7 +831,7 @@ export const api = {
     },
 
     smart: (
-      data: { session_id: string; message: string; file_ids?: string[]; mode?: 'edit' | 'ask' | 'plan' | 'agent'; force_tasks?: boolean; enable_web_research?: boolean; qa_retry?: boolean },
+      data: { session_id: string; message: string; file_ids?: string[]; mode?: 'edit' | 'ask' | 'plan' | 'agent'; force_tasks?: boolean; enable_web_research?: boolean; qa_retry?: boolean; answer_to?: { decisionId: string; runId?: string } },
       onProgress: (msg: string) => void,
       onToken: (token: string) => void,
       onResult: (result: any) => void,
@@ -1275,7 +1275,7 @@ export const api = {
           chunk.type === 'plan_unchanged' || chunk.type === 'plan_locked' ||
           chunk.type === 'plan_coverage' || chunk.type === 'plan_missing' ||
           chunk.type === 'plan_status' || chunk.type === 'plan_failed' || chunk.type === 'plan_step' ||
-          chunk.type === 'plan_step_result' || chunk.type === 'build_paused' ||
+          chunk.type === 'plan_step_result' || chunk.type === 'build_paused' || chunk.type === 'plan_questions' ||
           chunk.type === 'build_deferred' || chunk.type === 'build_segment' ||
           chunk.type === 'build_message'
         ) onPlan?.(chunk)

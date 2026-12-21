@@ -77,6 +77,24 @@ def new_symbol_region(
     start, end = span
     bare = (filename or "file").rsplit("/", 1)[-1] or "file"
     label = (symbol_name or "").strip() or bare
+
+    # The apply path replaces WHOLE lines [start_line, end_line] with new_code.
+    # A model that quotes only the start of a line (log f6f979e0: 54 characters
+    # of a 196-character import) must therefore get a region made of whole
+    # lines, with its replacement spliced into them. Otherwise the rest of the
+    # line is deleted when the change is applied.
+    flines = file_content.splitlines(keepends=True)
+    window = "".join(flines[start - 1:end])
+    region_code = located_old
+    region_new = new_code
+    if window.rstrip("\r\n") != located_old:
+        idx = file_content.find(located_old)
+        offset = sum(len(line) for line in flines[:start - 1])
+        rel = idx - offset
+        if idx < 0 or rel < 0 or window[rel:rel + len(located_old)] != located_old:
+            return None, None, False, "old_code_not_unique"
+        region_code = window
+        region_new = window[:rel] + new_code + window[rel + len(located_old):]
     symbol = SymbolInfo(
         name=label,
         symbol_type=SymbolType.VARIABLE,
@@ -84,10 +102,10 @@ def new_symbol_region(
         end_line=end,
         parent=None,
         indentation=0,
-        code=located_old,
+        code=region_code,
         signature=filename or bare,
     )
-    return symbol, new_code, True, "new_symbol_file_level"
+    return symbol, region_new, True, "new_symbol_file_level"
 
 
 def _abs_line_span_of_substring(text: str, sub: str) -> Optional[Tuple[int, int]]:

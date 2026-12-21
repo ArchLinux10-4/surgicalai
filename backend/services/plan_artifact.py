@@ -562,6 +562,8 @@ def upsert_session_plan(
                 (title, body, version, user_id or None, plan_id),
             )
             conn.commit()
+            _log("plan_saved", session_id=session_id, plan_id=plan_id, version=version, created=False,
+                 chars=len(body))
             return {
                 "id": plan_id,
                 "session_id": session_id,
@@ -579,6 +581,7 @@ def upsert_session_plan(
             (plan_id, session_id, user_id or None, title, body),
         )
         conn.commit()
+        _log("plan_saved", session_id=session_id, plan_id=plan_id, version=1, created=True, chars=len(body))
         return {
             "id": plan_id,
             "session_id": session_id,
@@ -591,8 +594,54 @@ def upsert_session_plan(
         conn.close()
 
 
-def with_saved_plan_reference(text: str, session_id: str, user_id: str) -> str:
-    """Attach the current owner's document after history trimming and intent detection."""
+def _log(event: str, **kwargs) -> None:
+    """Debug event (never raises; plan_artifact cannot import the pipeline at load time)."""
+    try:
+        from debug_events import emit
+        emit(event, **kwargs)
+    except Exception as exc:
+        from services.log_safe import log_swallowed
+        log_swallowed("plan_artifact._log", exc)
+
+
+_LEDGER_LABELS = {
+    ("done", "edited"): "edit prepared, not confirmed",
+    ("done", "verified_existing"): "already present (verified)",
+    ("pending", "carried_over"): "carried over, not verified in this chat",
+}
+LEDGER_DIRECTIVE = (
+    "A status is the app's record, not proof. If asked what remains, answer from this ledger and the "
+    "files; do not edit. If asked to continue or finish the plan, work only on pending, blocked and "
+    "carried-over steps and skip verified ones. End by listing what is still open."
+)
+
+
+def plan_progress_ledger(session_id: str) -> str:
+    """One line per step of the latest plan run, with an honest label (Edit turns only)."""
+    latest = latest_plan_run(session_id)
+    if not latest:
+        return ""
+    lines = []
+    for n, t in enumerate(latest["tasks"], 1):
+        status, verdict = t.get("status") or "", t.get("verdict") or ""
+        label = _LEDGER_LABELS.get((status, verdict))
+        if label is None:
+            label = "recorded done" if status == "done" else status
+        symbol = t.get("symbol") or ""
+        where = f"{t.get('filename') or ''}" + (f" - {symbol}" if symbol else "")
+        why = _squash(t.get("result_summary") or "")[:120]
+        lines.append(f"{n}. [{label}] {where}" + (f": {why}" if why else ""))
+    if not lines:
+        return ""
+    return "Plan progress ledger:\n" + "\n".join(lines) + "\n" + LEDGER_DIRECTIVE
+
+
+def with_saved_plan_reference(text: str, session_id: str, user_id: str, include_progress: bool = False) -> str:
+    """Attach the current owner's document after history trimming and intent detection.
+
+    ``include_progress`` adds the ledger of step outcomes. Only the Edit turn asks for it;
+    Ask and Plan keep the plain document.
+    """
     if not session_id or not user_id:
         return text
     from database import get_db_ctx
@@ -605,10 +654,19 @@ def with_saved_plan_reference(text: str, session_id: str, user_id: str) -> str:
     md = (row['markdown'] or '').strip() if row else ''
     if not md:
         return text
+    ledger = ""
+    if include_progress:
+        try:
+            ledger = plan_progress_ledger(session_id)
+        except Exception as exc:
+            from services.log_safe import log_swallowed
+            log_swallowed("plan_artifact.progress_ledger", exc, session_id=session_id)
     return (
         "Saved plan for this chat (reference only, not authorization to execute). "
         "Use it when relevant; ignore unrelated steps.\n\n"
-        + md + "\n\nEnd of saved plan. Current request:\n" + text
+        + md + "\n\nEnd of saved plan."
+        + (("\n\n" + ledger) if ledger else "")
+        + " Current request:\n" + text
     )
 
 
@@ -633,6 +691,7 @@ def current_plan_markdown_for_prompt(session_id: str, *, for_build: bool = False
 
 
 def supersede_plan_run(run_id: str, session_id: str) -> None:
+    _log("plan_run_superseded", session_id=session_id, run_id=run_id)
     for t in list_tasks(session_id, run_id):
         if (t.get("source") or "") != "plan":
             continue
@@ -1000,8 +1059,29 @@ def forced_edit_plan_from_run(session_id: str, run_id: str) -> list[dict]:
         }
         if (t.get("kind") or "") == "create":
             step["action"] = "create"
+        if (t.get("verdict") or "") == "carried_over":
+            step["description"] = (step["description"] or "").rstrip() + CARRIED_OVER_NOTE
         plan.append(step)
     return plan
+
+
+# One statement for SQLite and Postgres (right-hand sides read the OLD row). Steps finished in the
+# old chat come along as unverified: the new chat's files may differ, so a "done" row is re-checked
+# and closes without a write when the code is really there. Parameters: (new_session, old_session).
+CARRY_OVER_SQL = (
+    "UPDATE agent_tasks SET session_id = ?, "
+    "status = CASE WHEN status = 'done' THEN 'pending' ELSE status END, "
+    "verdict = CASE WHEN status = 'done' THEN 'carried_over' ELSE verdict END, "
+    "result_summary = CASE WHEN status = 'done' "
+    "THEN 'Carried over from an earlier chat; checking against the current files.' "
+    "ELSE result_summary END "
+    "WHERE session_id = ? AND source = 'plan'"
+)
+
+CARRIED_OVER_NOTE = (
+    "\n\nThis step may already be implemented from an earlier chat. If every requirement already "
+    "exists, reply with an already_satisfied block quoting the existing lines. Do not add a second copy."
+)
 
 
 DEFER_REASON = (
@@ -1010,6 +1090,11 @@ DEFER_REASON = (
 
 
 QA_INCOMPLETE_MARK = "qa found the step incomplete"
+from services.plan_step_outcome import (  # noqa: E402,F401
+    UNVERIFIED_NOOP_MARK,
+    UNVERIFIED_NOOP_REASON,
+    VERIFIED_EXISTING_REASON,
+)
 COMPILER_DIAGNOSTICS_PREFIX = "Compiler diagnostics:"
 
 
@@ -1019,6 +1104,23 @@ def is_compiler_diagnostic(reason: str) -> bool:
 
 def is_qa_incomplete_reason(reason: str) -> bool:
     return QA_INCOMPLETE_MARK in (reason or "").lower()
+
+
+def is_unverified_noop_reason(reason: str) -> bool:
+    return UNVERIFIED_NOOP_MARK in (reason or "").lower()
+
+
+def retry_detail(reason: str) -> str:
+    """The sentence a retried step is told about its previous attempt (one source of truth)."""
+    if is_unverified_noop_reason(reason):
+        return (
+            "The previous reply claimed the step was already satisfied without evidence. "
+            "Quote the existing lines for each requirement, or make the change."
+        )
+    low = (reason or "").lower()
+    idx = low.find(QA_INCOMPLETE_MARK)
+    detail = reason[idx + len(QA_INCOMPLETE_MARK):].lstrip(" :") if idx >= 0 else reason
+    return f"Previous attempt was incomplete: {detail}"
 
 
 def is_retryable_reason(reason: str, verdict: str = "") -> bool:
@@ -1034,7 +1136,7 @@ def is_retryable_reason(reason: str, verdict: str = "") -> bool:
         return True
     if "not written: it would leave a syntax error" in low:
         return True
-    if QA_INCOMPLETE_MARK in low or is_compiler_diagnostic(reason):
+    if QA_INCOMPLETE_MARK in low or UNVERIFIED_NOOP_MARK in low or is_compiler_diagnostic(reason):
         return True
     return False
 
@@ -1060,8 +1162,14 @@ def apply_segment_coverage(
     run_id: str,
     coverage: dict,
     segment_keys: set[tuple[str, str]],
+    verified_existing_keys=frozenset(),
 ) -> list[dict]:
-    """Update only tasks in this segment; never touch cancelled tasks."""
+    """Update only tasks in this segment; never touch cancelled tasks.
+
+    ``verified_existing_keys`` are steps whose requirements were proven to exist
+    already (mechanical quote check + review). They close as done without a write.
+    """
+    verified = {_norm_key(a, b) for a, b in verified_existing_keys or ()}
     missing = {
         _norm_key(m.get("filename") or "", m.get("symbol") or "")
         for m in (coverage or {}).get("missing") or []
@@ -1101,6 +1209,12 @@ def apply_segment_coverage(
             )
             t["status"] = "blocked"
             t["verdict"] = "plan_coverage"
+        elif key in verified:
+            update_task(t["id"], status="done", verdict="verified_existing",
+                        result_summary=VERIFIED_EXISTING_REASON)
+            t["status"] = "done"
+            t["verdict"] = "verified_existing"
+            t["result_summary"] = VERIFIED_EXISTING_REASON
         else:
             update_task(t["id"], status="done", verdict="covered", result_summary="")
             t["status"] = "done"
@@ -1108,6 +1222,11 @@ def apply_segment_coverage(
             t["result_summary"] = ""
         updated.append(t)
     updated.sort(key=lambda r: r.get("seq") or 0)
+    _log("plan_coverage_applied", session_id=session_id, run_id=run_id,
+         segment=len(segment_keys or ()), pending=len(pending), missing=len(missing),
+         verified_existing=len(verified),
+         statuses={st: sum(1 for t in updated if (t.get("status") or "") == st)
+                   for st in {(t.get("status") or "") for t in updated}})
     return updated
 
 
@@ -1308,6 +1427,11 @@ def plain_skip_reason(item: dict) -> str:
     low = reason.lower()
     if low.startswith(("edited ", "not written:")) or is_compiler_diagnostic(reason):
         return reason
+    if is_unverified_noop_reason(reason):
+        return (
+            f"`{symbol}` in `{filename}` made no change and nothing confirmed the step "
+            f"was already done. Retrying."
+        )
     if is_qa_incomplete_reason(reason):
         detail = reason
         idx = low.find(QA_INCOMPLETE_MARK)
@@ -1376,7 +1500,8 @@ def plain_skip_reason(item: dict) -> str:
 def _skip_is_already_done(reason: str) -> bool:
     """A skip that means the step is finished, not one that failed to run."""
     # Diagnostic prose can describe a defect as "unchanged" or "already" present.
-    if (reason or "").lower().startswith("not written:") or is_qa_incomplete_reason(reason) or is_compiler_diagnostic(reason):
+    if ((reason or "").lower().startswith("not written:") or is_qa_incomplete_reason(reason)
+            or is_unverified_noop_reason(reason) or is_compiler_diagnostic(reason)):
         return False
     text = (reason or "").lower()
     return any(mark in text for mark in ("already", "no-op", "noop", "no change", "unchanged"))
@@ -1454,7 +1579,13 @@ def compute_plan_coverage(planned_steps: list[dict], result: dict) -> dict:
     failed_skips = [
         (fn, sym, reason) for fn, sym, reason in skipped_rows if not _skip_is_already_done(reason)
     ]
-    pool = produced + done_skips
+    # Steps proven to exist already count as covered; prose "already done" claims
+    # (done_skips) remain what they were.
+    verified_pairs = [
+        (str(v.get("filename") or ""), str(v.get("symbol") or ""))
+        for v in ((result or {}).get("verified_existing") or []) if isinstance(v, dict)
+    ]
+    pool = produced + done_skips + verified_pairs
 
     covered = [p for p in planned if any(_keys_compatible(p, q) for q in pool)]
     pending_rows = []
@@ -1464,7 +1595,7 @@ def compute_plan_coverage(planned_steps: list[dict], result: dict) -> dict:
             continue
         # Verification failures override production. Persist the planned key:
         # apply_segment_coverage looks it up exactly, not by suffix.
-        if is_qa_incomplete_reason(reason) or is_compiler_diagnostic(reason):
+        if is_qa_incomplete_reason(reason) or is_unverified_noop_reason(reason) or is_compiler_diagnostic(reason):
             covered = [c for c in covered if not _keys_compatible(pair, c)]
             pending_rows.extend((a, b, reason) for a, b in planned if _keys_compatible(pair, (a, b)))
             continue
@@ -1607,9 +1738,11 @@ def release_unshipped_plan_steps(session_id: str, run_id: str, reason: str) -> l
             status == "done" and verdict == "edited"
         )
         if unshipped:
-            update_task(t["id"], status="pending", verdict="", result_summary=note)
+            # A carried-over step is still unverified after a stop; keep the marker.
+            keep = "carried_over" if verdict == "carried_over" else ""
+            update_task(t["id"], status="pending", verdict=keep, result_summary=note)
             t["status"] = "pending"
-            t["verdict"] = ""
+            t["verdict"] = keep
             t["result_summary"] = note
         updated.append(t)
     updated.sort(key=lambda r: r.get("seq") or 0)
