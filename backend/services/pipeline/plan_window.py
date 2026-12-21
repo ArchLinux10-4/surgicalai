@@ -52,6 +52,81 @@ def compiler_context(
     )
 
 
+def anchor_phrases(change_description: str) -> list[str]:
+    """Quoted multi-word code the step names, normalized (lower case, single spaces).
+
+    ``CREATE TABLE IF NOT EXISTS chat_sessions`` in backticks says exactly which
+    statement a part is about. Single words (a name in backticks) are left to the
+    term scoring.
+    """
+    phrases: list[str] = []
+    for raw in re.findall(r"`([^`\n]{6,160})`", change_description or ""):
+        norm = " ".join(raw.lower().split())
+        if len(re.findall(r"[a-z0-9_]+", norm)) < 2 or norm in phrases:
+            continue
+        phrases.append(norm)
+    return phrases
+
+
+def phrase_anchor_line(lowered_lines: list[str], phrases: list[str], max_hits: int = 3) -> int | None:
+    """0-based index of the first line holding a step's quoted phrase, or None.
+
+    Only a phrase that names a few places counts: one that is on many lines
+    (``ALTER TABLE chat_sessions ADD COLUMN`` in a migration list) says nothing
+    about which one the step means, so the term scoring decides as before.
+    """
+    squeezed = [" ".join(l.split()) for l in lowered_lines]
+    for phrase in phrases:
+        # Whole-name match: `CREATE TABLE IF NOT EXISTS chat_sessions` is not
+        # `... chat_sessions_new`.
+        pat = re.compile(r"(?<![a-z0-9_])" + re.escape(phrase) + r"(?![a-z0-9_])")
+        hits = [i for i, l in enumerate(squeezed) if pat.search(l)]
+        if 1 <= len(hits) <= max_hits:
+            return hits[0]
+    return None
+
+
+def window_text_without_names(part: str, introduced: set) -> str:
+    """A follow-up part's text with the names (and code) an earlier edit created removed.
+
+    Those names say where the work WAS. A backticked span holding one is code the
+    step is writing, not a place to find, so the whole span goes; the window search
+    must not anchor on a half-erased phrase.
+    """
+    ident = r"[A-Za-z_][A-Za-z0-9_]{2,}"
+
+    def _span(m):
+        return "" if any(t in introduced for t in re.findall(ident, m.group(1))) else m.group(0)
+
+    kept = re.sub(r"`([^`\n]*)`", _span, part or "")
+    return re.sub(ident, lambda m: "" if m.group(0) in introduced else m.group(0), kept)
+
+
+def names_introduced_by_edit(raw_json_text: str, file_text: str) -> set[str]:
+    """Names an edit created: in its new code, not in its old code, not elsewhere in that text.
+
+    ``file_text`` is the text of the edited symbol after the edit. A line-range edit has no old code, so
+    every name in its new code looked new, including ``chat_sessions`` and ``table``
+    that the next part needed to find its statement (session 53541a52: the window of
+    the Postgres CREATE part lost every anchor and sat 40 lines past the CREATE).
+    A name that also appears outside the edit's own text is not a mark of where
+    the work was, so it stays searchable.
+    """
+    import json as _json
+    try:
+        d = _json.loads(raw_json_text)
+        old_code = d.get("old_code") or ""
+        new_code = d.get("new_code") or ""
+    except Exception:
+        return set()
+    ident = r"[A-Za-z_][A-Za-z0-9_]{2,}"
+    new_names = set(re.findall(ident, new_code)) - set(re.findall(ident, old_code))
+    if new_names and new_code and new_code in (file_text or ""):
+        outside = file_text.replace(new_code, "", 1)
+        new_names -= set(re.findall(ident, outside))
+    return new_names
+
+
 def compute_plan_execute_window(
     file_lines: list,
     symbol_start: int,
@@ -86,6 +161,7 @@ def compute_plan_execute_window(
         "center_line": ss + symbol_lines // 2,
         "terms": [],
         "term_hit": False,
+        "phrase_anchored": False,
     }
     if total <= 0:
         return out
@@ -113,6 +189,7 @@ def compute_plan_execute_window(
 
     best_line = ss + symbol_lines // 2  # 1-indexed default: middle of symbol
     term_hit = False
+    phrase_anchored = False
     if terms:
         # Prefer densest local cluster via a sliding 40-line score inside symbol.
         span = min(40, max(1, symbol_lines))
@@ -145,6 +222,14 @@ def compute_plan_execute_window(
                     best_score = cur
                     best_off = i
             best_line = ss + best_off + span // 2
+        # A statement the step quotes outright beats the densest cluster of its
+        # words: a migration list full of ``ALTER TABLE chat_sessions`` outvoted
+        # the one ``CREATE TABLE IF NOT EXISTS chat_sessions`` the part was about.
+        anchor_off = phrase_anchor_line(lowered, anchor_phrases(change_description))
+        if anchor_off is not None:
+            best_line = ss + anchor_off
+            term_hit = True
+            phrase_anchored = True
 
     half = max_window // 2
     center0 = best_line - 1  # 0-indexed
@@ -163,6 +248,7 @@ def compute_plan_execute_window(
     out.update(
         ws=ws, we=we, reason="mega_symbol_term_focus", capped=True,
         center_line=best_line, terms=terms[:12], term_hit=term_hit,
+        phrase_anchored=phrase_anchored,
     )
     return out
 

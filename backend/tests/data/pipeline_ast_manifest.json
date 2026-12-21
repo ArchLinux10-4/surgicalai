@@ -1355,14 +1355,6 @@
   {
    "kind": "FunctionDef",
    "names": [
-    "compute_plan_execute_window"
-   ],
-   "hash": "f69598aef59e9a2dab1421786fe742db18b0d10075954a64f96096461126f77f",
-   "lineno": 7855
-  },
-  {
-   "kind": "FunctionDef",
-   "names": [
     "_description_idents"
    ],
    "hash": "07067d57cfcd6fb9bb81e1064c1f80c865e787ebca4f4b7f06104caa5a860792",
@@ -2059,14 +2051,6 @@
   {
    "kind": "AsyncFunctionDef",
    "names": [
-    "_plan_step_followups"
-   ],
-   "hash": "c72630025d841d78a4fe6638ca9adc9fe30442cc1d6198f6c93483f313e12bb8",
-   "lineno": 13379
-  },
-  {
-   "kind": "AsyncFunctionDef",
-   "names": [
     "run_natural_pipeline_stream"
    ],
    "hash": "99bdf84fc433fe530503182c17e9face6a2946c89e3afc44d22f77244f028ce7",
@@ -2307,14 +2291,6 @@
    "lineno": 0
   },
   {
-   "kind": "FunctionDef",
-   "names": [
-    "_build_single_edit_prompt"
-   ],
-   "hash": "181f2b85784ead2aa92aef4830ef886d000fbdea9b452215aa832e3769acd992",
-   "lineno": 0
-  },
-  {
    "kind": "Assign",
    "names": [
     "_PLAN_DECOMPOSE_SYSTEM"
@@ -2385,6 +2361,70 @@
    ],
    "hash": "6bb39854fc621038194358034140a9057569e739f20fe18599b959c44e051ba9",
    "lineno": 0
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "anchor_phrases"
+   ],
+   "hash": "10cd9c01960fe032dbd738d9207122b8ed858c8b10d17a724fad6b90f1d5395f",
+   "lineno": 55
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "phrase_anchor_line"
+   ],
+   "hash": "03128001da3742f8371968c79649002312e1bde97bc63fe805bc4a5cd179026e",
+   "lineno": 71
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "window_text_without_names"
+   ],
+   "hash": "a358092e4009a82e83485a73d5a3df996b7c8aa9b032b7904b4b461ec625af16",
+   "lineno": 89
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "names_introduced_by_edit"
+   ],
+   "hash": "a1a37c42657c30f8d8d51f4b2096f1316e695d54a1f095e6ff66578fab7d4b61",
+   "lineno": 105
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "compute_plan_execute_window"
+   ],
+   "hash": "1f0f8bb5e009557056e565c3c7ab3442403ee81c6cd6b594df960972b61d727b",
+   "lineno": 130
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_noop_satisfies_part"
+   ],
+   "hash": "7265ae4fb8fdd10e514745a7eada9c8ee7b668b22e6224e564516da8da3a8ad5",
+   "lineno": 1092
+  },
+  {
+   "kind": "AsyncFunctionDef",
+   "names": [
+    "_plan_step_followups"
+   ],
+   "hash": "6ad0f1185ce064eaf2a4deeb2545a7a2608deb07168c74ebe72b40d711997885",
+   "lineno": 1251
+  },
+  {
+   "kind": "FunctionDef",
+   "names": [
+    "_build_single_edit_prompt"
+   ],
+   "hash": "c740e00aa4a00eca995b8f259d8de7598a2add7045b4660dc3f476bdbee61736",
+   "lineno": 542
   }
  ],
  "imports": [

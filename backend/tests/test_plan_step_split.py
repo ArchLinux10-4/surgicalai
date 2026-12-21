@@ -653,7 +653,11 @@ def test_a_part_the_file_already_satisfies_is_not_reported_missing(monkeypatch, 
 
 
 def test_a_later_part_the_file_already_satisfies_is_not_reported_missing(monkeypatch, plan_db):
-    already = dict(EDIT_B, old_code="    marker_b = 2  # SITE_B", new_code="    marker_b = 2  # SITE_B")
+    # The shown place already holds what the part adds (`alpha_flag`, written by the first part).
+    # An identical old/new pair that does NOT hold it is a refusal, not a satisfied part
+    # (see test_plan_followup_anchor.py, session 53541a52).
+    holds = "    marker_a = 1  # SITE_A\n    alpha_flag = True"
+    already = dict(EDIT_B, old_code=holds, new_code=holds)
     _calls, events, logs = _run_claude(monkeypatch, plan_db, [
         _block(REFUSAL), _parts(PART_A, PART_B), _block(EDIT_A), _block(already), COMPLETE])
 
