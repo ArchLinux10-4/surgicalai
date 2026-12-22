@@ -19,7 +19,7 @@ export const HEAL_MODEL_ROWS: HealModelRow[] = [
   {
     job: 'QA reviewer',
     detail: 'The first review and every re-review',
-    model: 'claude-sonnet-5-5',
+    model: 'claude-sonnet-5-6',
     role: 'qa',
   },
   {
@@ -31,18 +31,18 @@ export const HEAL_MODEL_ROWS: HealModelRow[] = [
   {
     job: 'Second opinion',
     detail: 'Only when Grok wrote the edit',
-    model: 'claude-sonnet-5-5',
+    model: 'claude-sonnet-5-6',
     role: 'qa_second_opinion',
   },
   {
     job: 'Integration QA',
     detail: 'After multi-step tasks',
-    model: 'claude-sonnet-5-5',
+    model: 'claude-sonnet-5-6',
     role: 'qa_integration',
   },
   {
     job: 'Refusal fallback',
-    detail: 'If Sonnet 5.5 declines to review',
+    detail: 'If Sonnet 5.6 declines to review',
     model: 'claude-sonnet-5',
     role: 'qa_refusal_fallback',
   },

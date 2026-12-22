@@ -8,6 +8,7 @@ from .common import (
 # ── Per-model max output tokens (verified vs Anthropic docs) ─────────────────
 # 128k-output models. Everything else falls back to 64000 (previous behavior).
 _MODEL_MAX_OUTPUT = {
+    "claude-sonnet-5-6": 128000,
     "claude-sonnet-5-5": 128000,
     "claude-sonnet-5": 128000,
     "claude-fable-5": 128000,       # also matches claude-fable-5-1 via prefix
@@ -139,16 +140,17 @@ _THINKING_EXCLUDED_MODELS = ("claude-opus-4-7", "claude-opus-4-8")
 # also matches claude-fable-5-1. Manual type:enabled is a 400 on all of these.
 _ADAPTIVE_THINKING_MODELS = (
     "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
-    "claude-sonnet-4-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-fable-5",
+    "claude-sonnet-4-6", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-fable-5",
     "claude-haiku-5-5",
 )
 
 
-# Opus 5.5, Fable 5.1 and Sonnet 5.5 reject tool_choice type "any"/"tool" with
-# a 400 (docs: Migrating to Claude Opus 5.5 / Sonnet 5.5). Use auto + strict
+# Opus 5.5, Fable 5.1, Sonnet 5.5 and Sonnet 5.6 reject tool_choice type "any"/"tool" with
+# a 400 (docs: Migrating to Claude Opus 5.5 / Sonnet 5.5 / 5.6). Use auto + strict
 # instead. Opus 5 and Sonnet 5 (without -5) still accept forced tool choice.
 _NO_FORCED_TOOL_CHOICE_MODELS = (
     "claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
 )
 
 
@@ -186,7 +188,7 @@ _STRICT_UNSUPPORTED_SCHEMA_KEYS = (
 
 
 def _rejects_forced_tool_choice(model: str) -> bool:
-    """True when the model 400s on tool_choice type any/tool (Opus 5.5, Fable 5.1, Sonnet 5.5)."""
+    """True when the model 400s on tool_choice type any/tool (Opus 5.5, Fable 5.1, Sonnet 5.5/5.6)."""
     if not model:
         return False
     base = model.strip().lower()
@@ -196,7 +198,7 @@ def _rejects_forced_tool_choice(model: str) -> bool:
 def _claude_tool_choice_kwargs(model: str, forced_name: str, tools: list) -> dict:
     """Return tool_choice (+ maybe strict tools) for a Claude call that wants one tool.
 
-    Opus 5.5 / Fable 5.1 / Sonnet 5.5 reject forced tool_choice; use auto + strict instead.
+    Opus 5.5 / Fable 5.1 / Sonnet 5.5 / 5.6 reject forced tool_choice; use auto + strict instead.
     Every other model keeps the historical forced shape.
     """
     if _rejects_forced_tool_choice(model):

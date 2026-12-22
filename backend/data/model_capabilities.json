@@ -98,6 +98,21 @@
         "app_default": "medium"
       }
     },
+    "claude-sonnet-5-6": {
+      "provider": "anthropic",
+      "thinking": "adaptive",
+      "effort": {
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "vendor_default": "medium",
+        "app_default": "medium"
+      }
+    },
     "claude-sonnet-5-5": {
       "provider": "anthropic",
       "thinking": "adaptive",

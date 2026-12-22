@@ -46,6 +46,8 @@ CLAUDE_MODELS = [
      "description": "Prior Fable — ⚠️ Premium pricing ($10/$50 per M tokens)", "provider": "anthropic", "cost": 4},
     {"id": "claude-opus-4-8", "name": "Claude Opus 4.8", "role": "architect",
      "description": "Complex agentic coding — powerful for multi-file work", "provider": "anthropic", "cost": 4},
+    {"id": "claude-sonnet-5-6", "name": "Claude Sonnet 5.6", "role": "architect",
+     "description": "Newest Sonnet — same $2/$10 price as Sonnet 5.5", "provider": "anthropic", "cost": 2},
     {"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "role": "architect",
      "description": "~30% faster and up to 30% fewer tokens per task than Sonnet 5 — same $2/$10 price", "provider": "anthropic", "cost": 2},
     {"id": "claude-sonnet-5", "name": "Claude Sonnet 5", "role": "architect",

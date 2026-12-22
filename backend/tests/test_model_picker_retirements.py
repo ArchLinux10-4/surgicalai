@@ -26,6 +26,7 @@ CLAUDE_IDS = [
     "claude-opus-5",
     "claude-fable-5",
     "claude-opus-4-8",
+    "claude-sonnet-5-6",
     "claude-sonnet-5-5",
     "claude-sonnet-5",
     "claude-opus-4-7",
@@ -145,7 +146,7 @@ def test_replacements_are_priced_catalog_rows_with_no_chains():
             assert dst.startswith("gpt-")
 
 
-def test_claude_catalog_is_the_twelve_current_rows_in_order():
+def test_claude_catalog_is_the_current_rows_in_order():
     assert [m["id"] for m in CLAUDE_MODELS] == CLAUDE_IDS
     for retired in RETIRED:
         assert retired not in CLAUDE_IDS
