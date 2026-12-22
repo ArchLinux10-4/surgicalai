@@ -273,7 +273,7 @@ def _regex_extract_edit_block(raw: str) -> dict | None:
     # through every parser with nothing recovered.
     KNOWN_KEYS = ("filename", "symbol", "description", "old_code", "new_code",
                   "edit_start_line", "edit_end_line",
-                  "file_level_anchor", "file_level_insert")
+                  "file_level_anchor", "file_level_insert", "add_imports")
 
     # ── Find all field key positions to establish boundaries ──
     key_positions = []
@@ -308,7 +308,8 @@ def _regex_extract_edit_block(raw: str) -> dict | None:
     # file_level_anchor/file_level_insert use the SAME quoted-string-with-code
     # shape as old_code/new_code, so they share this exact extraction logic
     # (session 93f5cff6, all models — see KNOWN_KEYS comment above).
-    for field in ("old_code", "new_code", "file_level_anchor", "file_level_insert"):
+    for field in ("old_code", "new_code", "file_level_anchor", "file_level_insert",
+                  "add_imports"):
         # Try hybrid XML first: "field">...code...</field>
         m_xml = re.search(rf'"{field}"[^>]*>(.*?)</{field}>', raw, re.DOTALL)
         if m_xml:

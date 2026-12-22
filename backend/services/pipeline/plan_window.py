@@ -655,3 +655,107 @@ def parse_plan_step_refusal(raw) -> str:
         if isinstance(text, str) and text.strip():
             return text.strip()
     return ""
+
+
+# ── Imports a windowed step cannot see (session d5a49d0b) ────────────────────
+# A step in a large file is shown a window around its symbol, not the imports,
+# so it could neither check nor add one and the Build type check held it.
+
+_SCRIPT_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_IMPORT_START_RE = re.compile(r"""^import(?=[\s{*'"])""")
+_IMPORT_END_RE = re.compile(
+    r"""(?:\bfrom|^import)\s*(['"])[^'"\n]+\1\s*;?\s*(?://.*)?$""")
+
+
+def _leading_imports(lines: list) -> list:
+    """``(start, end)`` line spans of the static imports that open a script file."""
+    spans, i, in_comment = [], 0, False
+    while i < len(lines):
+        text = lines[i].strip()
+        if in_comment:
+            in_comment = "*/" not in text
+            i += 1
+        elif text.startswith("/*"):
+            in_comment = "*/" not in text
+            i += 1
+        elif not text or text.startswith("//") or re.match(r"""^['"]use \w+['"];?$""", text):
+            i += 1
+        elif _IMPORT_START_RE.match(lines[i]):
+            end = next((j + 1 for j in range(i, min(i + 60, len(lines)))
+                        if _IMPORT_END_RE.search(lines[j].rstrip())), None)
+            if end is None:
+                break
+            spans.append((i, end))
+            i = end
+        else:
+            break
+    return spans
+
+
+def _bound_names(statement: str) -> set:
+    clause = re.match(r"^import\s+(?:type\s+)?(.*?)\s*\bfrom\b", statement, re.DOTALL)
+    if not clause:
+        return set()
+    body = re.sub(r"//[^\n]*|/\*.*?\*/", "", clause.group(1), flags=re.DOTALL)
+    names = set()
+    for piece in re.split(r"[{},]", body):
+        words = piece.split()
+        if words:
+            names.add(words[-1])
+    return names
+
+
+def step_import_context(filename: str, content: str, first_shown_line: int) -> str:
+    """Prompt section showing the imports above the window, or ``""``."""
+    lines = content.split("\n")
+    spans = _leading_imports(lines) if filename.lower().endswith(_SCRIPT_EXTENSIONS) else []
+    if not spans or first_shown_line <= spans[0][0]:
+        return ""
+    shown = "\n".join(line for start, end in spans for line in lines[start:end])
+    return (
+        "FILE IMPORTS (read-only, from the top of the file; not part of your edit):\n"
+        f"```\n{shown[:12000]}\n```\n"
+        "If your change uses a name these imports do not provide, add an \"add_imports\" "
+        "string field to the JSON with the complete import statement(s), one per line. "
+        "They are inserted after the last import for you. Never put an import in new_code.\n\n"
+    )
+
+
+def import_companion_op(filename: str, content: str, add_imports, queued: set) -> dict | None:
+    """A find/replace that inserts ``add_imports`` after the file's last import.
+
+    Anything that is not purely import statements is refused whole. A statement
+    whose names are already imported (or queued by an earlier edit) is skipped.
+    """
+    if not isinstance(add_imports, str) or not filename.lower().endswith(_SCRIPT_EXTENSIONS):
+        return None
+    wanted = add_imports.strip().split("\n")
+    spans = _leading_imports(wanted)
+    covered = {i for start, end in spans for i in range(start, end)}
+    if not spans or any(line.strip() and i not in covered for i, line in enumerate(wanted)):
+        return None
+    lines = content.split("\n")
+    existing = _leading_imports(lines)
+    if not existing:
+        return None
+    have = set()
+    for start, end in existing:
+        have |= _bound_names("\n".join(lines[start:end]))
+    new = []
+    for start, end in spans:
+        statement = "\n".join(wanted[start:end])
+        names = _bound_names(statement)
+        keys = {(filename, name) for name in names} or {(filename, statement)}
+        if (names and names <= have) or keys <= queued or statement in content:
+            continue
+        queued |= keys
+        new.append(statement)
+    if not new:
+        return None
+    start, end = existing[-1]
+    while start > 0 and content.count("\n".join(lines[start:end])) > 1:
+        start -= 1
+    anchor = "\n".join(lines[start:end])
+    if content.count(anchor) != 1:
+        return None
+    return {"find": anchor, "replace": anchor + "\n" + "\n".join(new)}

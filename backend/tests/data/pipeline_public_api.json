@@ -769,7 +769,7 @@
  },
  "_line_splice_would_lose_content": {
   "type": "function",
-  "signature": "(span_lines: int, new_code: str) -> bool"
+  "signature": "(span_lines: int, new_code: str, old_block: Optional[str] = None) -> bool"
  },
  "_locate_snippet_fuzzy": {
   "type": "function",
@@ -852,7 +852,7 @@
  },
  "_plan_chain_splice_method": {
   "type": "function",
-  "signature": "(span_lines: int, new_code: str, old_code: Optional[str], file_content: str) -> str"
+  "signature": "(span_lines: int, new_code: str, old_code: Optional[str], file_content: str, old_block: Optional[str] = None) -> str"
  },
  "_plan_step_followups": {
   "type": "function",

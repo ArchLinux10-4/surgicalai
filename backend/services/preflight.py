@@ -352,7 +352,9 @@ def apply_edits_to_text(original: str, edits: List[dict], symbol_maps, filename:
         end = int(edit["edit_end_line"])
         new_code = edit.get("new_code") or ""
         span = end - start + 1
-        method = _plan_chain_splice_method(span, new_code, edit.get("old_code"), text)
+        method = _plan_chain_splice_method(
+            span, new_code, edit.get("old_code"), text,
+            old_block="".join(text.splitlines(keepends=True)[max(0, start - 1):end]))
         nxt = None
         if method == "line_splice":
             nxt = _splice_lines(text, start, end, new_code)

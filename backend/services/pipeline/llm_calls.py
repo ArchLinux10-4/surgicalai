@@ -144,6 +144,35 @@ def _iter_openai_stream_chunks(stream, model: str = "", session_id: str = "", us
         yield chunk
 
 
+def _claude_image_blocks(messages: list) -> list:
+    """Rewrite OpenAI ``image_url`` data parts as Claude ``image`` blocks.
+
+    A build on a GPT or Grok model hands its message list to Claude for the
+    correction call. Claude rejects the OpenAI shape with a 400, so the retry
+    never reached a model (session d5a49d0b). Lists without such parts are
+    returned unchanged; the caller's messages are never mutated.
+    """
+    out, changed = [], False
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            parts = []
+            for part in content:
+                url = ""
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    url = (part.get("image_url") or {}).get("url") or ""
+                header, _, data = url.partition(",")
+                if header.startswith("data:") and header.endswith(";base64") and data:
+                    parts.append({"type": "image", "source": {
+                        "type": "base64", "media_type": header[5:-len(";base64")], "data": data}})
+                    changed = True
+                else:
+                    parts.append(part)
+            message = {**message, "content": parts}
+        out.append(message)
+    return out if changed else messages
+
+
 async def _safe_claude_call(aclient_inst, *, model: str,
                              desired_text_tokens: int,
                              thinking_budget: int | None = None,
@@ -160,6 +189,8 @@ async def _safe_claude_call(aclient_inst, *, model: str,
     Returns an Anthropic ``Message`` object (same as ``messages.create``).
     """
     params = _bounded_thinking_params(model, desired_text_tokens, thinking_budget)
+    if "messages" in kwargs:
+        kwargs["messages"] = _claude_image_blocks(kwargs["messages"])
 
     _dlog("safe_claude_call_entry",
           model=model, desired_text=desired_text_tokens,
