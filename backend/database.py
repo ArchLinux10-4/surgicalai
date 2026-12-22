@@ -622,8 +622,6 @@ def _init_sqlite():
             cur.execute(f"ALTER TABLE chat_sessions ADD COLUMN {_gh_col} TEXT")
     if "repository_id" not in existing_cols:
         cur.execute("ALTER TABLE chat_sessions ADD COLUMN repository_id TEXT")
-    if "auto_title_pending" not in existing_cols:
-        cur.execute("ALTER TABLE chat_sessions ADD COLUMN auto_title_pending INTEGER NOT NULL DEFAULT 0")
 
     # Migration: add is_compacted to chat_messages if missing
     cm_cols = [row[1] for row in cur.execute("PRAGMA table_info(chat_messages)").fetchall()]
@@ -1136,9 +1134,6 @@ def _init_postgres():
         """)
         conn.execute("""
             ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS repository_id TEXT
-        """)
-        conn.execute("""
-            ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS auto_title_pending INTEGER NOT NULL DEFAULT 0
         """)
         conn.execute("""
             ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS is_compacted INTEGER DEFAULT 0

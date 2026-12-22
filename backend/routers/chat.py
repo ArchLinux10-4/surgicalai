@@ -14,6 +14,7 @@ from services.pipeline import (
     run_chat, run_chat_stream, _dlog, _clean_history_content, HISTORY_WINDOW,
 )
 from services.folder_refresh import folder_turn
+from services.log_safe import exc_fields
 from services.session_auth import (
     require_session_access_from_request,
     require_credit_pause_access,
@@ -315,9 +316,8 @@ def create_session(req: NewSessionRequest, request: Request):
             raise HTTPException(status_code=404, detail="Repository not found")
     with get_db_ctx() as conn:
         conn.execute(
-            "INSERT INTO chat_sessions (id, title, file_path, model, user_id, repository_id, auto_title_pending) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (session_id, req.title, req.file_path, req.model or get_setting("architect_model", "gpt-4.1"), user_id, repo_id,
-             1 if (req.title or "").strip() == "New Chat" else 0)
+            "INSERT INTO chat_sessions (id, title, file_path, model, user_id, repository_id) VALUES (?, ?, ?, ?, ?, ?)",
+            (session_id, req.title, req.file_path, req.model or get_setting("architect_model", "gpt-4.1"), user_id, repo_id)
         )
         conn.commit()
     if repo and repo.get("github_owner") and repo.get("github_repo") and repo.get("default_branch"):
@@ -1335,10 +1335,7 @@ def rename_session(session_id: str, body: dict, request: Request):
     if not title:
         raise HTTPException(status_code=400, detail="Title required")
     with get_db_ctx() as conn:
-        conn.execute(
-            "UPDATE chat_sessions SET title = ?, auto_title_pending = 0 WHERE id = ?",
-            (title, session_id),
-        )
+        conn.execute("UPDATE chat_sessions SET title = ? WHERE id = ?", (title, session_id))
         conn.commit()
     return {"ok": True}
 
@@ -2129,6 +2126,8 @@ async def smart_stream(req: dict, request: Request):
     _dlog("smart_stream_accepted", session_id=session_id, user_id=current_user_id,
           mode=mode, msg_len=len(message or ""), client_gap_ms=_client_gap)
 
+    typed_message = message  # before the model-only hints added below
+
     def _load_turn_context():
         """Load this turn off the event loop so a large history cannot stall the next Send."""
         nonlocal message
@@ -2146,18 +2145,6 @@ async def smart_stream(req: dict, request: Request):
                 (msg_id, session_id, "user", message)
             )
             _mark("after_insert")
-
-            # Name a still-untitled chat in this same transaction, so the title
-            # is durable even if the client stops the stream before any reply.
-            # The helper must stay DB-only (no network or model call): it runs
-            # inside the open write transaction. A titling failure is logged and
-            # must never fail the turn.
-            try:
-                from services.chat_titles import name_session_from_prompt
-                name_session_from_prompt(conn, session_id, message, current_user_id)
-            except Exception as e:
-                _dlog("chat_title_failed", session_id=session_id, user_id=current_user_id,
-                      error=f"{type(e).__name__}: {e}")
 
             # Load session_summary
             sess_row = conn.execute(
@@ -2177,6 +2164,7 @@ async def smart_stream(req: dict, request: Request):
             conversation_history = [{"role": r["role"], "content": r["content"]} for r in history]
             _history_count = len(conversation_history)
             _mark("after_history")
+
             # Token-aware compaction trigger: estimate tokens from loaded history.
             # See _estimate_history_tokens() for why this must use cleaned content.
             _history_tokens = _estimate_history_tokens(conversation_history)
@@ -2217,6 +2205,20 @@ async def smart_stream(req: dict, request: Request):
         _dlog("compaction_check", session_id=session_id,
               history_tokens=_history_tokens, budget=HISTORY_TOKEN_BUDGET,
               msg_count=_history_count, needs_compaction=needs_compaction)
+
+        # Name a still-untitled chat once the message is committed. A separate
+        # transaction, because a failed statement on Postgres rolls back all of
+        # the open one, which would drop the message just saved. It runs before
+        # the response starts, so stopping the stream cannot skip it. DB only:
+        # no network or model call.
+        try:
+            from services.chat_titles import name_session_from_prompt
+            with get_db_ctx() as conn:
+                name_session_from_prompt(conn, session_id, typed_message, current_user_id)
+                conn.commit()
+        except Exception as e:
+            _dlog("chat_title_failed", session_id=session_id, user_id=current_user_id,
+                  error=str(e)[:200], **exc_fields(e))
 
         return {
             "message": message,

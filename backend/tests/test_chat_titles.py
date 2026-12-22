@@ -16,6 +16,7 @@ Assumed signatures:
 from __future__ import annotations
 
 import sqlite3
+import time
 
 import pytest
 
@@ -175,6 +176,48 @@ def test_unicode_prompt_is_supported():
 def test_title_from_prompt_is_deterministic():
     prompt = "Add pagination to the sidebar chat list"
     assert title_from_prompt(prompt) == title_from_prompt(prompt)
+
+
+def _pasted(text):
+    return f"<!--PASTED_BLOCK id=ab12 chars={len(text)}-->{text}<!--/PASTED_BLOCK-->"
+
+
+@pytest.mark.parametrize("typed", ["", "hi\n\n"])
+def test_paste_is_titled_from_its_text_not_its_marker(typed):
+    prompt = typed + _pasted("TypeError: x is undefined\n    at render (App.tsx:10)")
+    assert title_from_prompt(prompt) == "TypeError: x is undefined"
+
+
+def test_typed_text_wins_over_a_paste():
+    assert title_from_prompt("why does this crash\n\n" + _pasted("Traceback")) == "why does this crash"
+
+
+@pytest.mark.parametrize("prompt", [
+    "why is get_setting failing",
+    "fix __init__.py imports",
+    "404 error on login",
+    ".env is not loading",
+    "3 tests fail on CI",
+    "lint all *.ts files",
+    "search src/**/*.py for todos",
+])
+def test_code_and_numbers_survive(prompt):
+    assert title_from_prompt(prompt) == prompt
+
+
+def test_bold_and_numbered_list_markers_are_stripped():
+    assert title_from_prompt("1. Fix the **login** bug") == "Fix the login bug"
+
+
+@pytest.mark.parametrize("prompt", ["**a " * 20_000, "<!--PASTED_BLOCK " * 5_000, "a" * 1_000_000])
+def test_huge_line_is_titled_quickly(prompt):
+    started = time.perf_counter()
+    title_from_prompt(prompt)
+    assert time.perf_counter() - started < 1.0
+
+
+def test_non_latin_prompt_is_titled():
+    assert title_from_prompt("Почему падает деплой") == "Почему падает деплой"
 
 
 # --------------------------------------------------------------------------- #

@@ -30,6 +30,9 @@ CHAT_USER_COLUMN = "user_id"
 
 MAX_TITLE_LENGTH = 60
 MIN_TITLE_LENGTH = 3
+# Only the start of a line can reach the title. Capping it keeps a huge pasted
+# line from stalling the database write that titling runs inside.
+_SCAN_LIMIT = 500
 
 # Titles that mean "not named yet". Compared case-insensitively after trimming.
 PLACEHOLDER_TITLES = ("new chat", "untitled", "untitled chat", "new conversation")
@@ -51,18 +54,21 @@ _FILLER_WORDS = frozenset(
 
 _FENCED_BLOCK_RE = re.compile(r"```[^\n]*\n?(.*?)```", re.DOTALL)
 _UNCLOSED_FENCE_RE = re.compile(r"```[^\n]*\n?(.*)", re.DOTALL)
-_LEADING_MARKUP_RE = re.compile(r"^[\s#>*\-+•\d.)\]]+")
-_INLINE_MARKUP_RE = re.compile(r"[`*_~]+")
+# The composer wraps pasted text in these; the text between them is kept.
+_PASTE_MARKER_RE = re.compile(r"<!--/?PASTED_BLOCK[^<>]{0,100}-->")
+# Heading, quote and list markers only. A leading number, dot or star that is
+# part of the text ("404 error", ".env", "*.ts") stays.
+_LEADING_MARKUP_RE = re.compile(r"^\s*(?:(?:>+\s*|(?:#{1,6}|[-*+•]|\d+[.)])(?:\s+|$)))*")
+# Backticks, strikethrough and paired bold. Underscores and single stars are
+# left alone so identifiers ("get_setting", "__init__.py") survive.
+_CODE_MARKS_RE = re.compile(r"`+|~~")
+_BOLD_RE = re.compile(r"(?<![\w/])\*\*(?=[^\s/])(.+?)(?<=[^\s/])\*\*(?![\w/])")
 _WHITESPACE_RE = re.compile(r"\s+")
-_WORD_RE = re.compile(r"[a-z0-9']+")
+_WORD_RE = re.compile(r"[\w']+")
 
 
-def _first_nonblank_line(text: str) -> str:
-    for line in text.splitlines():
-        cleaned = _LEADING_MARKUP_RE.sub("", line).strip()
-        if cleaned:
-            return cleaned
-    return ""
+def _strip_inline(text: str) -> str:
+    return _BOLD_RE.sub(r"\1", _CODE_MARKS_RE.sub("", text))
 
 
 def _is_meaningful(text: str) -> bool:
@@ -93,7 +99,8 @@ def title_from_prompt(prompt: Optional[str], max_length: int = MAX_TITLE_LENGTH)
     Pure function with no I/O. Prose is preferred over fenced code; if the
     prompt is only code, the first non-empty code line is used.
     """
-    if not prompt or not prompt.strip():
+    prompt = _PASTE_MARKER_RE.sub("\n", prompt or "")
+    if not prompt.strip():
         return None
     if max_length < MIN_TITLE_LENGTH + 1:
         max_length = MIN_TITLE_LENGTH + 1
@@ -108,13 +115,13 @@ def title_from_prompt(prompt: Optional[str], max_length: int = MAX_TITLE_LENGTH)
     candidates = [prose] + code_blocks
     for source in candidates:
         for line in source.splitlines():
-            line = _LEADING_MARKUP_RE.sub("", line)
-            line = _INLINE_MARKUP_RE.sub("", line)
+            line = _LEADING_MARKUP_RE.sub("", line.strip()[:_SCAN_LIMIT])
+            line = _strip_inline(line)
             line = _WHITESPACE_RE.sub(" ", line).strip()
             if _is_meaningful(line):
                 return _truncate(line, max_length)
         # No single line qualified; try the whole chunk collapsed.
-        collapsed = _WHITESPACE_RE.sub(" ", _INLINE_MARKUP_RE.sub("", source)).strip()
+        collapsed = _WHITESPACE_RE.sub(" ", _strip_inline(source.strip()[:_SCAN_LIMIT])).strip()
         if _is_meaningful(collapsed):
             return _truncate(collapsed, max_length)
     return None

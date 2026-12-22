@@ -24,7 +24,7 @@ import Check from '@mui/icons-material/Check'
 import CloseFullscreen from '@mui/icons-material/CloseFullscreen'
 import KeyboardArrowDown from '@mui/icons-material/KeyboardArrowDown'
 import OpenInFull from '@mui/icons-material/OpenInFull'
-import { messageTitle, newPastedId, parsePastedBlocks, serializePastedBlocks, shouldPillPaste, stripPastedMarkers, pastedTotalChars, PASTE_WARN_CHARS, type PastedBlock } from '../lib/pastedBlocks'
+import { newPastedId, parsePastedBlocks, serializePastedBlocks, shouldPillPaste, stripPastedMarkers, pastedTotalChars, PASTE_WARN_CHARS, type PastedBlock } from '../lib/pastedBlocks'
 import {
   appendPickedElementsContext,
   PICKED_CTX_START,
@@ -2683,8 +2683,8 @@ export function ChatPanel() {
   const ensureSession = async (beforeActivate?: (id: string) => boolean) => {
     if (activeSessions) return activeSessions
     const inherited = sessions.find(s => s.id === activeSessions)?.repository_id
-    const title = beforeActivate ? 'New Chat' : input.slice(0, 40) || 'New Chat'
-    const s = await api.chat.createSession({ title, repository_id: inherited || undefined })
+    // The server names the chat from the first prompt, but only while it is still "New Chat".
+    const s = await api.chat.createSession({ title: 'New Chat', repository_id: inherited || undefined })
     const updated = await api.chat.getSessions()
     if (beforeActivate && !beforeActivate(s.id)) return ''
     setSessions(updated)
