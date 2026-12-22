@@ -1,6 +1,6 @@
 {
   "name": "surgicalai-desktop",
-  "version": "0.1.135",
+  "version": "0.1.136",
   "private": true,
   "type": "module",
   "main": "src/main.mjs",

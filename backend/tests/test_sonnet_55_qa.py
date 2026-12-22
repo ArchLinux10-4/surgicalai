@@ -1,4 +1,4 @@
-"""Claude Sonnet 5.5 is selectable and is the QA model; corrections stay on Sonnet 5.
+"""Claude Sonnet 5.5 is selectable and runs corrections; QA moved to 5.6.
 
 Source-level checks (no live API calls) plus behaviour checks on the small
 pipeline helpers that decide thinking / effort / tool_choice per model.
@@ -64,11 +64,10 @@ def test_sonnet_55_forced_tool_choice_is_downgraded():
     assert S55 in p._NO_FORCED_TOOL_CHOICE_MODELS
 
 
-def test_qa_call_sites_use_sonnet_55():
+def test_qa_call_sites_use_configured_roles():
     from services.model_roles import model_for
-    assert model_for("qa") == S55
-    assert model_for("qa_second_opinion") == S55
-    assert model_for("qa_integration") == S55
+    for role in ("qa", "qa_second_opinion", "qa_integration"):
+        assert model_for(role) == "claude-sonnet-5-6", role
     for name in ("run_qa_agent", "_run_qa_for_new_file", "run_qa_for_changes"):
         assert 'model_for("qa")' in _func_src(_PIPELINE, name), name
     assert 'model_for("qa_integration")' in _func_src(_TASK_RUNNER, "_run_integration_qa")
