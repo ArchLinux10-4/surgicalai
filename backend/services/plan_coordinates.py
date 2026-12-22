@@ -46,7 +46,8 @@ def check_draft(block, content, description):
         start, end = int(block['edit_start_line']) - 1, int(block['edit_end_line'])
         lines = content.splitlines(keepends=True)
         if (0 <= start < end <= len(lines) and
-                _plan_chain_splice_method(end-start, new, old, content) == 'line_splice'):
+                _plan_chain_splice_method(end-start, new, old, content,
+                                          old_block=''.join(lines[start:end])) == 'line_splice'):
             replacement = new + ('\n' if new and not new.endswith('\n') else '')
             preview = ''.join(lines[:start]) + replacement + ''.join(lines[end:])
     if preview is None and old and old in content:

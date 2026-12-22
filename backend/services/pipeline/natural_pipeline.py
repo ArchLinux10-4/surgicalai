@@ -148,6 +148,8 @@ from .plan_window import (
     compiler_context,
     compute_plan_execute_window,
     expand_plan_execute_window_for_declarations,
+    import_companion_op,
+    step_import_context,
     names_introduced_by_edit,
     window_text_without_names,
     parse_plan_followup_verdict,
@@ -603,6 +605,9 @@ def _build_single_edit_prompt(
     """
     import json as _json
 
+    # Follow-up passes apply by exact text only, so they are not offered add_imports.
+    _offer_imports = not anchored_only
+
     # Build symbol index for this file
     _symbol_in_index = False
     sym_index = ""
@@ -678,6 +683,7 @@ def _build_single_edit_prompt(
         + BUILD_BEST_PRACTICES
     )
 
+    _import_context = ""
     # For large files, show a focused window around the target symbol
     # instead of the full file content (prevents output truncation).
     if file_line_count > LARGE_FILE_WINDOW and symbol_map and hasattr(symbol_map, 'symbols'):
@@ -690,6 +696,8 @@ def _build_single_edit_prompt(
 
         if target_sym and diagnostic_view:
             file_display = diagnostic_view
+            if _offer_imports:
+                _import_context = step_import_context(filename, file_content, file_line_count)
         elif target_sym:
             # Session 3a6150e9: full-symbol dump of FilterSidebar (689L) /
             # MongoRecordManager (819L) caused truncated/duplicated bodies.
@@ -753,6 +761,8 @@ def _build_single_edit_prompt(
                     f"for the few lines that change; do NOT rewrite the whole component."
                 )
             file_display = "\n".join(window_parts)
+            if _offer_imports:
+                _import_context = step_import_context(filename, file_content, ws)
 
             _dlog("execute_task_windowed",
                   session_id=session_id, user_id=user_id,
@@ -830,6 +840,7 @@ def _build_single_edit_prompt(
             f"Change: {change_description}\n\n"
             f"User's original request: {user_request}\n\n"
             f"{sym_index}"
+            f"{_import_context}"
             f"⚠️ LARGE FILE ({file_line_count} lines) — showing focused window "
             f"with absolute line numbers.\n"
             + (
@@ -7847,7 +7858,8 @@ async def run_natural_pipeline_stream(
                         result_raw = None
                     if (_parsed and isinstance(_parsed.get("old_code"), str)
                             and _parsed["old_code"] == _parsed.get("new_code")
-                            and not (_parsed.get("file_level_anchor") and _parsed.get("file_level_insert"))):
+                            and not (_parsed.get("file_level_anchor") and _parsed.get("file_level_insert"))
+                            and not _parsed.get("add_imports")):
                         from services.plan_build_qa import QA_INCOMPLETE_PREFIX
                         _detail = str(_parsed.get("description") or "").strip()
                         if plan_run_id and not _serial_plan:
@@ -7948,7 +7960,8 @@ async def run_natural_pipeline_stream(
                                     if 0 <= _si < len(_c_lines) and _ei <= len(_c_lines) and _ei > _si:
                                         _span_lines = _ei - _si
                                         _chain_method = _plan_chain_splice_method(
-                                            _span_lines, _c_nc, _c_oc, p_content
+                                            _span_lines, _c_nc, _c_oc, p_content,
+                                            old_block="".join(_c_lines[_si:_ei]),
                                         )
                                         if _chain_method == "line_splice":
                                             _repl = _c_nc
@@ -8612,6 +8625,7 @@ async def run_natural_pipeline_stream(
         # apply and the rest silently conflict (the "N edits → 1 survives"
         # failure mode). Keyed by (filename, symbol.full_path).
         _symbol_accum: dict = {}        # key -> latest merged symbol code
+        _queued_imports: set = set()    # (file, name) added by add_imports this turn
         _resolved_by_symbol: dict = {}  # key -> the single resolved_edit entry
         # Raw (filename, symbol_name_as_submitted) pairs successfully resolved
         # so far, across ALL rounds. Used by the correction-round dedup filter
@@ -8752,6 +8766,13 @@ async def run_natural_pipeline_stream(
                     continue
 
                 file_content = file_content_lookup.get(filename, "")
+                _import_op = import_companion_op(
+                    filename, file_content, edit_data.pop("add_imports", None), _queued_imports)
+                if _import_op:
+                    edit_data["_extra_ops"] = [_import_op]
+                    _dlog("step_import_added", session_id=session_id, user_id=user_id,
+                          filename=filename, symbol=symbol_name,
+                          added=_import_op["replace"][len(_import_op["find"]):][:300])
                 smap, sf_entry = symbol_maps_by_name.get(filename, (None, None))
 
                 if not file_content:

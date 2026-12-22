@@ -575,6 +575,10 @@ def _clip_rejected(text: str) -> str:
     return "\n".join("   | " + line for line in body.splitlines())
 
 
+# Reason prefix _apply_snippet_by_lines returns when the size guard refuses.
+_CONTENT_LOSS = "line_splice_content_loss"
+
+
 def _build_symbol_correction(
     unresolved: list,
     symbol_maps_by_name: dict,
@@ -628,15 +632,22 @@ def _build_symbol_correction(
         # the symbol is missing.
         snippet_reason = item.get("_snippet_reason")
         if snippet_reason:
+            _lost = _CONTENT_LOSS in snippet_reason
             parts.append(
                 f"\n❌ Targeted edit on symbol '{bad_name}' in {filename} could not be applied: "
                 f"{snippet_reason}\n"
-                f"   Fix it by EITHER (in order of preference):\n"
-                f"   • BEST: use \"edit_start_line\" + \"edit_end_line\" (absolute file line numbers "
-                f"from the listing below) — zero whitespace issues, never fails; OR\n"
-                f"   • providing an \"old_code\" snippet copied verbatim (no line-number prefix) "
-                f"from the symbol below, that matches exactly one location, with its \"new_code\" replacement; OR\n"
-                f"   • emitting the COMPLETE symbol in \"new_code\" with no \"old_code\"."
+                + (
+                    "   The line range is much longer than new_code, so line numbers alone are refused.\n"
+                    "   Send \"old_code\" quoting the WHOLE block you are replacing, copied verbatim "
+                    "(no line-number prefix) from the symbol below, with its replacement in \"new_code\"."
+                    if _lost else
+                    "   Fix it by EITHER (in order of preference):\n"
+                    "   • BEST: use \"edit_start_line\" + \"edit_end_line\" (absolute file line numbers "
+                    "from the listing below); OR\n"
+                    "   • providing an \"old_code\" snippet copied verbatim (no line-number prefix) "
+                    "from the symbol below, that matches exactly one location, with its \"new_code\" replacement; OR\n"
+                    "   • emitting the COMPLETE symbol in \"new_code\" with no \"old_code\"."
+                )
             )
             # The retry runs in a fresh call that did not see the agent's tool
             # turns. Without the rejected edit it has to rebuild the code from
@@ -669,7 +680,12 @@ def _build_symbol_correction(
                     f"\n   ACTUAL current content of '{bad_name}' "
                     f"(line numbers are ABSOLUTE file lines — use them for edit_start_line/edit_end_line):\n{numbered}"
                 )
-                if len(_sc_lines) > 100:
+                if len(_sc_lines) > 100 and _lost:
+                    parts.append(
+                        f"\n   ✏️  TARGETED EDIT REQUIRED — this symbol is {len(_sc_lines)} lines."
+                        f" DO NOT re-emit the entire symbol and do not request a search."
+                    )
+                elif len(_sc_lines) > 100:
                     parts.append(
                         f"\n   ✏️  TARGETED EDIT REQUIRED — this symbol is {len(_sc_lines)} lines."
                         f" DO NOT re-emit the entire symbol.\n"
@@ -734,7 +750,14 @@ def _build_symbol_correction(
                 f"(L{cand.start_line}–{cand.end_line}):\n{numbered}{suffix}"
             )
 
-    if _all_refusals:
+    if _all_refusals and any(_CONTENT_LOSS in i["_snippet_reason"] for i in unresolved):
+        parts.append(
+            "\n\nReply now with the corrected <surgical_edit> block(s). Everything you need "
+            "is above. Do not ask the user to confirm and do not request tools: send the edit. "
+            "Where an edit was refused for content loss, old_code must quote every line "
+            "you are replacing."
+        )
+    elif _all_refusals:
         parts.append(
             "\n\nReply now with the corrected <surgical_edit> block(s). Everything you need "
             "is above. Do not ask the user to confirm and do not request tools: send the edit. "

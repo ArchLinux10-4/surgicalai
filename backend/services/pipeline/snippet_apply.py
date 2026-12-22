@@ -702,7 +702,44 @@ def _is_intentional_line_deletion(
     return _new_code_is_delete_residue(new_code)
 
 
-def _line_splice_would_lose_content(span_lines: int, new_code: str) -> bool:
+# A shorter replacement is still safe when it visibly is the same block: it
+# opens and closes on the same lines and leaves bracket nesting as it was.
+# Session d5a49d0b: GPT rewrote a 49-line JSX expression in 20-24 lines and the
+# 40% rule refused it on every attempt.
+ANCHORED_REWRITE_MAX_SPAN = 80
+ANCHORED_REWRITE_MIN_KEEP = 0.40
+_OMITTED_CODE_RE = re.compile(
+    r"^\s*(?:\.\.\.|…)\s*$"
+    r"|(?://|/\*|#|<!--).*(?:\.\.\.|…|\brest of\b|\bunchanged\b|\bexisting\b"
+    r"|\bsame as before\b|\bremains?\b|\bomitted\b|\bprevious code\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _is_anchored_rewrite(old_block: str, new_code: str) -> bool:
+    """True when ``new_code`` is a tighter rewrite of exactly ``old_block``."""
+    old = [ln.strip() for ln in (old_block or "").splitlines()]
+    new = [ln.strip() for ln in (new_code or "").splitlines()]
+    old_text = [ln for ln in old if ln]
+    new_text = [ln for ln in new if ln]
+    if not old_text or not new_text:
+        return False
+    if len(old) > ANCHORED_REWRITE_MAX_SPAN or len(new) < len(old) * ANCHORED_REWRITE_MIN_KEEP:
+        return False
+    if old_text[0] != new_text[0] or not any(c.isalnum() for c in old_text[0]):
+        return False
+    if old_text[-1] != new_text[-1]:
+        return False
+    if _OMITTED_CODE_RE.search(new_code):
+        return False
+    return all(
+        old_block.count(a) - old_block.count(b) == new_code.count(a) - new_code.count(b)
+        for a, b in (("(", ")"), ("[", "]"), ("{", "}"))
+    )
+
+
+def _line_splice_would_lose_content(span_lines: int, new_code: str,
+                                    old_block: Optional[str] = None) -> bool:
     """True when replacing ``span_lines`` with ``new_code`` would gut content.
 
     Delegates to ``_mw_window_content_loss`` (max_loss_ratio=0.40,
@@ -712,7 +749,9 @@ def _line_splice_would_lose_content(span_lines: int, new_code: str) -> bool:
     if _is_intentional_line_deletion(span_lines, new_code):
         return False
     new_lines = len((new_code or "").splitlines()) if new_code else 0
-    return _mw_window_content_loss(span_lines, new_lines)
+    if not _mw_window_content_loss(span_lines, new_lines):
+        return False
+    return not (old_block and _is_anchored_rewrite(old_block, new_code))
 
 
 def _plan_chain_splice_method(
@@ -720,11 +759,13 @@ def _plan_chain_splice_method(
     new_code: str,
     old_code: Optional[str],
     file_content: str,
+    old_block: Optional[str] = None,
 ) -> str:
     """Decide how plan_chain_update should apply a line-targeted edit.
 
     Returns one of:
-      * ``"line_splice"`` — span size is compatible with new_code
+      * ``"line_splice"`` — span size is compatible with new_code, or new_code
+        is an anchored rewrite of ``old_block`` and no old_code matches
       * ``"old_code_fallback"`` — span would lose content, but old_code matches
       * ``"refuse"`` — span would lose content and no usable old_code
 
@@ -735,6 +776,8 @@ def _plan_chain_splice_method(
         return "line_splice"
     if old_code and file_content and old_code in file_content:
         return "old_code_fallback"
+    if old_block and not _line_splice_would_lose_content(span_lines, new_code, old_block):
+        return "line_splice"
     return "refuse"
 
 
@@ -819,7 +862,8 @@ def _apply_snippet_by_lines(
     # Round9: bounded empty/comment-only deletes are intentional and
     # pass via _is_intentional_line_deletion inside the helper.
     span_lines = rel_end - rel_start + 1
-    if _line_splice_would_lose_content(span_lines, new_code):
+    old_block = "".join(lines[rel_start:rel_end + 1])
+    if _line_splice_would_lose_content(span_lines, new_code, old_block):
         new_lines = len((new_code or "").splitlines()) if new_code else 0
         _dlog(
             "line_splice_content_loss_rejected",
