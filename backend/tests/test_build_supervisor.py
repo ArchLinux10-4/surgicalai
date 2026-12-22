@@ -720,3 +720,34 @@ def test_safe_qa_adds_no_retry_and_still_shows_the_review(sup_env, monkeypatch):
     assert 'Combined review passed' in msgs[-1]
     assert "Checked 3 step(s) against the plan: 3 passed review, 0 incomplete." in msgs[0]
     assert 'not test results' in msgs[0]
+
+
+def test_unchanged_proposal_blocks_the_step_instead_of_failing_the_build(sup_env, monkeypatch):
+    """Log f6f979e0: an edit that left the file unchanged ended the whole Build as a fatal error."""
+    from services import build_supervisor as bs
+    from services.task_planner import list_tasks
+
+    sid, run_id = sup_env["sid"], sup_env["run_id"]
+    calls = []
+
+    async def _unchanged(**kwargs):
+        steps = kwargs.get("forced_edit_plan") or []
+        calls.append([s.get("symbol") for s in steps])
+        same = 'export const A = 1'
+        payload = {"changes_by_file": {"a.ts": {"filename": "a.ts", "changes": [_change("c1", "A", same, same)]}},
+                   "new_files": [], "skipped_changes": [], "summary": "s"}
+        yield f'data: {json.dumps({"type": "smart_result", "content": json.dumps(payload)})}\n\n'
+        yield 'data: {"type": "done", "content": ""}\n\n'
+
+    monkeypatch.setattr("services.pipeline.run_natural_pipeline_stream", _unchanged)
+
+    async def _run():
+        assert (await bs.start_build(sid, run_id, "u", user_request="build")).get("ok")
+        return await _collect(run_id)
+
+    chunks = asyncio.run(_run())
+    errors = [json.loads(c[6:]) for c in chunks if c.startswith("data: ") and '"type": "error"' in c]
+    assert not [e for e in errors if "unchanged proposal" in (e.get("content") or "")]
+    assert _readback(sid) == _source()  # nothing was written
+    states = {t["symbol"]: t["status"] for t in list_tasks(sid, run_id)}
+    assert states["A"] != "done"  # an unchanged edit never closes a step

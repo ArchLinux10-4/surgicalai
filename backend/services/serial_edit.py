@@ -110,7 +110,8 @@ def review_data(result, originals, request, steps, session_id='', visit_text=Non
         if not isinstance(before, str):  # Never let Apply fall back to disk.
             raise ValueError(f'Original text unavailable for {name}')
         applied = apply_changes_to_file(file_path=name, file_content=before,
-                                        changes=[SurgicalChange(**c) for c in group['changes']])
+                                        changes=[SurgicalChange(**c) for c in group['changes']],
+                                        session_id=session_id or '', source='serial_review')
         if applied.failed_changes or not isinstance(applied.modified_content, str):
             raise ValueError(f'Could not reproduce every proposed change in {name}')
         candidates[name] = applied.modified_content

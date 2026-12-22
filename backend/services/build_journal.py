@@ -9,6 +9,16 @@ import json
 from database import get_db_ctx
 
 
+def _log(event, **kwargs):
+    """Debug event (never raises, never carries journal contents or exception text)."""
+    try:
+        from debug_events import emit
+        emit(event, **kwargs)
+    except Exception as exc:
+        from services.log_safe import log_swallowed
+        log_swallowed("build_journal._log", exc)
+
+
 def _fingerprint(identity):
     if identity is None:
         raise RuntimeError('Build project identity unavailable')
@@ -82,12 +92,14 @@ def load(session_id, run_id, identity):
     if row['identity_hash'] != fingerprint:
         stored = snapshot.get('stable')
         if stored is not None and stored != _stable(identity):
+            _log('build_journal_identity_mismatch', session_id=session_id, run_id=run_id, recoverable=False)
             branch = snapshot.get('branch') or ''
             raise IdentityMismatch(
                 'Build project identity mismatch; cannot resume. This plan was started in a different '
                 'project folder or branch' + (f' ({branch})' if branch else '') + '. Switch back to it, '
                 'or start a new plan for the current project.')
         _validate(files, history)
+        _log('build_journal_identity_mismatch', session_id=session_id, run_id=run_id, recoverable=True)
         raise IdentityMismatch(
             'Build project identity mismatch; cannot resume', recoverable=True,
             files={path: tuple(pair) for path, pair in files.items()}, history=history,
@@ -121,7 +133,9 @@ def rebaseline(session_id, run_id, identity, stored_hash):
         except Exception:
             raise RuntimeError('Cannot save Build journal') from None
     if written != 1:
+        _log('build_journal_save_rejected', session_id=session_id, run_id=run_id, written=written)
         raise RuntimeError('Build project identity mismatch or session deleted')
+    _log('build_journal_rebaselined', session_id=session_id, run_id=run_id)
 
 
 def save(session_id, run_id, identity, files, history):
@@ -144,4 +158,7 @@ def save(session_id, run_id, identity, files, history):
         except Exception:
             raise RuntimeError('Cannot save Build journal') from None
     if written != 1:
+        _log('build_journal_save_rejected', session_id=session_id, run_id=run_id, written=written)
         raise RuntimeError('Build project identity mismatch or session deleted')
+    _log('build_journal_saved', session_id=session_id, run_id=run_id, files=len(files), history=len(history),
+         last_state=(history[-1].get('state') if history and isinstance(history[-1], dict) else ''))

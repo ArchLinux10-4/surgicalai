@@ -46,7 +46,8 @@ def _payload(request, steps, files, history):
     return text
 
 
-async def _ask(session_id, user_id, text):
+async def _ask(session_id, user_id, text, system=None):
+    system = system or _SYSTEM
     # Use the same roles, SDK metering, refusal handling and no-key fallback
     # as run_qa_agent, without its per-symbol clipping and prose salvage.
     from services.pipeline import qa
@@ -55,18 +56,24 @@ async def _ask(session_id, user_id, text):
         key = qa._get_anthropic_key(user_id)
     except ValueError:
         return await asyncio.to_thread(qa._openai_qa_json, qa._get_client(user_id),
-                                       _SYSTEM, text, session_id)
+                                       system, text, session_id)
     async with qa.AsyncAnthropic(api_key=key) as client:
         reply = await qa._safe_claude_call_refusal_fallback(
             client, model=qa.model_for("qa"), desired_text_tokens=8000,
-            system=_SYSTEM, messages=[{"role": "user", "content": text}],
+            system=system, messages=[{"role": "user", "content": text}],
         )
         if reply.stop_reason != "end_turn":
             raise ValueError("Final QA response did not finish")
         return "".join(block.text for block in reply.content if hasattr(block, "text"))
 
 
-def _issues(raw, files):
+def verified_files(history) -> set:
+    """Files whose steps were closed as already present (verified), with evidence in history."""
+    return {v.get("filename") for h in history or [] if isinstance(h, dict)
+            for v in h.get("verified") or [] if isinstance(v, dict) and v.get("filename")}
+
+
+def _issues(raw, files, extra=()):
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get("complete") is not True:
         raise ValueError("Incomplete review")
@@ -78,7 +85,7 @@ def _issues(raw, files):
     fields = ("filename", "symbol", "reason")
     result = []
     for row in issues:
-        if (not isinstance(row, dict) or row.get("filename") not in files
+        if (not isinstance(row, dict) or (row.get("filename") not in files and row.get("filename") not in extra)
                 or not all(isinstance(row.get(k), str) and row[k].strip() for k in fields)):
             raise ValueError("Invalid final QA finding")
         result.append({k: row[k] for k in fields})
@@ -92,7 +99,8 @@ async def review_build(session_id, user_id, request, steps, files, history) -> l
     for flag in ("qa_enabled", "plan_build_qa"):
         if str(get_setting(flag, "1")).strip().lower() not in ("1", "true", "yes", "on"):
             return []
-    if not files:
+    verified = verified_files(history)
+    if not files and not verified:
         raise RuntimeError("Final QA has no files to review.")
     text = await asyncio.to_thread(_payload, request, steps, files, history)
     ctx = get_usage_context()
@@ -103,6 +111,6 @@ async def review_build(session_id, user_id, request, steps, files, history) -> l
     except Exception as exc:
         raise RuntimeError("Final QA was unavailable or did not finish.") from exc
     try:
-        return _issues(raw, files)
+        return _issues(raw, files, extra=verified)
     except (TypeError, ValueError) as exc:
         raise RuntimeError("Final QA returned an invalid or incomplete review.") from exc

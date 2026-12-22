@@ -45,6 +45,14 @@ def _sanitize_client_data(data) -> dict:
     return out
 
 
+def _writer_stats() -> dict:
+    try:
+        import debug_events
+        return debug_events.stats()
+    except Exception:
+        return {}
+
+
 def _require_admin(request: Request):
     """Require actual admin role — not just 'any logged-in user'."""
     if not getattr(request.state, "is_admin", False):
@@ -121,6 +129,7 @@ async def get_pipeline_log(
     last: int = Query(500, ge=1, le=5000),
     session_id: Optional[str] = Query(None),
     user_id: Optional[str] = Query(None),
+    include_debug: bool = Query(False),
 ):
     """Return the last `last` log events from the database, optionally filtered."""
     _require_admin(request)
@@ -136,6 +145,11 @@ async def get_pipeline_log(
             if user_id:
                 conditions.append("user_id = ?")
                 params.append(str(user_id))
+            if not include_debug:
+                from services.log_policy import noise_clause
+                _nc, _np = noise_clause()
+                conditions.append(_nc)
+                params.extend(_np)
 
             where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
 
@@ -162,6 +176,7 @@ async def get_pipeline_log(
             "total": total,
             "filtered": total,
             "returned": len(events),
+            "writer": _writer_stats(),
         })
     except Exception as e:
         _dlog("debug_get_pipeline_log_failed", session_id=session_id, user_id=user_id, error=str(e))
@@ -174,6 +189,7 @@ async def download_pipeline_log(
     session_id: Optional[str] = Query(None),
     user_id: Optional[str] = Query(None),
     token: Optional[str] = Query(None),
+    include_debug: bool = Query(False),
 ):
     """Download the log as JSONL from the database. Supports session_id/user_id filters.
     Also accepts ?token= for browser direct-link access without Authorization header.
@@ -200,14 +216,32 @@ async def download_pipeline_log(
             if user_id:
                 conditions.append("user_id = ?")
                 params.append(str(user_id))
-
+            base_where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
+            base_params = list(params)
+            excluded = 0
+            if not include_debug:
+                from services.log_policy import noise_clause
+                _nc, _np = noise_clause()
+                conditions.append(_nc)
+                params = params + _np
             where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
             rows = conn.execute(
                 f"SELECT data FROM debug_events{where} ORDER BY created_at ASC", params
             ).fetchall()
+            if not include_debug:
+                _all = conn.execute(f"SELECT COUNT(*) AS c FROM debug_events{base_where}", base_params).fetchone()
+                excluded = max(0, int(_all["c"]) - len(rows))
 
         lines = [row["data"] for row in rows]
-        content = "\n".join(lines)
+        meta = json.dumps({
+            "event": "export_meta",
+            "generated_at": __import__("datetime").datetime.utcnow().isoformat() + "Z",
+            "filters": {"session_id": session_id or "", "user_id": str(user_id or ""), "include_debug": include_debug},
+            "event_count": len(lines),
+            "debug_excluded": excluded,
+            "writer": _writer_stats(),
+        })
+        content = "\n".join([meta] + lines)
 
         fname = f"surgical_debug{'_' + session_id[:8] if session_id else ''}{'_u' + str(user_id) if user_id else ''}.jsonl"
         return Response(

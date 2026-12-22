@@ -1,4 +1,5 @@
 import React from 'react'
+import { clientLog } from '../lib/clientLog'
 
 type State = { error: Error | null }
 
@@ -11,6 +12,7 @@ export class AppErrorBoundary extends React.Component<{ children: React.ReactNod
 
   componentDidCatch(error: Error) {
     const message = String(error?.message || error)
+    clientLog('app_error_boundary', { message: message.slice(0, 200) })
     globalThis.surgicalDesktop?.bootFailed?.(message)
   }
 

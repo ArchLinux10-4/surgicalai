@@ -285,6 +285,9 @@ def create_tasks(session_id: str, run_id: str, tasks: list) -> list:
         conn.commit()
     finally:
         conn.close()
+    if any(c["source"] == "plan" for c in created):
+        _dlog("plan_tasks_created", session_id=session_id, run_id=run_id, count=len(created),
+              steps=[f"{c['filename']}::{c['symbol']}" for c in created][:30])
     return created
 
 
@@ -297,7 +300,12 @@ def update_task(task_id: str, **fields):
         return
     sets.append("updated_at = CURRENT_TIMESTAMP")
     conn = get_db()
+    before = None
     try:
+        before = conn.execute(
+            "SELECT session_id, run_id, source, filename, symbol, status, verdict FROM agent_tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
         conn.execute(
             f"UPDATE agent_tasks SET {', '.join(sets)} WHERE id = ?",
             (*vals, task_id),
@@ -305,6 +313,13 @@ def update_task(task_id: str, **fields):
         conn.commit()
     finally:
         conn.close()
+    # The step ledger decides what Edit believes is done; every change to it is logged.
+    if before and (before["source"] or "") == "plan":
+        _dlog("plan_task_transition", session_id=before["session_id"], run_id=before["run_id"],
+              task_id=task_id, filename=before["filename"], symbol=before["symbol"],
+              from_status=before["status"], to_status=fields.get("status", before["status"]),
+              from_verdict=before["verdict"], to_verdict=fields.get("verdict", before["verdict"]),
+              summary=str(fields.get("result_summary") or "")[:160])
 
 
 def list_tasks(session_id: str, run_id: str = None) -> list:
@@ -339,6 +354,8 @@ def list_tasks(session_id: str, run_id: str = None) -> list:
             for r in result:
                 if r["id"] in stale_ids:
                     r["status"] = "cancelled"
+            _dlog("plan_task_auto_cancelled", session_id=session_id, run_id=run_id or "", count=len(stale_ids),
+                  task_ids=stale_ids[:20])
         return result
     finally:
         conn.close()

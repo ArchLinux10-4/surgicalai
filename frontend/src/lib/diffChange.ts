@@ -6,6 +6,8 @@
  * every visible card already said "All applied".
  */
 
+const EMPTY_IDS: Set<string> = new Set()
+
 export function isRealDiffChange(c: { diff?: string } | null | undefined): boolean {
   if (!c?.diff) return false
   const lines = c.diff.split('\n')
@@ -91,10 +93,13 @@ export function splitPendingChanges(
   changes: any[] | null | undefined,
   appliedIds: Set<string>,
   sessionId: string,
+  resolvedIds: Set<string> = EMPTY_IDS,
 ): { clean: any[]; flagged: any[] } {
   const real = (changes || []).filter((c: any) => c?.id && isRealDiffChange(c))
+  // Resolved on the server (skipped, dismissed, superseded or already in the file) is closed, not pending.
   const pending = real.filter((c: any) =>
     !appliedIds.has(c.id)
+    && !resolvedIds.has(c.id)
     && !isLocallySkipped(sessionId, c.id),
   )
   const clean = pending.filter((c: any) => c?.qa_result?.verdict !== 'blocked')

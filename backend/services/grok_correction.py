@@ -66,6 +66,7 @@ to ``database._dlog`` (the ``from database import _dlog`` convention used by
 ``backend/routers/settings.py``), so no code path here can ever be unlogged.
 """
 
+from services.plan_step_outcome import STEP_OUTCOME_RULES
 import asyncio
 import json as _json
 import time
@@ -550,7 +551,7 @@ async def execute_single_edit_grok(
         from services.best_practices import BUILD_BEST_PRACTICES
 
         focused_system = (
-            "You are SurgicalAI. Produce exactly ONE <surgical_edit> block for the requested change.\n\n"
+            "You are SurgicalAI. Produce exactly ONE <surgical_edit> block for the requested change.\n\n" + STEP_OUTCOME_RULES + "\n"
             "Rules:\n"
             "- For large files: use edit_start_line/edit_end_line (absolute line numbers shown in context)\n"
             "- For small symbols you can see entirely: include the COMPLETE edited symbol in new_code\n"

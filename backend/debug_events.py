@@ -74,6 +74,43 @@ _BATCH_MAX = 100
 _BATCH_WAIT_S = 0.25
 _log_queue: _queue.Queue = _queue.Queue(maxsize=_QUEUE_MAX)
 
+# Writer health. Before this, a full queue, a failed insert and an
+# unserializable record all lost events with no trace in the export.
+_stats = {"dropped_full": 0, "failed_batches": 0, "failed_rows": 0, "last_error": ""}
+_HEALTH_EVERY_S = 60.0
+_RETRY_DELAY_S = 0.2
+
+
+def stats() -> dict:
+    """Copy of the writer counters plus the current queue depth."""
+    out = dict(_stats)
+    out["queue_depth"] = _log_queue.qsize()
+    return out
+
+
+def _insert_records(records: list, lines: list) -> None:
+    from database import get_db_ctx
+    with get_db_ctx() as conn:
+        for record, line in zip(records, lines):
+            if not line:
+                continue
+            conn.execute(
+                "INSERT INTO debug_events (id, event, session_id, user_id, data, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    str(_uuid.uuid4()),
+                    str(record.get("event") or ""),
+                    str(record.get("session_id") or ""),
+                    str(record.get("user_id") or ""),
+                    line.strip(),
+                    str(record.get("ts") or ""),
+                ),
+            )
+        if _rnd.random() < 0.02:
+            cutoff = (_dt.datetime.utcnow() - _dt.timedelta(days=_DLOG_EXPIRE_DAYS)).isoformat()
+            conn.execute("DELETE FROM debug_events WHERE created_at < ?", (cutoff,))
+        conn.commit()
+
 
 def _write_batch(records: list) -> None:
     """Insert one batch in a single transaction and append the same lines to /tmp."""
@@ -85,37 +122,37 @@ def _write_batch(records: list) -> None:
             lines.append(_json.dumps(record, default=str) + "\n")
         except Exception:
             lines.append("")
+            _stats["failed_rows"] += 1
     _state.in_progress = True
     try:
         try:
-            from database import get_db_ctx
-            with get_db_ctx() as conn:
-                for record, line in zip(records, lines):
-                    if not line:
-                        continue
-                    conn.execute(
-                        "INSERT INTO debug_events (id, event, session_id, user_id, data, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
-                        (
-                            str(_uuid.uuid4()),
-                            str(record.get("event") or ""),
-                            str(record.get("session_id") or ""),
-                            str(record.get("user_id") or ""),
-                            line.strip(),
-                            str(record.get("ts") or ""),
-                        ),
-                    )
-                if _rnd.random() < 0.02:
-                    cutoff = (_dt.datetime.utcnow() - _dt.timedelta(days=_DLOG_EXPIRE_DAYS)).isoformat()
-                    conn.execute("DELETE FROM debug_events WHERE created_at < ?", (cutoff,))
-                conn.commit()
-        except Exception:
-            pass
+            try:
+                _insert_records(records, lines)
+            except Exception:
+                _time.sleep(_RETRY_DELAY_S)
+                _insert_records(records, lines)
+        except Exception as exc:
+            _stats["failed_batches"] += 1
+            _stats["last_error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
     finally:
         _state.in_progress = False
     for line in lines:
         if line:
             _write_tmp_line(line)
+
+
+_health_state = {"at": 0.0, "sig": (0, 0, 0)}
+
+
+def _maybe_emit_health() -> None:
+    """One health event per minute, and only when a counter changed."""
+    now = _time.monotonic()
+    sig = (_stats["dropped_full"], _stats["failed_batches"], _stats["failed_rows"])
+    if sig == _health_state["sig"] or now - _health_state["at"] < _HEALTH_EVERY_S:
+        return
+    _health_state["at"] = now
+    _health_state["sig"] = sig
+    emit("debug_events_health", **stats())
 
 
 def _log_worker() -> None:
@@ -133,6 +170,7 @@ def _log_worker() -> None:
                 break
         try:
             _write_batch(batch)
+            _maybe_emit_health()
         except Exception:
             pass
         finally:
@@ -162,8 +200,20 @@ def emit(event: str, **kwargs) -> None:
     """
     try:
         ts = _dt.datetime.utcnow().isoformat() + "Z"
-        record = {"ts": ts, "event": event, "session_id": str(kwargs.get("session_id", "") or ""),
-                  "user_id": str(kwargs.get("user_id", "") or ""), **kwargs}
+        # Fall back to the request context so events logged without an explicit
+        # id still reach a per-session export (424 of 1,547 call sites pass none).
+        # An explicit non-empty id always wins and an empty one never blanks a
+        # context value. Read here, in the caller's context, not in the writer thread.
+        try:
+            from services.usage_context import get_usage_context
+            ctx = get_usage_context()
+        except Exception:
+            ctx = None
+        sid = str(kwargs.get("session_id") or (ctx.session_id if ctx else "") or "")
+        uid = str(kwargs.get("user_id") or (ctx.user_id if ctx else "") or "")
+        record = {"ts": ts, "event": event, **kwargs, "session_id": sid, "user_id": uid}
+        if ctx and ctx.turn_id:
+            record.setdefault("turn_id", ctx.turn_id)
         line = _json.dumps(record, default=str) + "\n"
         if _emitting():
             _write_tmp_line(line)
@@ -171,6 +221,7 @@ def emit(event: str, **kwargs) -> None:
         try:
             _log_queue.put_nowait(record)
         except _queue.Full:
+            _stats["dropped_full"] += 1
             _write_tmp_line(line)
     except Exception:
         pass

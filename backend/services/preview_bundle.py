@@ -202,6 +202,11 @@ def _collect_specifiers(code: str) -> List[str]:
     return specs
 
 
+def collect_specifiers(code: str) -> List[str]:
+    """Every import specifier written in ``code`` (public alias, used by preflight)."""
+    return _collect_specifiers(code)
+
+
 class FileIndex:
     """Case-insensitive index of session files by normalised posix path."""
 

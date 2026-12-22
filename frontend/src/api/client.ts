@@ -392,6 +392,8 @@ export const apiClient = {
 }
 
 // Settings
+export interface ResolvedChange { id: string; state: 'skipped' | 'dismissed' | 'superseded' | 'already_applied'; by: string; reason: string }
+
 export const api = {
   settings: {
     get: () => request<any>('/settings'),
@@ -769,7 +771,15 @@ export const api = {
     unmarkApplied: (sessionId: string, changeId: string) =>
       request<any>(`/surgical/applied/${sessionId}/${encodeURIComponent(changeId)}`, { method: 'DELETE' }),
     getApplied: (sessionId: string) =>
-      request<{ applied_ids: string[] }>(`/surgical/applied/${sessionId}`),
+      request<{ applied_ids: string[]; resolved?: ResolvedChange[] }>(`/surgical/applied/${sessionId}`),
+    setResolution: (sessionId: string, changeId: string, state: 'skipped' | 'dismissed', reason = '') =>
+      request<any>(`/surgical/resolutions/${sessionId}/${encodeURIComponent(changeId)}`, { method: 'POST', body: JSON.stringify({ state, reason }) }),
+    changeProof: (sessionId: string, changeId: string) =>
+      request<{ proven: boolean; state?: string; reason: string }>(`/surgical/proof/${sessionId}/${encodeURIComponent(changeId)}`),
+    resolveByProof: (sessionId: string, changeId: string) =>
+      request<{ ok: boolean; state: string }>(`/surgical/resolve/${sessionId}/${encodeURIComponent(changeId)}`, { method: 'POST' }),
+    clearResolution: (sessionId: string, changeId: string) =>
+      request<any>(`/surgical/resolutions/${sessionId}/${encodeURIComponent(changeId)}`, { method: 'DELETE' }),
   },
   git: {
     releaseReview: (sessionId: string, data: {branch: string; source: string; title: string; body: string; paths: string[]; request_id: string; answer_id: string}) =>
@@ -831,7 +841,7 @@ export const api = {
     },
 
     smart: (
-      data: { session_id: string; message: string; file_ids?: string[]; mode?: 'edit' | 'ask' | 'plan' | 'agent'; force_tasks?: boolean; enable_web_research?: boolean; qa_retry?: boolean },
+      data: { session_id: string; message: string; file_ids?: string[]; mode?: 'edit' | 'ask' | 'plan' | 'agent'; force_tasks?: boolean; enable_web_research?: boolean; qa_retry?: boolean; answer_to?: { decisionId: string; runId?: string } },
       onProgress: (msg: string) => void,
       onToken: (token: string) => void,
       onResult: (result: any) => void,
@@ -1275,7 +1285,7 @@ export const api = {
           chunk.type === 'plan_unchanged' || chunk.type === 'plan_locked' ||
           chunk.type === 'plan_coverage' || chunk.type === 'plan_missing' ||
           chunk.type === 'plan_status' || chunk.type === 'plan_failed' || chunk.type === 'plan_step' ||
-          chunk.type === 'plan_step_result' || chunk.type === 'build_paused' ||
+          chunk.type === 'plan_step_result' || chunk.type === 'build_paused' || chunk.type === 'plan_questions' ||
           chunk.type === 'build_deferred' || chunk.type === 'build_segment' ||
           chunk.type === 'build_message'
         ) onPlan?.(chunk)

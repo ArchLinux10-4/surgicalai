@@ -32,6 +32,27 @@ from services.edit_composition import (
     merge_companion_ops as _merge_companion_ops,
 )
 from services.symbol_label import resolve_symbol_for_edit as _resolve_symbol_for_edit
+from services import correction_snapshot as _correction_snapshot
+from services.change_overlap import collapse_contained
+from services.log_safe import exc_fields, log_swallowed
+
+
+def _sys_exc():
+    import sys
+    return sys.exc_info()[1]
+
+from services.project_files import project_file_oracle as _project_file_oracle
+from services.plan_step_outcome import parse_step_outcome as _parse_step_outcome, STEP_OUTCOME_RULES
+from services.plan_step_outcome import UNVERIFIED_NOOP_REASON, VERIFIED_EXISTING_REASON
+from services.step_evidence import (
+    excerpts_for_review as _excerpts_for_review,
+    identity_outcome as _identity_outcome,
+    verify_existing as _verify_existing,
+)
+from services.change_operations import (
+    build_operations as _build_operations,
+    sentinel_dropped as _sentinel_dropped,
+)
 from services.grok_agent_tools import (
     StreamedToolCallAccumulator as _GrokToolCallAccumulator,
     aiter_sync as _grok_aiter_sync,
@@ -209,6 +230,25 @@ async def _qa_heal_correction_call(aclient, *, arch_model: str, user_id: str,
     (thinking, effort); the fallback helpers take only model, system and
     messages.
     """
+    started = time.monotonic()
+    provider = "claude" if aclient is not None else ("grok" if _is_grok_model(arch_model) else "gpt")
+    try:
+        msg = await _qa_heal_correction_call_inner(
+            aclient, arch_model=arch_model, user_id=user_id, session_id=session_id, **claude_kwargs)
+    except Exception as exc:
+        _dlog("heal_call_failed", session_id=session_id, user_id=user_id, provider=provider,
+              model=claude_kwargs.get("model"), elapsed_ms=int((time.monotonic() - started) * 1000),
+              **exc_fields(exc))
+        raise
+    from services.heal_reply import describe_reply
+    _dlog("heal_call_done", session_id=session_id, user_id=user_id,
+          elapsed_ms=int((time.monotonic() - started) * 1000),
+          **describe_reply(msg, provider=provider, model=str(claude_kwargs.get("model") or "")))
+    return msg
+
+
+async def _qa_heal_correction_call_inner(aclient, *, arch_model: str, user_id: str,
+                                         session_id: str, **claude_kwargs):
     if aclient is not None:
         return await _stream_and_collect(aclient, **claude_kwargs)
     common = dict(
@@ -627,7 +667,7 @@ def _build_single_edit_prompt(
             "or edit_start_line + edit_end_line)\n"
         )
     focused_system = (
-        "You are SurgicalAI. Produce exactly ONE <surgical_edit> block for the requested change.\n\n"
+        "You are SurgicalAI. Produce exactly ONE <surgical_edit> block for the requested change.\n\n" + STEP_OUTCOME_RULES + "\n"
         "Rules:\n"
         + _edit_form_rules
         + "- Match original indentation exactly\n"
@@ -1998,6 +2038,31 @@ async def run_natural_pipeline_stream(
                 error=str(_dg_err)[:200],
             )
 
+        # ── Edit-turn questions (kill switch: edit_questions) ──────────────
+        # Not for Build main-loop prompts or agent tasks; the Build worker has its own path.
+        _edit_q_on = False
+        try:
+            from services.plan_questions import edit_questions_system_block
+            _edit_q_block = edit_questions_system_block(
+                session_id, plan_build=bool(plan_run_id or forced_edit_plan), agent_task=bool(is_agent_task))
+            if _edit_q_block:
+                system_prompt.append({"type": "text", "text": _edit_q_block})
+                _edit_q_on = True
+        except Exception as _eq_err:
+            from services.log_safe import log_swallowed
+            log_swallowed("natural_pipeline.edit_questions_block", _eq_err, session_id=session_id)
+
+        # ── Change ledger: what is applied, pending or flagged on the user's screen ──
+        try:
+            from services.change_ledger import ledger_system_block
+            _ledger_block = ledger_system_block(
+                session_id, plan_build=bool(plan_run_id or forced_edit_plan), agent_task=bool(is_agent_task))
+            if _ledger_block:
+                system_prompt.append({"type": "text", "text": _ledger_block})
+                _dlog("change_ledger_injected", session_id=session_id, user_id=user_id, chars=len(_ledger_block))
+        except Exception as _cl_err:
+            log_swallowed("natural_pipeline.change_ledger", _cl_err, session_id=session_id)
+
         # ── GitHub natural-chat tag (flag-gated, per-user) ─────────────────
         # Only active when github_context_tools_enabled=true AND the GitHub
         # App is configured AND this user has a linked installation. When
@@ -2236,6 +2301,26 @@ async def run_natural_pipeline_stream(
                 _dlog("natural_deploy_watch_setup_error", session_id=session_id, user_id=user_id,
                       error=str(_dw_nat_err)[:200])
 
+        # resolve_change: offered only while a flagged change is open on the user's screen, so
+        # every other Edit turn keeps today's prompt and stop sequences byte for byte.
+        _resolve_tools = False
+        _resolve_guidance = ""
+        if (not str(arch_model or "").startswith("ollama") and session_id
+                and not is_agent_task and not (plan_run_id or forced_edit_plan)):
+            try:
+                from services.change_ledger import session_has_open_flagged as _has_open_flagged
+                from services.change_resolve import spec_text as _rc_text
+                _resolve_tools = bool(_has_open_flagged(session_id))
+                if _resolve_tools:
+                    TAG_DEFS["resolve_change"] = {"open": "<resolve_change>", "close": "</resolve_change>"}
+                    if not _native_edit_tools:
+                        _resolve_guidance = "\n" + _rc_text("tag") + "\n"
+            except Exception as _rc_err:
+                _resolve_tools = False
+                _resolve_guidance = ""
+                TAG_DEFS.pop("resolve_change", None)
+                log_swallowed("natural_pipeline.resolve_change_setup", _rc_err, session_id=session_id)
+
         # ── screenshot_app: picture of SurgicalAI UI (hosted-safe). ──
         _screenshot_app_tools = False
         _screenshot_app_guidance = ""
@@ -2462,6 +2547,7 @@ async def run_natural_pipeline_stream(
                     browser_note=_browser_note or "",
                     screenshot_app_enabled=_screenshot_app_tools,
                     deploy_watch_enabled=_deploy_watch_tools,
+                    resolve_enabled=_resolve_tools,
                     dlog=_dlog, session_id=session_id, user_id=user_id)
                 _gpt_system_text += _grok_sys_suffix
                 _dlog("natural_native_system_suffix_appended",
@@ -2740,7 +2826,7 @@ async def run_natural_pipeline_stream(
         # freely use every stop tag. GPT's API only accepts the first four
         # (_agent_stop_seqs[:4] below). "preview" is last, so GPT captures it
         # in the stream parser instead of via a stop sequence, same as aws.
-        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent", "app_capture", "deploy_watch"]
+        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent", "app_capture", "deploy_watch", "resolve_change"]
         _agent_stop_seqs = (
             [TAG_DEFS[t]["close"] for t in _stop_tag_order if t in TAG_DEFS]
             if _tag_stop_enabled else []
@@ -2784,6 +2870,8 @@ async def run_natural_pipeline_stream(
                 return ("process", (_block or "").strip())
             if _kind == "deploy_watch":
                 return ("deploy_watch", (_block or "").strip())
+            if _kind == "resolve_change":
+                return ("resolve_change", (_block or "").strip())
             if _kind == "browser_agent":
                 from services.browser_agent.grammar import parse_body as _ba_parse
                 return ("browser_agent", _ba_parse(_block))
@@ -2844,6 +2932,8 @@ async def run_natural_pipeline_stream(
             _AGENT_INSTRUCTION += _browser_agent_guidance
         if _deploy_watch_guidance:
             _AGENT_INSTRUCTION += _deploy_watch_guidance
+        if _resolve_guidance:
+            _AGENT_INSTRUCTION += _resolve_guidance
         if _screenshot_app_guidance:
             _AGENT_INSTRUCTION += _screenshot_app_guidance
         if _sheet_guidance:
@@ -2870,6 +2960,7 @@ async def run_natural_pipeline_stream(
                 browser_note=_browser_note or "",
                 screenshot_app_enabled=_screenshot_app_tools,
                 deploy_watch_enabled=_deploy_watch_tools,
+                resolve_enabled=_resolve_tools,
                 dlog=_dlog, session_id=session_id, user_id=user_id)
 
         # smart_stream sets this flag only for Edit; execute_task also opts in
@@ -3709,6 +3800,7 @@ async def run_natural_pipeline_stream(
                         browser_agent_enabled=_browser_agent_tools,
                         screenshot_app_enabled=_screenshot_app_tools,
                         deploy_watch_enabled=_deploy_watch_tools,
+                        resolve_enabled=_resolve_tools,
                         diagram_enabled=not _wants_edit,
                         dlog=_dlog, session_id=session_id, user_id=user_id)
                     _gpt_call_kwargs["tools"] = _grok_tools
@@ -5289,6 +5381,20 @@ async def run_natural_pipeline_stream(
                     _dispatch_end(True, _proc_note)
                     continue
 
+                if _kind == "resolve_change":
+                    from services.change_resolve import run_tool_call as _rc_run
+                    from services.tool_footer import tool_footer as _tool_footer
+                    _rc_note, _rc_done = _rc_run(session_id or "", _data, _dlog)
+                    if _rc_done:
+                        yield sse({"type": "change_resolved", "change_id": _rc_done["change_id"],
+                                   "state": _rc_done["state"]})
+                    current_messages = current_messages + [
+                        {"role": "assistant", "content": _assistant_echo},
+                        {"role": "user", "content": _tool_footer("resolve_change", _rc_note)},
+                    ]
+                    _dispatch_end(bool(_rc_done), _rc_note)
+                    continue
+
                 if _kind == "deploy_watch":
                     from services.deploy_watch.runner import resolve_deploy_watch_call as _resolve_deploy
                     _dw_body = _data if isinstance(_data, str) else str(_data or "")
@@ -5958,6 +6064,19 @@ async def run_natural_pipeline_stream(
 
             # ── No tool requested — the turn either produced edits or is terminal ──
             _has_edits_or_plan = (_new_edits > 0 or edit_plan_data is not None)
+            if _edit_q_on and full_response.strip():
+                # A question reply ends the turn before any "write the edit" nudge.
+                from services.plan_questions import parse_plan_questions, edit_questions_allowed
+                _pq = parse_plan_questions(full_response)
+                if _pq and _has_edits_or_plan:
+                    _dlog("edit_questions_ignored", session_id=session_id, user_id=user_id,
+                          turn=_turn, questions=len(_pq), edits=_new_edits)
+                elif _pq and edit_questions_allowed(session_id):
+                    yield sse({"type": "plan_questions", "questions": _pq, "origin": "edit"})
+                    _dlog("edit_questions_emitted", session_id=session_id, user_id=user_id,
+                          turn=_turn, questions=len(_pq),
+                          question_head=[q["question"][:80] for q in _pq])
+                    break
             _turn_produced = (
                 bool(full_response.strip()) or _has_edits_or_plan or _diagram_turn
             )
@@ -6185,6 +6304,7 @@ async def run_natural_pipeline_stream(
                             symbol_maps_by_name,
                             dict(file_content_lookup_stream),
                             _preflight_baseline,
+                            _project_file_oracle(session_id),
                         ),
                         timeout=12,
                     )
@@ -6203,6 +6323,11 @@ async def run_natural_pipeline_stream(
                         session_id=session_id, user_id=user_id, turn=_turn,
                         mode=_preflight_mode, action=_pf_decision["action"],
                         problems=_pf_decision["problems"],
+                        problem_list=[
+                            {k: p.get(k) for k in ("filename", "check", "message", "line")}
+                            for p in ((_pf_report or {}).get("problems") or [])[:20]
+                        ],
+                        advisories=((_pf_report or {}).get("advisories") or [])[:10],
                         elapsed_ms=(_pf_report or {}).get("elapsed_ms"),
                         rounds=_preflight_rounds,
                         skipped=len((_pf_report or {}).get("skipped") or []),
@@ -6541,6 +6666,7 @@ async def run_natural_pipeline_stream(
 
         # Initialize skipped_changes early — truncation detection may append to it
         skipped_changes_struct: list = []
+        _verified_existing_rows: list = []  # steps proven to already exist (Build only)
 
         # ── Truncation detection + auto-retry ────────────────────────────
         if _last_stop_reason == "max_tokens":
@@ -7066,7 +7192,8 @@ async def run_natural_pipeline_stream(
                             _serial.inspect_draft, name, edit_blocks_raw[_ei:], new_file_blocks_raw[_ni:],
                             symbol_maps_by_name, {name: _visit_original} if _visit_original is not None else {},
                             file_content_lookup_stream.get(name))
-                    except Exception:
+                    except Exception as _draft_exc:
+                        log_swallowed("natural_pipeline.inspect_draft", _draft_exc, filename=name)
                         patch, issue, failed = '', f'{name}: provisional check unavailable', False
                     if name in _revisited and not failed and (
                             not patch or not all('_chain_seq' in (_serial.parse_edit_block(raw) or {}) for raw in edit_blocks_raw[_ei:])
@@ -7079,6 +7206,9 @@ async def run_natural_pipeline_stream(
                         issue = skipped_changes_struct[_draft_start[-1]].get('reason') or 'Repair failed.'
                         failed = True
                     if failed:
+                        _dlog("serial_draft_rejected", session_id=session_id, user_id=user_id, filename=name,
+                              issue=str(issue)[:300], will_retry=bool(allow_retry and not _retry_issue),
+                              retry_issue_set=bool(_retry_issue))
                         # Roll back this entire file, including chained anchors,
                         # bookkeeping and stale skip notices, but not call counts.
                         for rows, offset in zip(_draft_lists, _draft_start):
@@ -7623,8 +7753,35 @@ async def run_natural_pipeline_stream(
                     # Normalize before live completion, checkpoints, chaining and
                     # QA. An explicit no-op is not a completed plan step.
                     _raw_edit = _edit_task.result()
-                    result_raw = _followup_raw_to_json(_raw_edit)
-                    _blocked_reason = "QA found the step incomplete: Focused edit call produced no valid edit block"
+                    _verified_claim = None
+                    _asked = None
+                    # Only a supervised Build can confirm a claim (the supervisor reviews the excerpts).
+                    _outcome = _parse_step_outcome(_raw_edit) if (plan_run_id and segment_budget_s is not None) else None
+                    if _outcome and _outcome["kind"] == "already_satisfied":
+                        result_raw = None
+                        _blocked_reason = UNVERIFIED_NOOP_REASON + ": the reply gave no usable evidence."
+                        _proof = _verify_existing(_outcome, plan_item.get("description") or "", p_content)
+                        _dlog("plan_step_already_satisfied_claim", session_id=session_id, user_id=user_id,
+                              filename=p_filename, symbol=p_symbol, ok=_proof["ok"],
+                              reason=_proof["reason"], requirements=len(_outcome["requirements"]))
+                        if _proof["ok"]:
+                            _verified_claim = {
+                                "filename": p_filename, "symbol": p_symbol,
+                                "description": _outcome.get("description") or "",
+                                "evidence": _proof["evidence"],
+                                "excerpts": _excerpts_for_review(_proof["evidence"], p_content),
+                            }
+                        else:
+                            _blocked_reason = f"{UNVERIFIED_NOOP_REASON}: {_proof['reason']}"
+                    elif _outcome and _outcome["kind"] == "questions":
+                        # The worker cannot decide this step from the code and the plan: no edit
+                        # this attempt, ask the user, and stop the step loop (the supervisor pauses).
+                        result_raw = None
+                        _asked = _outcome
+                        _blocked_reason = "Waiting for your answer"
+                    else:
+                        result_raw = _followup_raw_to_json(_raw_edit)
+                        _blocked_reason = "QA found the step incomplete: Focused edit call produced no valid edit block"
                     # The editor may answer "this needs several separate edits" and write
                     # none (session 7ece0955). Split the step into single-place edits
                     # instead of reporting it as unwritable; the rest chain below.
@@ -7693,10 +7850,26 @@ async def run_natural_pipeline_stream(
                             and not (_parsed.get("file_level_anchor") and _parsed.get("file_level_insert"))):
                         from services.plan_build_qa import QA_INCOMPLETE_PREFIX
                         _detail = str(_parsed.get("description") or "").strip()
-                        _blocked_reason = (
-                            f"{QA_INCOMPLETE_PREFIX}: The edit returned identical old_code and new_code."
-                            + (f" {_detail[:500]}" if _detail else "")
-                        )
+                        if plan_run_id and not _serial_plan:
+                            # Build: an unchanged block proves nothing by itself. It counts only
+                            # when its quote is in the file and the step is a single requirement.
+                            _proof = _verify_existing(
+                                _identity_outcome(_parsed), plan_item.get("description") or "", p_content)
+                            if _proof["ok"] and segment_budget_s is not None:
+                                _verified_claim = {
+                                    "filename": p_filename, "symbol": p_symbol, "description": _detail[:500],
+                                    "evidence": _proof["evidence"],
+                                    "excerpts": _excerpts_for_review(_proof["evidence"], p_content),
+                                }
+                            _blocked_reason = (
+                                f"{UNVERIFIED_NOOP_REASON}: {_proof['reason'] or 'unchanged block'}."
+                                + (f" {_detail[:500]}" if _detail else "")
+                            )
+                        else:
+                            _blocked_reason = (
+                                f"{QA_INCOMPLETE_PREFIX}: The edit returned identical old_code and new_code."
+                                + (f" {_detail[:500]}" if _detail else "")
+                            )
                         result_raw = None
                         _dlog("plan_execute_noop", session_id=session_id, user_id=user_id,
                               filename=p_filename, symbol=p_symbol, reason=_blocked_reason)
@@ -7942,6 +8115,43 @@ async def run_natural_pipeline_stream(
                                 _plan_unapplied_parts.append({
                                     "filename": p_filename, "symbol": p_symbol, "part": _part,
                                 })
+                    elif _asked is not None:
+                        yield sse({"type": "plan_questions", "questions": _asked["questions"], "origin": "build",
+                                   "step": {"filename": p_filename, "symbol": p_symbol, "plan_idx": plan_idx}})
+                        _dlog("build_step_questions_emitted", session_id=session_id, user_id=user_id,
+                              filename=p_filename, symbol=p_symbol, questions=len(_asked["questions"]),
+                              question_head=[q["question"][:80] for q in _asked["questions"]])
+                        try:
+                            for _x in _step_discard("waiting for your answer", _step_stream, plan_idx):
+                                yield _x
+                        except Exception:
+                            log_swallowed("natural_pipeline.verified_step_events", _sys_exc(), filename=p_filename)
+                        break
+                    elif _verified_claim is not None:
+                        _verified_existing_rows.append(_verified_claim)
+                        _plan_answered_steps.append({"filename": p_filename, "symbol": p_symbol})
+                        _dlog("plan_step_verified_existing", session_id=session_id, user_id=user_id,
+                              filename=p_filename, symbol=p_symbol,
+                              requirements=len(_verified_claim["evidence"]))
+                        yield sse({"type": "progress",
+                                   "content": f"{p_symbol} is already present in {p_filename} (quotes checked)"})
+                        try:
+                            for _x in _step_discard("already present (verified)", _step_stream, plan_idx):
+                                yield _x
+                        except Exception:
+                            log_swallowed("natural_pipeline.verified_step_events", _sys_exc(), filename=p_filename)
+                        _ev = _plan_step_event(p_filename, p_symbol, "done", VERIFIED_EXISTING_REASON)
+                        if _ev:
+                            yield _ev
+                        try:
+                            _bs = _build_step(plan_idx, "done", "edit", VERIFIED_EXISTING_REASON)
+                            if _bs:
+                                yield _bs
+                        except Exception:
+                            log_swallowed("natural_pipeline.verified_step_events", _sys_exc(), filename=p_filename)
+                        _adv = _advance_plan_step_event()
+                        if _adv:
+                            yield _adv
                     else:
                         if _serial_plan:
                             _missing_draft = _blocked_reason
@@ -8181,7 +8391,7 @@ async def run_natural_pipeline_stream(
                   skipped_details=skipped_changes_struct[:10],
                   credit_paused=_credit_pause_emitted)
             # If plan tasks ran but all failed, report the errors to the user
-            if skipped_changes_struct:
+            if skipped_changes_struct or _verified_existing_rows:
                 from services.plan_artifact import plain_skip_reason as _plain_skip
                 _sk_detail = "\n".join(
                     f"• **{s.get('symbol', '?')}** in `{s.get('filename', '?')}`: {s.get('reason', 'unknown')}"
@@ -8206,12 +8416,18 @@ async def run_natural_pipeline_stream(
                     _fail_msg = "\n".join(f"• {line}" for line in _lines)
                     _fail_summary = _lines[0] if len(_lines) == 1 else "Some steps still need work"
                     _fail_reason = ""
+                    if _verified_existing_rows and not skipped_changes_struct:
+                        _fail_summary = f"{len(_verified_existing_rows)} step(s) already present (verified)"
+                        _fail_msg = "\n".join(
+                            f"• {r['symbol']} in {r['filename']}: {VERIFIED_EXISTING_REASON}"
+                            for r in _verified_existing_rows[:10])
                 _fail_result = {
                     "intent": "edit",
                     "summary": _fail_summary,
                     "reasoning": _fail_reason,
                     "risks": [],
                     "skipped_changes": skipped_changes_struct,
+                    "verified_existing": _verified_existing_rows,
                     "failed_steps": [] if _credit_pause_emitted else [
                         {
                             "filename": s.get("filename") or "",
@@ -8308,6 +8524,7 @@ async def run_natural_pipeline_stream(
                 file_content_lookup[_pre_fname] = _pre_content
 
         changes_by_file: dict = {}
+        _composed_src: dict = {}  # filename -> text the file's changes were built from
         all_qa_risks: list = []
         summary_parts: list = []
 
@@ -10640,6 +10857,10 @@ async def run_natural_pipeline_stream(
                 "reason": "composition_mismatch",
             })
 
+        # A change whose span and code a sibling already contains is a duplicate card.
+        resolved_edits[:] = collapse_contained(
+            resolved_edits, _dlog, session_id=session_id, user_id=user_id)
+
         # ── Build SurgicalChange objects with parallel QA ────────────────────
         # Run all QA checks concurrently (asyncio.gather) so 2 changes take the
         # same time as 1. Send SSE keepalive pings every 20 s so Railway/Vercel
@@ -10917,7 +11138,7 @@ async def run_natural_pipeline_stream(
                     "diff": cs.get("diff") or "",
                     "description": cs.get("description") or "",
                     "confidence": None,
-                    "operations": [{"find": _sym.code, "replace": cs["new_code"]}] + list(cs.get("_extra_ops") or []),
+                    "operations": _build_operations(_sym.code, cs["new_code"], cs.get("_extra_ops"))[0],
                     "applied": False,
                     "qa_result": None,
                 })
@@ -10927,6 +11148,7 @@ async def run_natural_pipeline_stream(
                 "reasoning": "",
                 "risks": [],
                 "skipped_changes": skipped_changes_struct,
+                "verified_existing": _verified_existing_rows,
                 "changes_by_file": _pending_files,
                 "new_files": [],
                 "natural_text": "",
@@ -10940,7 +11162,10 @@ async def run_natural_pipeline_stream(
                        "content": json.dumps(_pending_result)})
             _diff_first_sent = True
             for _cs in change_shells:
-                _early_card_code[_cs["change_id"]] = (_cs.get("new_code") or "", _cs.get("diff") or "")
+                _early_card_code[_cs["change_id"]] = (
+                    _cs.get("new_code") or "", _cs.get("diff") or "",
+                    _build_operations(_cs["symbol"].code, _cs.get("new_code") or "", _cs.get("_extra_ops"))[0],
+                )
             for _cs in change_shells:
                 yield sse({"type": "qa_progress", "change_id": _cs["change_id"],
                            "phase": "running", "model": model_for("qa"),
@@ -11227,7 +11452,7 @@ async def run_natural_pipeline_stream(
                     "new_code": cs["new_code"],
                     "original_code": cs["symbol"].code,
                     "symbol": cs["symbol"],
-                    "operations": [{"find": cs["symbol"].code, "replace": cs["new_code"]}] + list(cs.get("_extra_ops") or []),
+                    "operations": _build_operations(cs["symbol"].code, cs["new_code"], cs.get("_extra_ops"))[0],
                     "applied": False,
                 })()))
             composed, applied_idxs = await asyncio.to_thread(
@@ -11557,6 +11782,7 @@ async def run_natural_pipeline_stream(
                     "new_code": change_shells[_bi]["new_code"],
                     "diff": change_shells[_bi]["diff"],
                     "qa_result": copy.deepcopy(qa_results[_bi]),
+                    "full": _correction_snapshot.capture(change_shells[_bi], qa_results[_bi]),
                 }
                 for _bi in blocked_indices
             }
@@ -13768,7 +13994,8 @@ async def run_natural_pipeline_stream(
                           window_start_line=_mw_ws1,
                           window_end_line=_mw_we1,
                           model=_mw_correction_model)
-                    _mw_detail = ("Retrying rejected region: " + _mw_retry_reason
+                    _mw_detail = ("Retrying this region, the last reply was not one complete edit: "
+                                  + _mw_retry_reason
                                   if _mw_retry_reason else "Repairing region · not written")
                     yield _mw_progress(_mw_detail)
                     yield sse({"type": "progress",
@@ -14182,6 +14409,11 @@ async def run_natural_pipeline_stream(
 
                         _mw_retry_reason = ""
                     except WindowRejected as _mw_exc:
+                        from services.heal_reply import classify_heal_reply as _classify_heal
+                        _dlog("heal_window_rejected", session_id=session_id, user_id=user_id,
+                              retry_round=_qa_retry_round, idx=_mw_idx, window_idx=_mw_wi,
+                              reason=str(_mw_exc)[:200], will_retry=not _mw_retry_reason,
+                              reply_class=_classify_heal(_mw_text or ""), where="heal_window")
                         _mw_last_reject_reason[_mw_idx] = str(_mw_exc)
                         if not _mw_retry_reason:
                             # Keep earlier splices private; retry just this window.
@@ -14495,9 +14727,7 @@ async def run_natural_pipeline_stream(
                     for _ri in _ridxs:
                         if _ri in fixed_indices and _ri in _pre_round_snapshot:
                             _snap = _pre_round_snapshot[_ri]
-                            change_shells[_ri]["new_code"] = _snap["new_code"]
-                            change_shells[_ri]["diff"] = _snap["diff"]
-                            qa_results[_ri] = _snap["qa_result"]
+                            qa_results[_ri] = _correction_snapshot.restore(change_shells[_ri], _snap["full"])
                             qa_results[_ri]["regression_detected"] = True
                             _rolled_back.append(_ri)
                             if _ri in _correction_history and _correction_history[_ri]:
@@ -14575,9 +14805,7 @@ async def run_natural_pipeline_stream(
                 if not (_score_regressed or _verdict_regressed):
                     continue
                 _snap = _pre_round_snapshot[_qri]
-                change_shells[_qri]["new_code"] = _snap["new_code"]
-                change_shells[_qri]["diff"] = _snap["diff"]
-                qa_results[_qri] = _snap["qa_result"]
+                qa_results[_qri] = _correction_snapshot.restore(change_shells[_qri], _snap["full"])
                 qa_results[_qri]["regression_detected"] = True
                 qa_results[_qri]["qa_score_regression_detected"] = True
                 if _qri in _correction_history and _correction_history[_qri]:
@@ -14835,6 +15063,36 @@ async def run_natural_pipeline_stream(
                           ],
                           user_id=user_id)
 
+        # ── Composed recheck: an LLM-only block caused by a sibling's missing text ──
+        # QA judges each change before its file-level companions exist (log bd721882:
+        # "CHAT_USER_COLUMN is not defined", defined by a sibling in the same batch).
+        # One recheck per eligible change, with the siblings' BEFORE/AFTER text.
+        if _qa_enabled and not _skip_llm_qa and not _plan_build and len(change_shells) > 1:
+            async def _recheck_qa(_cs, _sibling_text):
+                return await run_qa_agent(
+                    original_code=_cs["qa_original_content"],
+                    new_code=_cs["new_code"],
+                    change_description=(
+                        _cs["description"] + "\n\n" + _cs["_x_note"]
+                        if _cs.get("_x_note") else _cs["description"]
+                    ),
+                    new_logic=_cs["description"],
+                    symbol_path=_cs["symbol"].name,
+                    filename=_cs["filename"],
+                    other_files_context=_qa_other_context,
+                    session_id=session_id or "",
+                    user_id=user_id,
+                    architect_risks=all_qa_risks,
+                    targeted_context=_cs["targeted_ctx"],
+                    qa_feedback=None,
+                    same_run_context=(_cs["same_run"] or "") + "\n\nOther changes in this file, with their text:\n" + _sibling_text,
+                    user_request=user_request,
+                )
+            from services.qa_recheck import recheck_composed as _recheck_composed
+            await _recheck_composed(
+                change_shells, qa_results, run_qa=_recheck_qa, dlog=_dlog,
+                session_id=session_id, user_id=user_id)
+
         # ── Heal outcome: one line per change that QA flagged ─────────────────
         # Answers "what did the reviewer say, did the builder get it, did the
         # re-review agree?" without reading the whole trace.
@@ -15004,6 +15262,12 @@ async def run_natural_pipeline_stream(
                   verdict=_gv,
                   score=_gs,
                   user_id=user_id)
+            _final_ops, _dropped_ops = _build_operations(symbol.code, cs["new_code"], cs.get("_extra_ops"))
+            _sentinel_gone = bool(_dropped_ops) and _sentinel_dropped(_dropped_ops, symbol.code, cs["new_code"])
+            if _dropped_ops:
+                _dlog("change_operations_merged", session_id=session_id, user_id=user_id,
+                      filename=filename, symbol=symbol.name, dropped=len(_dropped_ops),
+                      sentinel_dropped=_sentinel_gone)
             change = SurgicalChange(
                 id=cs.get("change_id") or str(uuid.uuid4()),
                 symbol=symbol,
@@ -15017,11 +15281,28 @@ async def run_natural_pipeline_stream(
                 # Companion file-level ops (e.g. import-line fixes from the
                 # correction loop) ride along after the sentinel symbol op;
                 # apply_change applies them to the same file in the same apply.
-                operations=[{"find": symbol.code, "replace": cs["new_code"]}]
-                           + list(cs.get("_extra_ops") or []),
+                operations=_final_ops,
                 target_element=cs["_tgt"],
                 replacement=cs["_repl"],
             )
+
+            # Dry-run the change against the text it was built from. Only the
+            # proven contradictory class is blocked; anything else is logged.
+            try:
+                from services.emit_simulation import simulate_emit, block_for_conflict
+                _sim = simulate_emit(change, filename, cs.get("file_content"), session_id=session_id)
+                if not _sim.get("ok"):
+                    _dlog("emit_apply_simulation_failed", session_id=session_id, user_id=user_id,
+                          filename=filename, symbol=symbol.name, atomic=_sim.get("atomic"), where="emit_simulation",
+                          reason=_sim.get("reason"), ops=len(_final_ops))
+                    if _sim.get("atomic"):
+                        block_for_conflict(change)
+                elif _sentinel_gone and _sim.get("after"):
+                    # The companion replaced the original edit: show what applies.
+                    change.diff = _make_diff(cs["file_content"], _sim["after"], symbol.name) or change.diff
+            except Exception as _sim_exc:
+                from services.log_safe import log_swallowed
+                log_swallowed("natural_pipeline.emit_simulation", _sim_exc, filename=filename)
 
             if filename not in changes_by_file:
                 # ── file_id is load-bearing ──────────────────────────────
@@ -15067,6 +15348,24 @@ async def run_natural_pipeline_stream(
                 _plan_lint_texts[filename] = _lint_text
             changes_by_file[filename]["changes"].append(_dumped)
             summary_parts.append(cs["description"] or f"Updated {symbol.name} in {filename}")
+            _composed_src.setdefault(filename, cs.get("file_content"))
+
+        # Changes that each apply alone can still conflict with each other. Apply each file's
+        # changes together, as Apply All will, and block only the first change that breaks.
+        for _cf_name, _cf_entry in changes_by_file.items():
+            try:
+                from services.emit_simulation import simulate_emit_all, block_for_conflict
+                _cf_objs = [SurgicalChange(**c) for c in _cf_entry["changes"]]
+                _cf = simulate_emit_all(_cf_objs, _cf_name, _composed_src.get(_cf_name), session_id=session_id)
+                if not _cf.get("ok"):
+                    _bad = _cf_objs[_cf["failing_index"]]
+                    block_for_conflict(_bad)
+                    _cf_entry["changes"][_cf["failing_index"]]["qa_result"] = _bad.qa_result.model_dump()
+                    _dlog("emit_apply_simulation_failed", session_id=session_id, user_id=user_id,
+                          filename=_cf_name, symbol=_bad.symbol.name, atomic=True, where="emit_composed",
+                          reason=_cf.get("reason"), change_id=_cf.get("failing_id"))
+            except Exception as _cf_exc:
+                log_swallowed("natural_pipeline.emit_composed", _cf_exc, filename=_cf_name)
 
         # ── Process new file blocks ───────────────────────────────────────
         new_files: list = []
@@ -15295,7 +15594,8 @@ async def run_natural_pipeline_stream(
         result = {
             "intent": intent,
             "summary": (
-                f"Built {_step_done} of {_step_done + len(_still)} steps across {_file_n} files"
+                f"Built {_step_done} of {_step_done + len(_still) + len(_verified_existing_rows)} steps across {_file_n} files"
+                + (f" ({len(_verified_existing_rows)} already present)" if _verified_existing_rows else "")
                 + (
                     f"; {len(_plan_unapplied_parts)} part(s) of a step were not applied"
                     if _plan_unapplied_parts else ""
@@ -15306,6 +15606,8 @@ async def run_natural_pipeline_stream(
             "reasoning": "" if _plan_build else "Changes from natural conversation",
             "risks": [] if _plan_build else all_qa_risks,
             "skipped_changes": skipped_changes_struct,
+            "verified_existing": _verified_existing_rows,
+            "qa_autofix_rounds": _qa_auto_fix_rounds if _qa_diff_first else None,
             "changes_by_file": changes_by_file,
             "new_files": new_files,
             "natural_text": "" if _plan_build else _display_text,
@@ -15358,6 +15660,9 @@ async def run_natural_pipeline_stream(
                 _qa_enabled, lambda: PIPELINE_DEADLINE_S - _pipeline_elapsed(), session_id, _visit_text)
             result['edit_review'] = {'verdict': _verdict, 'summary': _summary,
                                      'focused_attempts': _focused_attempts}
+            _dlog("serial_review_verdict", session_id=session_id, user_id=user_id, verdict=_verdict,
+                  summary=str(_summary)[:400], focused_attempts=dict(_focused_attempts or {}),
+                  files=sorted(result.get("changes_by_file") or {})[:20])
             _note = f"\n\n**Combined review ({_verdict}):** {_summary}"
             _note += '\n\nFocused edit attempts: ' + ', '.join(
                 f'`{name}`: {count}' for name, count in _focused_attempts.items()) + '.'
@@ -15401,7 +15706,8 @@ async def run_natural_pipeline_stream(
                 # message do not keep the pre-heal version.
                 _early = _early_card_code.get(_qa_change.get("id") or "")
                 if _diff_first_sent and _early is not None and (
-                        (_qa_change.get("new_code") or "", _qa_change.get("diff") or "") != _early):
+                        (_qa_change.get("new_code") or "", _qa_change.get("diff") or "",
+                         _qa_change.get("operations") or []) != _early):
                     _note["healed_change"] = {
                         k: _qa_change.get(k)
                         for k in ("new_code", "diff", "operations", "target_element",

@@ -107,6 +107,7 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
                     changes=surgical,
                     change_ids=None,
                     file_content=file_content,
+                    session_id=session_id, source="build_apply",
                 )
             except Exception as exc:
                 for ch in surgical:
@@ -156,6 +157,7 @@ def apply_segment_result(session_id: str, parsed: dict, label: str = "Build segm
                                     changes=surgical,
                                     change_ids=None,
                                     file_content=row2.get("content") or "",
+                                    session_id=session_id, source="build_apply",
                                 )
                                 ok2, fail2 = _account_result(result2, surgical, fn)
                                 # Drop the provisional failure list for this file's
