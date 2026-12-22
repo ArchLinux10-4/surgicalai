@@ -15,6 +15,7 @@ import { LinearPanel } from './LinearPanel'
 import { VercelPanel } from './VercelPanel'
 import { RailwayPanel } from './RailwayPanel'
 import { AwsTerminalPanel } from './AwsTerminalPanel'
+import { useDeployActivity } from '../hooks/useDeployActivity'
 import { useThemeStore } from '../stores/themeStore'
 import { Add, Chat, CloudOff, Close, Code, CreateNewFolder, DarkMode, Delete, Description, Download, Edit, FileUpload, FolderOpen, GitHub, KeyboardArrowDown, KeyboardArrowLeft, KeyboardArrowRight, LightMode, Logout, MoreHoriz, Palette, Psychology, Public, PushPin, Search, Settings } from '@mui/icons-material';
 import FolderOutlined from '@mui/icons-material/FolderOutlined'
@@ -1339,6 +1340,7 @@ export function Sidebar() {
     settings, setBrowserOpen, browserOpen,
   } = useAppStore()
   const deployRail = useAppStore(s => s.deployRail)
+  const deployActive = useAppStore(s => s.deployActive)
   const { theme, toggleTheme } = useThemeStore()
   const { user, logout } = useAuthStore()
 
@@ -1357,6 +1359,7 @@ export function Sidebar() {
   // cloud APIs by design — rather than let those panels spin/error against a
   // network that isn't there, disable them proactively with a clear message.
   const offlineModeActive = !!settings?.ollama_enabled
+  useDeployActivity(!offlineModeActive)
   const CLOUD_ONLY_TABS: TabId[] = ['vercel', 'aws', 'railway']
   // Same is_hosted signal that already gates Import Folder (session file
   // panel) — a Chrome CDP connection can only ever reach localhost, so this
@@ -1488,7 +1491,7 @@ export function Sidebar() {
           const badge = id === 'files' && fileCount > 0 ? fileCount : null
           const disabledOffline = offlineModeActive && CLOUD_ONLY_TABS.includes(id)
           const railPhase =
-            (id === 'vercel' || id === 'railway') ? deployRail[id] : undefined
+            (id === 'vercel' || id === 'railway') ? (deployRail[id] ?? (deployActive[id] ? 'building' : undefined)) : undefined
           const title = disabledOffline
             ? `${tooltip} — unavailable in Offline Mode`
             : railPhase === 'building'

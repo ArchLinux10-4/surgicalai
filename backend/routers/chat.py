@@ -14,6 +14,7 @@ from services.pipeline import (
     run_chat, run_chat_stream, _dlog, _clean_history_content, HISTORY_WINDOW,
 )
 from services.folder_refresh import folder_turn
+from services.log_safe import exc_fields
 from services.session_auth import (
     require_session_access_from_request,
     require_credit_pause_access,
@@ -2125,6 +2126,8 @@ async def smart_stream(req: dict, request: Request):
     _dlog("smart_stream_accepted", session_id=session_id, user_id=current_user_id,
           mode=mode, msg_len=len(message or ""), client_gap_ms=_client_gap)
 
+    typed_message = message  # before the model-only hints added below
+
     def _load_turn_context():
         """Load this turn off the event loop so a large history cannot stall the next Send."""
         nonlocal message
@@ -2202,6 +2205,20 @@ async def smart_stream(req: dict, request: Request):
         _dlog("compaction_check", session_id=session_id,
               history_tokens=_history_tokens, budget=HISTORY_TOKEN_BUDGET,
               msg_count=_history_count, needs_compaction=needs_compaction)
+
+        # Name a still-untitled chat once the message is committed. A separate
+        # transaction, because a failed statement on Postgres rolls back all of
+        # the open one, which would drop the message just saved. It runs before
+        # the response starts, so stopping the stream cannot skip it. DB only:
+        # no network or model call.
+        try:
+            from services.chat_titles import name_session_from_prompt
+            with get_db_ctx() as conn:
+                name_session_from_prompt(conn, session_id, typed_message, current_user_id)
+                conn.commit()
+        except Exception as e:
+            _dlog("chat_title_failed", session_id=session_id, user_id=current_user_id,
+                  error=str(e)[:200], **exc_fields(e))
 
         return {
             "message": message,

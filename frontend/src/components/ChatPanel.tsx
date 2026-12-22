@@ -24,7 +24,7 @@ import Check from '@mui/icons-material/Check'
 import CloseFullscreen from '@mui/icons-material/CloseFullscreen'
 import KeyboardArrowDown from '@mui/icons-material/KeyboardArrowDown'
 import OpenInFull from '@mui/icons-material/OpenInFull'
-import { messageTitle, newPastedId, parsePastedBlocks, serializePastedBlocks, shouldPillPaste, stripPastedMarkers, pastedTotalChars, PASTE_WARN_CHARS, type PastedBlock } from '../lib/pastedBlocks'
+import { newPastedId, parsePastedBlocks, serializePastedBlocks, shouldPillPaste, stripPastedMarkers, pastedTotalChars, PASTE_WARN_CHARS, type PastedBlock } from '../lib/pastedBlocks'
 import {
   appendPickedElementsContext,
   PICKED_CTX_START,
@@ -2013,9 +2013,18 @@ export function ChatPanel() {
         length: messageText.length,
       }, sessionId)
     }
+    // The server names the chat when it saves the first prompt, before the
+    // response starts, so the first SSE event of a turn is enough to pick it up.
+    let sessionListRefreshed = false
+    const refreshSessionsOnFirstEvent = () => {
+      if (sessionListRefreshed) return
+      sessionListRefreshed = true
+      api.chat.getSessions().then(setSessions).catch(() => {})
+    }
     const ctrl = api.stream.smart(
       { session_id: sessionId, message: messageText, file_ids: sessionFiles.map(f => f.id), mode: _sendMode, force_tasks: _sendMode === 'agent', enable_web_research: _sendWebResearch, qa_retry: _isQaRetry, ...(_answerTo ? { answer_to: _answerTo } : {}) },
       (progress) => {
+        refreshSessionsOnFirstEvent()
         setSessionStreamProgress(sessionId, progress)
         if (useAppStore.getState().activeSessions !== sessionId) return
         setProgressHistory(prev => {
@@ -2027,7 +2036,7 @@ export function ChatPanel() {
           return prev
         })
       },
-      (token) => { accumulated += token; queueStreamingText(sessionId, accumulated) },
+      (token) => { refreshSessionsOnFirstEvent(); accumulated += token; queueStreamingText(sessionId, accumulated) },
       (result) => {
         clearStaleFileRequest(sessionId)
         // Diff-first ships the edit before the check finishes. Saving that
@@ -2674,8 +2683,8 @@ export function ChatPanel() {
   const ensureSession = async (beforeActivate?: (id: string) => boolean) => {
     if (activeSessions) return activeSessions
     const inherited = sessions.find(s => s.id === activeSessions)?.repository_id
-    const title = beforeActivate ? 'New Chat' : input.slice(0, 40) || 'New Chat'
-    const s = await api.chat.createSession({ title, repository_id: inherited || undefined })
+    // The server names the chat from the first prompt, but only while it is still "New Chat".
+    const s = await api.chat.createSession({ title: 'New Chat', repository_id: inherited || undefined })
     const updated = await api.chat.getSessions()
     if (beforeActivate && !beforeActivate(s.id)) return ''
     setSessions(updated)
@@ -2921,9 +2930,7 @@ export function ChatPanel() {
   // override is given, so it never clobbers whatever the user was mid-typing.
   const launchFresh = useCallback((sid: string, text: string, isFirst = false) => {
     const autoNameSession = () => {
-      api.chat.renameSession(sid, messageTitle(text))
-        .then(() => api.chat.getSessions().then(setSessions).catch(() => {}))
-        .catch(() => {})
+      api.chat.getSessions().then(setSessions).catch(() => {})
     }
     addMessage({
       id: Date.now().toString(),

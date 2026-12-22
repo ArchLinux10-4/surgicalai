@@ -135,6 +135,7 @@ def project_summary(project: dict, live: Optional[dict] = None) -> dict:
         "latest_state": src.get("state") or src.get("readyState"),
         "latest_url": src.get("url"),
         "latest_created": created,
+        "latest_is_live": live is not None,
     }
 
 

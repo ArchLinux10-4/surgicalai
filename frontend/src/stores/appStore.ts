@@ -370,6 +370,9 @@ interface AppState {
     phase: 'building' | 'error' | null,
   ) => void
   clearDeployRail: (targets?: Array<'vercel' | 'railway'>) => void
+  // Polled deploy activity (useDeployActivity) → rail dot fallback when deployRail has nothing.
+  deployActive: { vercel?: boolean; railway?: boolean }
+  setDeployActive: (target: 'vercel' | 'railway', active: boolean) => void
   composerAppend: { id: string; text: string } | null
   appendToComposer: (text: string) => void
 
@@ -972,6 +975,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     for (const t of targets) delete next[t]
     return { deployRail: next }
   }),
+  deployActive: {},
+  setDeployActive: (target, active) => set((s) => (
+    !!s.deployActive[target] === active
+      ? s
+      : { deployActive: { ...s.deployActive, [target]: active } }
+  )),
   composerAppend: null,
   appendToComposer: (text) => set({ composerAppend: { id: `${Date.now()}-${Math.random()}`, text } }),
 
