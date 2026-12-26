@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 MAX_SEARCHES = 5
 MAX_FAILURES = 2
 MAX_QUERY_CHARS = 300
-MAX_RESULT_CHARS = 6000
+MAX_RESULT_CHARS = 40_000
 MAX_SOURCES = 8
 TIMEOUT_S = 45
 def _default_search_model() -> str:
@@ -418,7 +418,8 @@ def format_result(query: str, result: Optional[dict], nonce: Optional[str] = Non
     else:
         answer_room = room - len(source_block)
         if len(answer) > answer_room:
-            answer = answer[:answer_room]
+            note = "\n[INCOMPLETE: the answer was cut here. Search a narrower question for the rest.]"
+            answer = answer[:max(0, answer_room - len(note))] + note
         body = answer + source_block
     return prefix + body + suffix
 

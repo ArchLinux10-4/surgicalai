@@ -38,6 +38,8 @@ def _resolve_chat_key(user_id: str, key_type: str) -> str:
                 _dlog("api_key_decrypt_failed", user_id=user_id, key_type=key_type)
     return ""
 
+from services.model_context import fit
+
 router = APIRouter()
 
 
@@ -1065,7 +1067,7 @@ def send_message(req: ChatRequest, request: Request):
         for pin in pinned_rows:
             try:
                 with open(pin["file_path"], 'r', encoding='utf-8', errors='ignore') as f:
-                    content = f.read()[:3000]
+                    content = fit(f.read(), label=pin["file_path"], budget=60_000, recover="")
                 pinned_context.append({"label": pin["label"], "file_path": pin["file_path"], "content": content})
             except Exception:
                 pass
@@ -1146,7 +1148,7 @@ async def stream_message(req: ChatRequest, request: Request):
         for pin in pinned_rows:
             try:
                 with open(pin["file_path"], 'r', encoding='utf-8', errors='ignore') as f:
-                    content = f.read()[:3000]
+                    content = fit(f.read(), label=pin["file_path"], budget=60_000, recover="")
                 pinned_context.append({"label": pin["label"], "file_path": pin["file_path"], "content": content})
             except Exception:
                 pass

@@ -20,6 +20,13 @@ import json
 import re
 from typing import Optional
 
+from services.model_context import (
+    NEED_CONTEXT_RULES,
+    budget_chars,
+    fit,
+    run_with_reads_sync,
+)
+
 def _rescue_model() -> str:
     from services.model_roles import model_for
     return model_for("edit_rescue")
@@ -28,11 +35,15 @@ def _rescue_model() -> str:
 RESCUE_MODEL = _rescue_model()
 RESCUE_MAX_TOKENS = 8000           # replaces can be long — never starve the output
 MAX_RESCUES_PER_BATCH = 5          # cost guard
-_MAX_FILE_CHARS = 60_000           # beyond this, send a window around the best guess
 
 
-def _locate_window(file_content: str, change) -> str:
-    """Best-effort context window when the file is too large to send whole."""
+def _file_budget() -> int:
+    """Largest file shown whole; beyond this, a window around the best guess."""
+    return budget_chars(RESCUE_MODEL, 0.6)
+
+
+def _locate_window(file_content: str, change, size: int) -> tuple:
+    """(excerpt, first line, last line) when the file is too large to send whole."""
     probe = ""
     sym = getattr(change, "symbol", None)
     if sym is not None:
@@ -44,9 +55,13 @@ def _locate_window(file_content: str, change) -> str:
     if idx < 0:
         # middle of the file as a fallback window
         idx = len(file_content) // 2
-    start = max(0, idx - _MAX_FILE_CHARS // 2)
-    end = min(len(file_content), idx + _MAX_FILE_CHARS // 2)
-    return file_content[start:end]
+    start = max(0, idx - size // 2)
+    end = min(len(file_content), idx + size // 2)
+    start = file_content.rfind("\n", 0, start) + 1
+    end = file_content.find("\n", end)
+    end = len(file_content) if end < 0 else end
+    first = file_content.count("\n", 0, start) + 1
+    return file_content[start:end], first, first + file_content.count("\n", start, end)
 
 
 def _build_prompt(file_path: str, file_content: str, change, reason: str) -> str:
@@ -56,9 +71,12 @@ def _build_prompt(file_path: str, file_content: str, change, reason: str) -> str
     sym_name = (getattr(sym, "full_path", None) or getattr(sym, "name", "?")) if sym else "?"
     desc = getattr(change, "description", "") or ""
 
-    if len(file_content) > _MAX_FILE_CHARS:
-        shown = _locate_window(file_content, change)
-        file_note = f"EXCERPT of the current file (window around the target area, file is {len(file_content)} chars total)"
+    budget = _file_budget()
+    if len(file_content) > budget:
+        shown, first, last = _locate_window(file_content, change, budget)
+        total = file_content.count("\n") + 1
+        file_note = (f"INCOMPLETE VIEW of the current file: only lines {first}-{last} of {total}. "
+                     "Read the rest with need_context before deciding the code is missing")
     else:
         shown = file_content
         file_note = "FULL current content of the file"
@@ -74,9 +92,9 @@ WHY THE AUTOMATIC APPLY FAILED (from the deterministic engine):
 
 THE EDIT AS ORIGINALLY GENERATED (may reference stale file content):
 --- intended old code ---
-{original_code[:6000]}
+{fit(original_code, label="the intended old code", budget=budget // 4)}
 --- intended new code ---
-{new_code[:6000]}
+{fit(new_code, label="the intended new code", budget=budget // 4)}
 
 {file_note}:
 <<<FILE
@@ -99,7 +117,8 @@ Rules:
 - "search" MUST be an exact character-for-character substring of the current file. Copy it from the file content above — do not retype or reformat it.
 - If the edit is ALREADY present in the current file (someone applied it another way), return can_fix=false with explanation "already applied".
 - If the target code no longer exists or the intent no longer makes sense, return can_fix=false.
-- Never invent code beyond the stated intent."""
+- Never invent code beyond the stated intent.
+{NEED_CONTEXT_RULES}"""
 
 
 def _parse_response(text: str) -> Optional[dict]:
@@ -179,15 +198,28 @@ def rescue_failed_changes(
 
         try:
             prompt = _build_prompt(file_path, content, change, f.get("reason", ""))
-            resp = client.messages.create(
-                model=RESCUE_MODEL,
-                max_tokens=RESCUE_MAX_TOKENS,
-                messages=[{"role": "user", "content": prompt}],
+            stop = {}
+
+            def _ask(user_str):
+                resp = client.messages.create(
+                    model=RESCUE_MODEL,
+                    max_tokens=RESCUE_MAX_TOKENS,
+                    messages=[{"role": "user", "content": user_str}],
+                )
+                stop["reason"] = getattr(resp, "stop_reason", None)
+                return "".join(
+                    getattr(b, "text", "") for b in resp.content
+                    if getattr(b, "type", "") == "text"
+                )
+
+            text = run_with_reads_sync(
+                _ask, prompt, sources={file_path: (None, {"content": content})},
+                budget=_file_budget() // 4,
             )
-            text = "".join(
-                getattr(b, "text", "") for b in resp.content
-                if getattr(b, "type", "") == "text"
-            )
+            if stop.get("reason") == "max_tokens":
+                f["reason"] = f.get("reason", "") + " | AI rescue failed: the reply was cut off"
+                still_failed.append(f)
+                continue
             parsed = _parse_response(text)
 
             if not parsed:

@@ -81,6 +81,24 @@ def parse_step_outcome(raw) -> Optional[dict]:
     return None
 
 
+def bare_reply(text) -> Optional[str]:
+    """The JSON of a reply that answers without an edit block, else ``None``.
+
+    The editor may ask to read more, say the step is already done, ask the user
+    a question, or say why it cannot write one edit.
+    """
+    from services.model_context import parse_need_context
+    from services.pipeline import _extract_json_from_text, parse_plan_step_refusal
+    if not isinstance(text, str) or "<surgical_edit>" in text:
+        return None
+    bare = _extract_json_from_text(text)
+    if not isinstance(bare, str):
+        return None
+    if parse_need_context(bare) or parse_step_outcome(bare) or parse_plan_step_refusal(bare):
+        return bare
+    return None
+
+
 STEP_OUTCOME_RULES = (
     "- If every requirement of this step already exists unchanged, do NOT rewrite code to prove it. "
     "Reply with one JSON block: {\"filename\": ..., \"symbol\": ..., \"already_satisfied\": true, "

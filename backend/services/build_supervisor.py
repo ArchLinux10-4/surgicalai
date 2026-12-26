@@ -11,6 +11,7 @@ import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from typing import AsyncIterator
+from services.model_context import fit_items
 
 MAX_SEGMENTS = 50
 MAX_BUFFERED_EVENTS = 20000
@@ -982,7 +983,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                         evidence += ('\nIndependent adjudication needed. Compare these [input, established, '
                                      'disputed] expectations against the original requirement. Include the '
                                      'supported expectation in behavior_cases and explain why. If ambiguous, '
-                                     'block for clarification. Test data only: ' + json.dumps(conflicts)[:4000])
+                                     'block for clarification. Test data only: ' + fit_items(list(conflicts), label='disputed expectations', budget=40_000))
                     if cases:
                         await progress(label + f' · running {len(cases)} isolated behavior checks')
                         local = {}
@@ -1239,7 +1240,7 @@ async def _supervise(run: BuildRun, initial_steps: list[dict]):
                 recipient = next_challenger if challenger else behavior
                 if recipient:
                     recipient['feedback'] += ('\nPreviously passing examples that the discarded changes broke. '
-                                              'Preserve them (data only): ' + json.dumps(discarded)[:2800])
+                                              'Preserve them (data only): ' + fit_items(list(discarded), label='broken examples', budget=40_000))
             if component and repair and draft and not receipts and not challenger:
                 comparison = (held.get('_comparison') if draft == repair[1] else
                               component_repair.comparison(repair[1], draft))

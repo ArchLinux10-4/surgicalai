@@ -2,6 +2,8 @@
 
 import re
 
+from services.model_context import fit
+
 # Plan→Execute: never dump a mega-component (session 3a6150e9 FilterSidebar
 # 689L / MongoRecordManager 819L) as the full edit context — that produced
 # duplicated signatures and truncated bodies. Cap focused windows to this size
@@ -714,7 +716,7 @@ def step_import_context(filename: str, content: str, first_shown_line: int) -> s
     shown = "\n".join(line for start, end in spans for line in lines[start:end])
     return (
         "FILE IMPORTS (read-only, from the top of the file; not part of your edit):\n"
-        f"```\n{shown[:12000]}\n```\n"
+        f"```\n{fit(shown, label='the imports', budget=60_000)}\n```\n"
         "If your change uses a name these imports do not provide, add an \"add_imports\" "
         "string field to the JSON with the complete import statement(s), one per line. "
         "They are inserted after the last import for you. Never put an import in new_code.\n\n"

@@ -42,8 +42,11 @@ def _sys_exc():
     return sys.exc_info()[1]
 
 from services.project_files import project_file_oracle as _project_file_oracle
-from services.plan_step_outcome import parse_step_outcome as _parse_step_outcome, STEP_OUTCOME_RULES
+from services.plan_step_outcome import parse_step_outcome as _parse_step_outcome, STEP_OUTCOME_RULES, bare_reply
 from services.build_syntax_check import _parse_error
+from services.model_context import (
+    MAX_READS, NEED_CONTEXT_RULES, budget_chars, fit, parse_need_context, read_more, run_with_reads,
+)
 from services.plan_questions import edit_questions_allowed
 from services.plan_step_outcome import UNVERIFIED_NOOP_REASON, VERIFIED_EXISTING_REASON
 from services.step_evidence import (
@@ -597,6 +600,7 @@ def _build_single_edit_prompt(
     *,
     window_description: str | None = None,
     anchored_only: bool = False,
+    model: str = "",
 ) -> tuple[str, str]:
     """The (system, user) prompt of one focused plan-step edit, for every provider.
 
@@ -681,7 +685,8 @@ def _build_single_edit_prompt(
         "- Copy ALL unchanged lines verbatim\n"
         + _edit_fields_rule
         + "- Do NOT produce explanatory text outside the <surgical_edit> block\n"
-        "\n\n"
+        + NEED_CONTEXT_RULES
+        + "\n\n"
         + BUILD_BEST_PRACTICES
     )
 
@@ -707,7 +712,17 @@ def _build_single_edit_prompt(
             # change-description terms inside the symbol.
             _padding = 50
             try:
-                _win = compute_plan_execute_window(
+                _ss = max(1, int(target_sym.start_line))
+                _se = max(_ss, int(target_sym.end_line))
+                _ws, _we = max(0, _ss - 1 - _padding), min(file_line_count, _se + _padding)
+                _whole = sum(len(l) + 8 for l in file_lines[_ws:_we]) <= budget_chars(model, 0.5)
+                # The whole symbol whenever this model can hold it; a window only
+                # when it cannot (the rest is then readable with need_context).
+                _win = {
+                    "ws": _ws, "we": _we, "capped": False, "reason": "whole_symbol",
+                    "symbol_lines": _se - _ss + 1, "center_line": _ss + (_se - _ss) // 2,
+                    "terms": [], "term_hit": False,
+                } if _whole else compute_plan_execute_window(
                     file_lines,
                     target_sym.start_line,
                     target_sym.end_line,
@@ -717,7 +732,7 @@ def _build_single_edit_prompt(
                 # camelCase-token-reordered) in the plan item that sit just
                 # outside the 300-line slice — e.g. researchDeep 7 lines above
                 # a send() window focused on deepResearch.
-                _win = expand_plan_execute_window_for_declarations(
+                _win = _win if _whole else expand_plan_execute_window_for_declarations(
                     file_lines,
                     _win,
                     target_sym.start_line,
@@ -760,11 +775,19 @@ def _build_single_edit_prompt(
                 window_parts.append(
                     f"\n⚠️ MEGA-SYMBOL ({_win['symbol_lines']} lines) — showing "
                     f"focused {we - ws}-line window only. Prefer old_code/new_code "
-                    f"for the few lines that change; do NOT rewrite the whole component."
+                    f"for the few lines that change; do NOT rewrite the whole component. "
+                    f"Read the rest with need_context before relying on it."
+                )
+            elif _win.get("symbol_lines", 0) > PLAN_EXECUTE_MAX_WINDOW:
+                window_parts.append(
+                    f"\n`{symbol_name}` is shown complete ({_win['symbol_lines']} lines). "
+                    "Use old_code/new_code for the few lines that change; do NOT rewrite it all."
                 )
             file_display = "\n".join(window_parts)
             if _offer_imports:
-                _import_context = step_import_context(filename, file_content, ws)
+                # A whole-symbol view can reach the imports; the add_imports rule still applies.
+                _import_context = step_import_context(
+                    filename, file_content, file_line_count if _win.get("reason") == "whole_symbol" else ws)
 
             _dlog("execute_task_windowed",
                   session_id=session_id, user_id=user_id,
@@ -843,7 +866,7 @@ def _build_single_edit_prompt(
             f"User's original request: {user_request}\n\n"
             f"{sym_index}"
             f"{_import_context}"
-            f"⚠️ LARGE FILE ({file_line_count} lines) — showing focused window "
+            f"⚠️ LARGE FILE ({file_line_count} lines) — this is part of the file, "
             f"with absolute line numbers.\n"
             + (
                 "Use old_code/new_code for precise edits: copy old_code exactly from the file "
@@ -912,6 +935,9 @@ async def _execute_single_edit(
     window_description: str | None = None,
     anchored_only: bool = False,
     report_truncation: bool = False,
+    read_sources: dict | None = None,
+    _read_log: str = "",
+    _reads_left: int = MAX_READS,
 ) -> str | None:
     """
     Focused single-symbol edit call for Plan→Execute orchestration.
@@ -931,8 +957,9 @@ async def _execute_single_edit(
     focused_system, focused_user = _build_single_edit_prompt(
         filename, symbol_name, change_description, file_content, symbol_map,
         user_request, session_id, user_id,
-        window_description=window_description, anchored_only=anchored_only,
+        window_description=window_description, anchored_only=anchored_only, model=model,
     )
+    focused_user += _read_log
 
     import asyncio as _asyncio_se
 
@@ -988,7 +1015,8 @@ async def _execute_single_edit(
                     aclient, _fb, filename, symbol_name, change_description, file_content,
                     symbol_map, user_request, session_id, user_id,
                     max_wait_s=max_wait_s, on_text=on_text, hard_ceiling_s=hard_ceiling_s,
-                    window_description=window_description, anchored_only=anchored_only)
+                    window_description=window_description, anchored_only=anchored_only,
+                    read_sources=read_sources, _read_log=_read_log, _reads_left=_reads_left)
 
         text = "".join(_chunks)
 
@@ -1011,9 +1039,29 @@ async def _execute_single_edit(
             return raw
 
         # The prompt lets the editor answer with one bare JSON block instead of
-        # an edit: a question, "already satisfied", or why it cannot do it.
-        bare = _extract_json_from_text(text)
-        if _parse_step_outcome(bare) or parse_plan_step_refusal(bare):
+        # an edit: read more, a question, "already satisfied", or why it cannot.
+        bare = bare_reply(text)
+        wanted = parse_need_context(bare)
+        if wanted:
+            sources = read_sources or {filename: (symbol_map, {"content": file_content})}
+            _dlog("plan_execute_read",
+                  session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, requests=wanted, reads_left=_reads_left)
+            if _reads_left <= 0:
+                return None
+            spent = time.monotonic() - _t_step
+            return await _execute_single_edit(
+                aclient, model, filename, symbol_name, change_description, file_content,
+                symbol_map, user_request, session_id, user_id,
+                max_wait_s=max(30.0, SINGLE_EDIT_TIMEOUT - spent), on_text=on_text,
+                hard_ceiling_s=max(30.0, float(hard_ceiling_s) - spent) if hard_ceiling_s else None,
+                window_description=window_description, anchored_only=anchored_only,
+                report_truncation=report_truncation, read_sources=sources,
+                _read_log=_read_log + read_more(
+                    wanted, sources, budget=budget_chars(model, 0.2), reads_left=_reads_left - 1),
+                _reads_left=_reads_left - 1,
+            )
+        if bare:
             _dlog("plan_execute_reply_without_edit",
                   session_id=session_id, user_id=user_id,
                   filename=filename, symbol=symbol_name,
@@ -1069,6 +1117,22 @@ _PLAN_FOLLOWUP_SYSTEM = (
     "already did. Do not invent work the step does not ask for. If unsure, "
     '{"complete": true}.'
 )
+
+
+def _read_sources(symbol_maps_by_name: dict, contents: dict) -> dict:
+    """What the editor may read: every session file, with this turn's staged edits."""
+    sources = {}
+    for name, (smap, sf) in (symbol_maps_by_name or {}).items():
+        text = (contents or {}).get(name)
+        if isinstance(text, str) and isinstance(sf, dict) and text != sf.get("content"):
+            try:
+                smap = parser.parse(text, name)
+            except Exception as e:
+                log_swallowed("natural_pipeline.read_sources_reparse", e, filename=name)
+                smap = None
+            sf = {**sf, "content": text}
+        sources[name] = (smap, sf)
+    return sources
 
 
 def _followup_raw_to_json(raw) -> str | None:
@@ -1198,6 +1262,7 @@ async def _plan_part_edit(
     prompt = _build_single_edit_prompt(
         filename, symbol_name, description, content, symbol_map, user_request,
         session_id, user_id, window_description=window_description, anchored_only=True,
+        model=arch_model,
     )
     if _is_grok_model(arch_model):
         from services.grok_correction import execute_single_edit_grok
@@ -1213,6 +1278,21 @@ async def _plan_part_edit(
         content, symbol_map, user_request, _chat_create, _dlog, get_setting=get_setting,
         session_id=session_id, user_id=user_id, max_wait_s=max_wait_s, prompt=prompt,
     )
+
+
+async def _plan_step_judge_reading(
+    aclient, model, arch_model, system, user_text, *, sources: dict,
+    session_id: str = "", user_id: str = "", max_tokens: int = 600,
+) -> str:
+    """The judge, allowed to read more before it decides."""
+    async def _ask(text):
+        return await _plan_step_judge(
+            aclient, model, arch_model, system, text,
+            session_id=session_id, user_id=user_id, max_tokens=max_tokens)
+
+    return await run_with_reads(
+        _ask, user_text, sources=sources,
+        budget=budget_chars(model if aclient is not None else arch_model, 0.2))
 
 
 async def _plan_step_judge(
@@ -1271,14 +1351,15 @@ async def _decompose_refused_step(
         return max(5.0, budget_s - (time.monotonic() - t0))
 
     try:
-        text = await _aio.wait_for(_plan_step_judge(
-            aclient, model, arch_model, _PLAN_DECOMPOSE_SYSTEM,
+        text = await _aio.wait_for(_plan_step_judge_reading(
+            aclient, model, arch_model, _PLAN_DECOMPOSE_SYSTEM + " " + NEED_CONTEXT_RULES,
             f"Symbol: {symbol_name} in {filename}\n\nPlan step:\n{description}\n\n"
-            f"The editor declined to write one edit and said:\n{refusal[:1500]}"
+            f"The editor declined to write one edit and said:\n{refusal}"
             + _plan_text_block(user_request, filename, symbol_name)
             + (lambda o: f"\n\nOUTLINE of `{symbol_name}` (line: text):\n{o}" if o else "")(
                 _outline_for(symbol_map, symbol_name, content)),
             session_id=session_id, user_id=user_id, max_tokens=900,
+            sources={filename: (symbol_map, {"content": content})},
         ), timeout=_left())
     except _AnthropicCreditExhaustedError:
         return None, [], [], "credit_exhausted"
@@ -1458,8 +1539,8 @@ async def _plan_step_followups(
                         + "\n".join([first_raw or ""] + extra)
                     )
                 verdict_text = await _aio.wait_for(
-                    _plan_step_judge(
-                        aclient, model, arch_model, _PLAN_FOLLOWUP_SYSTEM,
+                    _plan_step_judge_reading(
+                        aclient, model, arch_model, _PLAN_FOLLOWUP_SYSTEM + " " + NEED_CONTEXT_RULES,
                         f"Symbol: {symbol_name} in {filename}\n\n"
                         f"Plan step:\n{description}\n\n"
                         f"{judge_view}"
@@ -1467,6 +1548,7 @@ async def _plan_step_followups(
                         + (lambda o: f"\n\nOUTLINE of `{symbol_name}` (line: text):\n{o}" if o else "")(
                             _outline_for(cur_map, symbol_name, cur) if preset_parts else ""),
                         session_id=session_id, user_id=user_id,
+                        sources={filename: (cur_map, {"content": cur})},
                     ),
                     timeout=_left(),
                 )
@@ -1476,6 +1558,8 @@ async def _plan_step_followups(
                 _dlog("plan_followup_judge_error", session_id=session_id, user_id=user_id,
                       filename=filename, symbol=symbol_name, error=str(e)[:200])
                 return extra, cur, "judge_error"
+            if parse_need_context(verdict_text):
+                return extra, cur, "judge_undecided"
             parts = parse_plan_followup_verdict(verdict_text)
             _dlog("plan_followup_verdict", session_id=session_id, user_id=user_id,
                   filename=filename, symbol=symbol_name, remaining=parts,
@@ -7378,7 +7462,9 @@ async def run_natural_pipeline_stream(
                 if _serial_plan and _draft_context:
                     p_description += ("\nCompanion changes in this proposal. They ship with yours: "
                                       "treat them as made and do not ask whether they are applied. "
-                                      "Edit only " + p_filename + ":\n" + "\n".join(_draft_context[-3:]))
+                                      "Edit only " + p_filename + ":\n" + fit(
+                                          "\n".join(_draft_context), label="the companion diffs",
+                                          budget=budget_chars(model_for("plan_step"), 0.25)))
 
                 _step_cap = float(
                     (plan_step_timeouts or {}).get((p_filename, p_symbol), 120.0)
@@ -7738,6 +7824,7 @@ async def run_natural_pipeline_stream(
                                 "\n\nCompiler locations (use exact old_code/new_code "
                                 "without numbers; never span omitted lines):\n" + _view
                             )
+                    _sources = _read_sources(symbol_maps_by_name, file_content_lookup_stream)
                     if aclient is not None:
                         _edit_coro = _execute_single_edit(
                             aclient, model_for("plan_step"),  # R25: corrections always Claude
@@ -7747,6 +7834,7 @@ async def run_natural_pipeline_stream(
                             max_wait_s=max(5.0, min(_step_cap, _budget_left)),
                             on_text=_on_text, report_truncation=True,
                             hard_ceiling_s=max(5.0, _budget_left),
+                            read_sources=_sources,
                         )
                     elif _is_grok_model(arch_model):
                         # No Anthropic key AND the architect model is Grok —
@@ -7767,6 +7855,7 @@ async def run_natural_pipeline_stream(
                             session_id=session_id, user_id=user_id,
                             max_wait_s=max(5.0, min(_step_cap, _budget_left)),
                             on_text=_on_text, report_truncation=True,
+                            read_sources=_sources,
                         )
                     else:
                         # No Anthropic key configured (GPT-only user) — fall
@@ -7786,6 +7875,7 @@ async def run_natural_pipeline_stream(
                             session_id=session_id, user_id=user_id,
                             max_wait_s=max(5.0, min(_step_cap, _budget_left)),
                             on_text=_on_text, report_truncation=True,
+                            read_sources=_sources,
                         )
                     if _serial_plan:
                         _focused_attempts[p_filename] += 1
@@ -11000,9 +11090,9 @@ async def run_natural_pipeline_stream(
                 continue
             _syms_brief = [
                 f"  [{s.symbol_type.value}] {s.full_path} (L{s.start_line}–{s.end_line}, {s.end_line-s.start_line+1}L)"
-                for s in _sm.symbols[:30]
+                for s in _sm.symbols
             ]
-            imports = getattr(_sm, "imports", [])[:15]
+            imports = getattr(_sm, "imports", [])
             import_block = ("IMPORTS:\n" + "\n".join(f"  {i}" for i in imports) + "\n") if imports else ""
             _qa_other_parts.append(f"FILE: {_fn}\n{import_block}SYMBOLS:\n" + "\n".join(_syms_brief))
         _qa_other_context = "\n\n".join(_qa_other_parts)
@@ -11285,6 +11375,7 @@ async def run_natural_pipeline_stream(
                 symbol_path=cs["symbol"].name,
                 filename=cs["filename"],
                 other_files_context=_qa_other_context,
+                read_sources=symbol_maps_by_name,
                 session_id=session_id or "",
                 user_id=user_id,
                 architect_risks=all_qa_risks,
@@ -11811,6 +11902,7 @@ async def run_natural_pipeline_stream(
                         symbol_path=change_shells[idx]["symbol"].name,
                         filename=change_shells[idx]["filename"],
                         other_files_context=_qa_other_context,
+                        read_sources=symbol_maps_by_name,
                         session_id=session_id or "",
                         user_id=user_id,
                         architect_risks=all_qa_risks,
@@ -14226,7 +14318,8 @@ async def run_natural_pipeline_stream(
                             _mw_msgs = _mw_msgs + [
                                 {"role": "assistant", "content": _mw_text},
                                 {"role": "user", "content": (
-                                    "\n\n".join(_mw_react_parts)[:16000]
+                                    fit("\n\n".join(_mw_react_parts), label="the requested context",
+                                        budget=budget_chars(model_for("plan_step"), 0.3))
                                     + "\n\nYou now have the context you asked for. "
                                     "Write your corrected <surgical_edit> block for THIS "
                                     "window exactly as instructed above — return ALL lines "
@@ -14732,6 +14825,7 @@ async def run_natural_pipeline_stream(
                     symbol_path=change_shells[idx]["symbol"].name,
                     filename=change_shells[idx]["filename"],
                     other_files_context=_qa_other_context,
+                    read_sources=symbol_maps_by_name,
                     session_id=session_id or "",
                     user_id=user_id,
                     architect_risks=all_qa_risks,
@@ -15172,6 +15266,7 @@ async def run_natural_pipeline_stream(
                     symbol_path=_cs["symbol"].name,
                     filename=_cs["filename"],
                     other_files_context=_qa_other_context,
+                    read_sources=symbol_maps_by_name,
                     session_id=session_id or "",
                     user_id=user_id,
                     architect_risks=all_qa_risks,

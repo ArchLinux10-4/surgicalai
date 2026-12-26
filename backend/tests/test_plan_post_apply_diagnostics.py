@@ -49,7 +49,7 @@ def test_unchanged_stop_handler_does_not_mean_step_complete():
 
 
 @pytest.mark.parametrize("promoted", [False, True])
-def test_creation_review_and_bounded_sibling_context(monkeypatch, promoted):
+def test_creation_review_and_sibling_context(monkeypatch, promoted):
     seen = {}
 
     async def review(**kwargs):
@@ -79,7 +79,7 @@ def test_creation_review_and_bounded_sibling_context(monkeypatch, promoted):
     assert step["description"] in call["user_request"]
     assert "use0();" in call["same_run_context"]
     assert created["content"] not in call["same_run_context"]
-    assert all(len(k["same_run_context"]) <= 8000 for k in seen.values())
+    assert "x" * 9000 in call["same_run_context"]
     assert "use0();" not in seen["edit0"]["same_run_context"]
     assert created["content"] in seen["edit0"]["same_run_context"]
     assert created["qa_result"]["verdict"] == "blocked"

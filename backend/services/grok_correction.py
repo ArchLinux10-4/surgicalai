@@ -529,6 +529,9 @@ async def execute_single_edit_grok(
     on_text=None,
     prompt: tuple[str, str] | None = None,
     report_truncation: bool = False,
+    read_sources: dict | None = None,
+    _read_log: str = "",
+    _reads_left: int = 8,
 ):
     """Grok analogue of pipeline.py's `_execute_single_edit` (Plan→Execute
     orchestration inside run_natural_pipeline_stream). Same contract: returns
@@ -621,6 +624,13 @@ async def execute_single_edit_grok(
         # Built by the caller (the same windowed prompt the Claude executor shows).
         focused_system, focused_user = prompt
 
+    from services.model_context import NEED_CONTEXT_RULES, budget_chars, parse_need_context, read_more
+    from services.plan_step_outcome import bare_reply
+    if NEED_CONTEXT_RULES not in focused_system:
+        focused_system += "\n\n" + NEED_CONTEXT_RULES
+    _base_prompt = (focused_system, focused_user)
+    focused_user += _read_log
+
     _dlog("grok_execute_single_edit_entry", dlog=dlog,
           session_id=session_id, user_id=user_id,
           filename=filename, symbol=symbol_name, model=model, max_wait_s=max_wait_s)
@@ -653,7 +663,7 @@ async def execute_single_edit_grok(
                 timeout=single_edit_timeout,
             )
             _finish_logged = _finish or "stop"
-            if (
+            if not bare_reply(text) and (
                 EDIT_OPEN not in (text or "")
                 or EDIT_CLOSE not in (text or "")
                 or _finish_logged == "length"
@@ -711,6 +721,25 @@ async def execute_single_edit_grok(
               session_id=session_id, user_id=user_id,
               filename=filename, symbol=symbol_name, raw_len=len(raw))
         return raw
+
+    bare = bare_reply(text)
+    wanted = parse_need_context(bare)
+    if wanted:
+        sources = read_sources or {filename: (symbol_map, {"content": file_content})}
+        if _reads_left <= 0:
+            return None
+        return await execute_single_edit_grok(
+            client, model, filename, symbol_name, change_description, file_content, symbol_map,
+            user_request, chat_create, dlog, get_setting=get_setting, session_id=session_id,
+            user_id=user_id, max_wait_s=max(30.0, single_edit_timeout - (time.time() - _t0)),
+            large_file_window=large_file_window, on_text=on_text, prompt=_base_prompt,
+            report_truncation=report_truncation, read_sources=sources,
+            _read_log=_read_log + read_more(
+                wanted, sources, budget=budget_chars(model, 0.2), reads_left=_reads_left - 1),
+            _reads_left=_reads_left - 1,
+        )
+    if bare:
+        return bare
 
     _dlog("grok_execute_single_edit_no_block", dlog=dlog,
           session_id=session_id, user_id=user_id,

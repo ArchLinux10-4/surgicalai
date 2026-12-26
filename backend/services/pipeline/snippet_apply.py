@@ -1,5 +1,6 @@
 """services.pipeline.snippet_apply: moved verbatim from services/pipeline.py (see scripts/refactor/split_pipeline.py)."""
 
+from services.model_context import fit
 import difflib
 import json
 import re
@@ -2702,7 +2703,7 @@ def _apply_file_level_insertion(change_shells, idx, anchor, insert):
             "\n  \u2022 [file-level insertion companion in "
             + f"{change_shells[idx]['filename']}] applied together with this change:\n"
             + "    AFTER ANCHOR: " + anchor[:300].replace("\n", "\n    ") + "\n"
-            + "    INSERT:       " + insert[:8000].replace("\n", "\n    ")
+            + "    INSERT:       " + fit(insert, label="the inserted block", budget=60_000, recover="").replace("\n", "\n    ")
         )
         change_shells[idx]["same_run"] = (change_shells[idx].get("same_run") or "") + _note_text
     except Exception:

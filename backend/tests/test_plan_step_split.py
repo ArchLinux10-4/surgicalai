@@ -224,7 +224,13 @@ def test_a_declined_step_is_split_into_single_place_edits(monkeypatch, plan_db):
     assert "plan_decompose_done" in _names(logs)
 
 
+def _model_too_small_for_the_symbol(monkeypatch):
+    """Windows are the fallback now: used only when the symbol cannot fit."""
+    monkeypatch.setattr("services.pipeline.natural_pipeline.budget_chars", lambda *a, **k: 1000)
+
+
 def test_each_part_is_shown_the_site_it_names_and_asked_for_anchored_text(monkeypatch, plan_db):
+    _model_too_small_for_the_symbol(monkeypatch)
     calls, _events, _logs = _run_claude(monkeypatch, plan_db, [
         _block(REFUSAL), _parts(PART_A, PART_B), _block(EDIT_A), _block(EDIT_B), COMPLETE])
 
@@ -329,13 +335,14 @@ def test_a_gpt_only_user_gets_the_split_too(monkeypatch, plan_db):
 
 
 def test_a_gpt_part_sees_the_same_windowed_anchored_prompt_as_claude(monkeypatch, plan_db):
+    _model_too_small_for_the_symbol(monkeypatch)
     calls, _events, _logs = _run_gpt(monkeypatch, plan_db, [
         _block(REFUSAL), _parts(PART_A, PART_B), _block(EDIT_A), _block(EDIT_B), COMPLETE])
 
     part_a = calls[2]["messages"]
     system, user = part_a[0]["content"], part_a[1]["content"]
     assert "Do NOT use edit_start_line" in system
-    assert "focused window" in user
+    assert "this is part of the file" in user
     assert "   41:     marker_a = 1  # SITE_A" in user
     assert "marker_b = 2  # SITE_B" not in user, "the window should sit on the site the part names"
 

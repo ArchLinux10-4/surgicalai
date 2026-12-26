@@ -229,9 +229,9 @@ def _change_summary(count: int, additions: int, deletions: int) -> str:
 def _clip_patch(patch) -> str:
     if not patch:
         return ""
-    if len(patch) <= 4000:
+    if len(patch) <= 40_000:
         return patch
-    return patch[:4000] + "\n[patch truncated]"
+    return patch[:40_000] + "\n[patch truncated: read the file to see the rest]"
 
 
 def _suggest_accessible_repos(user_id: str, limit: int = 10) -> list:
@@ -761,8 +761,8 @@ def _format_pr_detail(pr, number, owner, repo) -> str:
         f"{base} <- {head}{stats}{updated_bit}"
     )
     body = (getattr(pr, "body", None) or "").strip() or "(no description)"
-    if len(body) > 1500:
-        body = body[:1500] + "\n[body truncated]"
+    if len(body) > 20_000:
+        body = body[:20_000] + "\n[body truncated]"
     url = getattr(pr, "html_url", None) or f"https://github.com/{owner}/{repo}/pull/{number}"
     return f"{header}\n\nBody:\n{body}\n\nLink: {url}"
 
@@ -779,8 +779,8 @@ def _format_issue_detail(issue, number, owner, repo) -> str:
         f"{label_bit}{updated_bit}"
     )
     body = (getattr(issue, "body", None) or "").strip() or "(no description)"
-    if len(body) > 1500:
-        body = body[:1500] + "\n[body truncated]"
+    if len(body) > 20_000:
+        body = body[:20_000] + "\n[body truncated]"
     url = getattr(issue, "html_url", None) or f"https://github.com/{owner}/{repo}/issues/{number}"
     return f"{header}\n\nBody:\n{body}\n\nLink: {url}"
 
@@ -789,8 +789,8 @@ def _comment_lines(comments, located=False):
     collected = []
     for comment in itertools.islice(comments, 200):
         body = (getattr(comment, "body", "") or "").strip()
-        if len(body) > 1200:
-            body = body[:1200] + "…"
+        if len(body) > 10_000:
+            body = body[:10_000] + " [comment truncated]"
         who = _login(getattr(comment, "user", None))
         if located:
             path = getattr(comment, "path", "") or ""
