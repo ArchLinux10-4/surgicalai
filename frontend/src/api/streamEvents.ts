@@ -14,6 +14,7 @@ export const STREAM_EVENT_TYPES = [
   'browser_action',
   'browser_approval_needed',
   'app_capture_approval_needed',
+  'change_approval_needed',
   'change_resolved',
   'chat',
   'checkpoint',

@@ -20,7 +20,7 @@ _KINDS = {
     "file", "search", "repo", "github", "history", "preview", "web",
     "git", "aws", "mcp", "edit", "qa", "step", "local", "process", "sheet",
     "browser", "proposal", "plan_output", "diagram", "blocker",
-    "browser_agent", "app_capture", "plans", "deploy_watch", "resolve_change",
+    "browser_agent", "app_capture", "plans", "deploy_watch", "resolve_change", "changes_request",
 }
 
 _REDACTIONS = (
@@ -274,6 +274,9 @@ def _describe(kind, data):
     elif ck == "resolve_change":
         label, done = "Closing a flagged change", "Checked a flagged change"
         target = _clip(str((parsed or {}).get("change_id") if isinstance(parsed, dict) else parsed or "")[:MAX_TARGET], MAX_TARGET)
+    elif ck == "changes_request":
+        label, done = "Checking your proposed changes", "Checked your proposed changes"
+        target = ""
     elif ck == "deploy_watch":
         label, done = "Watching the deploy", "Watched the deploy"
         if isinstance(parsed, dict):
@@ -521,7 +524,7 @@ class ToolTracker:
             if kind in (
                 "git_approval_needed", "aws_approval_needed", "mcp_approval_needed",
                 "local_approval_needed", "process_approval_needed", "browser_approval_needed",
-                "app_capture_approval_needed",
+                "app_capture_approval_needed", "change_approval_needed",
             ):
                 return {"type": EVENT_TYPE, "id": rid, "phase": "update", "status": "waiting"}
             if kind == "deploy_watch_update":

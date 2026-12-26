@@ -1,4 +1,6 @@
 import { FolderFileStatus } from './FolderFileStatus'
+import { canInclude, isClosed, isDone, statusLabel } from '../lib/changeSet'
+import { loadChangeSet, useChangeSetStore } from '../stores/changeSetStore'
 import { identityError, resolveChangeFile, verifyFileRead } from '../lib/fileIdentity'
 import { assertActiveFile, refreshInBackground } from '../lib/folderFiles'
 import React, { useState, useEffect, useRef } from 'react'
@@ -22,7 +24,7 @@ import type { ApplyProgress } from '../lib/applyProgress'
 import { applyStageLabel } from '../lib/applyProgress'
 import { clientLog } from '../lib/clientLog'
 import { buildQARetryReportText } from '../lib/qaRetryReport'
-import { retryFailedStepsMessage } from '../lib/failedSteps'
+import { coveredLater, retryFailedStepsMessage } from '../lib/failedSteps'
 import { cardTargets } from '../lib/proposalPreview'
 import { PreviewChangesButton } from './ProposalPreview'
 import { getApplyGate, provenanceEvidence } from '../lib/qaApplyPolicy'
@@ -737,12 +739,39 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   // Only the card that owns the first enabled apply button handles Cmd+Y.
   const applyBtnRef = useRef<HTMLButtonElement | null>(null)
   const [undoing, setUndoing] = useState<Record<string, boolean>>({})
-  const [applied, setApplied] = useState<Record<string, boolean>>(() =>
+  const snapshot = useChangeSetStore(s => s.bySession[sessionId])
+  useEffect(() => { if (!useChangeSetStore.getState().bySession[sessionId]) void loadChangeSet(sessionId) }, [sessionId])
+  const serverChanges = React.useMemo(
+    () => Object.fromEntries((snapshot?.changes || []).map(c => [c.id, c])),
+    [snapshot],
+  )
+  const includeChange = (changeId: string) => {
+    api.surgical.clearResolution(sessionId, changeId).catch(() => {})
+      .then(() => api.changes.include(sessionId, [changeId]))
+      .then(() => { try { localStorage.removeItem(skippedKey(sessionId, changeId)) } catch {} })
+      .then(() => {
+        setSkipped(p => { const n = { ...p }; delete n[changeId]; return n })
+        setResolved(p => { const n = { ...p }; delete n[changeId]; return n })
+        setChecked(p => ({ ...p, [changeId]: true }))
+        notifyApplied()
+        return loadChangeSet(sessionId)
+      })
+      .catch(() => toast.error('Could not include that change. Try again.'))
+  }
+  const [localApplied, setApplied] = useState<Record<string, boolean>>(() =>
     loadApplied(sessionId, changeIds)
   )
-  const [skipped, setSkipped] = useState<Record<string, boolean>>(() =>
+  const [localSkipped, setSkipped] = useState<Record<string, boolean>>(() =>
     loadSkipped(sessionId, changeIds)
   )
+  const applied: Record<string, boolean> = { ...localApplied }
+  const skipped: Record<string, boolean> = { ...localSkipped }
+  for (const id of changeIds) {
+    const known = serverChanges[id]
+    if (!known) continue
+    applied[id] = isDone(known.status)
+    skipped[id] = isClosed(known.status)
+  }
   // Server-side resolutions for this card's changes (dismissed, superseded, already in the file).
   const [resolved, setResolved] = useState<Record<string, ResolvedChange>>({})
   const applyResolved = (rows: ResolvedChange[] | undefined) => {
@@ -1292,8 +1321,11 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
   const toggleDiff = (id: string) => setDiffExpanded(p => ({ ...p, [id]: !p[id] }))
 
   const skipAll = () => {
-    for (const c of pendingChanges) saveSkipped(sessionId, c.id)
-    notifyApplied() // Re-evaluate pending review and deferred folder refreshes.
+    const ids = pendingChanges.map((c: any) => c.id)
+    api.changes.setAside(sessionId, ids)
+      // Kept in this browser only when the server could not be told; a later load sends it.
+      .catch(() => { for (const id of ids) saveSkipped(sessionId, id) })
+      .then(() => notifyApplied()) // Re-evaluate pending review and deferred folder refreshes.
     setSkipped(p => ({
       ...p,
       ...Object.fromEntries(pendingChanges.map((c: any) => [c.id, true]))
@@ -1331,7 +1363,7 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
           />
           <Description sx={{ fontSize: 14 }} className="text-accent flex-shrink-0" />
           <span className="text-[13px] font-semibold text-ink [overflow-wrap:anywhere]">{filename}</span>
-          {realChanges.some((change: any) => supersededIds.includes(change.id)) && (
+          {realChanges.some((change: any) => !serverChanges[change.id] && supersededIds.includes(change.id)) && (
             <span className="text-[10px] font-medium text-warning flex-shrink-0">Superseded by a newer edit</span>
           )}
           <span className="text-[11px] text-muted/70 flex-shrink-0">
@@ -1464,9 +1496,15 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
             <FolderFileStatus file={folderFile} disabled={applying} />
           )}
           {allApplied && effectiveFileId ? (
-            <span className="flex items-center gap-1.5 text-[12px] text-success font-semibold px-1">
-              <CheckCircle sx={{ fontSize: 13 }} /> All applied
-            </span>
+            realChanges.every((c: any) => applied[c.id]) ? (
+              <span className="flex items-center gap-1.5 text-[12px] text-success font-semibold px-1">
+                <CheckCircle sx={{ fontSize: 13 }} /> All applied
+              </span>
+            ) : (
+              <span className="text-[12px] text-muted font-semibold px-1">
+                {realChanges.some((c: any) => applied[c.id]) ? 'Partly applied' : 'Not applied'}
+              </span>
+            )
           ) : (
             <button
               ref={applyBtnRef}
@@ -1500,9 +1538,13 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
                   {change.symbol?.full_path || change.symbol?.name || 'unknown'}
                 </code>
                 {applied[change.id] ? (
-                  <span className="text-[10px] font-semibold text-success">Applied</span>
+                  <span className="text-[10px] font-semibold text-success">
+                    {serverChanges[change.id] ? statusLabel(serverChanges[change.id].status) : 'Applied'}
+                  </span>
                 ) : skipped[change.id] ? (
-                  <span className="text-[10px] font-semibold text-muted/70">Skipped</span>
+                  <span className="text-[10px] font-semibold text-muted/70" title={serverChanges[change.id]?.reason}>
+                    {serverChanges[change.id] ? statusLabel(serverChanges[change.id].status) : 'Skipped'}
+                  </span>
                 ) : (
                   <>
                     <ConfidenceBadge change={change} compact />
@@ -1635,9 +1677,24 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
                     {isSkipped && !isApplied && (
                       <span
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-muted/20 text-muted/70 text-[10px] font-semibold border border-border/50"
-                        title={res ? `${res.by === 'agent' ? 'Closed by the agent' : 'Closed by you'}${res.reason ? `: ${res.reason}` : ''}` : undefined}
+                        title={serverChanges[change.id]?.reason || (res ? `${res.by === 'agent' ? 'Closed by the agent' : 'Closed by you'}${res.reason ? `: ${res.reason}` : ''}` : undefined)}
                       >
-                        <Cancel sx={{ fontSize: 9 }} /> {resolutionLabel(res)}
+                        <Cancel sx={{ fontSize: 9 }} /> {serverChanges[change.id] && !res ? statusLabel(serverChanges[change.id].status) : resolutionLabel(res)}
+                      </span>
+                    )}
+                    {isSkipped && !isApplied && serverChanges[change.id] && canInclude(serverChanges[change.id].status) && (
+                      <button
+                        onClick={() => includeChange(change.id)}
+                        className="px-2.5 py-1 bg-surface text-accent border border-accent/30 rounded-lg text-[11px] font-semibold hover:bg-overlay transition-colors"
+                        title={serverChanges[change.id].reason}
+                      >
+                        {serverChanges[change.id].status === 'replaced' ? 'Use this instead'
+                          : serverChanges[change.id].status === 'removed' ? 'Restore' : 'Include'}
+                      </button>
+                    )}
+                    {!isApplied && !isSkipped && ['no_fit', 'unknown', 'no_file'].includes(serverChanges[change.id]?.status || '') && (
+                      <span className="text-[10px] font-semibold text-warning" title={serverChanges[change.id].reason}>
+                        {statusLabel(serverChanges[change.id].status)}
                       </span>
                     )}
                     {!isApplied && !res && !isSkipped && (gate.kind === 'hard_stop' || gate.kind === 'ack_required' || change.qa_result?.hard_blocked) && (
@@ -1808,9 +1865,9 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
                     onClick={skipAll}
                     disabled={applying}
                     className="flex items-center gap-1.5 px-3 py-1.5 bg-surface text-muted border border-border rounded-lg text-[12px] font-semibold hover:bg-overlay transition-colors disabled:opacity-40"
-                    title="Uncheck all pending changes"
+                    title="Leave these changes out. You can bring them back with Restore."
                   >
-                    <Cancel sx={{ fontSize: 12 }} /> Skip All
+                    <Cancel sx={{ fontSize: 12 }} /> Remove all
                   </button>
                 )}
 
@@ -1858,6 +1915,7 @@ export function InlineDiffCard({ result, sessionId, onApplied, onRetryWithQA, su
     ? 'Ready to apply.'
     : (result.summary || '')
   const failedSteps = result.failed_steps || []
+  const retried = useAppStore(s => coveredLater(s.messages, result))
   const lintNotes = result.lint_notes || []
   if (result.plan_review || (fileCount === 0 && totalChanges === 0 && failedSteps.length > 0)) {
     const retryStep = (step: { filename: string; symbol: string; reason: string }) => {
@@ -1991,7 +2049,7 @@ export function InlineDiffCard({ result, sessionId, onApplied, onRetryWithQA, su
 
       {/* Edits that were dropped after the agent said they were ready. Without this
           the card looks complete and the user waits on an edit that does not exist. */}
-      {failedSteps.length > 0 && (
+      {failedSteps.length > 0 && !retried && (
         <div className="mt-2 px-3 py-2 bg-danger/10 border border-danger/30 rounded-lg" role="alert">
           <div className="text-[12px] font-semibold text-danger">
             {failedSteps.length === 1 ? '1 edit was not applied' : `${failedSteps.length} edits were not applied`}

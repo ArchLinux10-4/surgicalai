@@ -27,6 +27,12 @@ def _backup_file(file_path: str) -> Optional[str]:
     backup_dir.mkdir(mode=0o700, exist_ok=True)
     if backup_dir.is_symlink():
         raise OSError('Backup directory is a symbolic link')
+    # Git must never offer these copies for commit.
+    try:
+        with (backup_dir / ".gitignore").open('x') as ignore:
+            ignore.write("*\n")
+    except FileExistsError:
+        pass
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_path = backup_dir / f"{src.name}.{timestamp}_{uuid.uuid4().hex[:12]}.bak"

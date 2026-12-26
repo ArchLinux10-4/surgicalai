@@ -1208,6 +1208,8 @@ _SESSION_AUX_TABLES = (
     "change_history",
     "applied_changes",
     "change_resolutions",
+    "proposal_overrides",
+    "change_receipts",
     "qa_log",
     "compliance_log",
     "credit_pauses",
@@ -2761,6 +2763,17 @@ async def smart_stream(req: dict, request: Request):
         # "agent" mode from the selector is additive with the legacy toggle and
         # the "create tasks" phrase cue — any of the three triggers the branch.
         _want_tasks = force_tasks or _cue_match or (mode == "agent")
+
+        # Applying, saving or undoing existing proposals is one tool call, not a task plan.
+        if _want_tasks:
+            try:
+                from services.change_ledger import session_has_cards
+                from services.edit_intent import is_change_command
+                if is_change_command(message) and session_has_cards(session_id):
+                    _dlog("sse_task_gate_change_command", session_id=session_id, user_id=current_user_id)
+                    _want_tasks = False
+            except Exception as _cc_err:
+                _dlog("sse_task_gate_change_command_error", session_id=session_id, error=str(_cc_err)[:200])
 
         # ── Offline (Ollama/Qwen) hard guard ──────────────────────────────
         # Offline routing (_should_use_ollama) is INDEPENDENT of _is_claude:

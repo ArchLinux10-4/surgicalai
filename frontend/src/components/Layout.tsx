@@ -7,6 +7,7 @@ import { LocalTerminalDock } from './LocalTerminalDock'
 import { ProcessDock } from './ProcessDock'
 import { BrowserAgentDock } from './BrowserAgentDock'
 import { AppCaptureDock } from './AppCaptureDock'
+import { ChangeApprovalDock } from './ChangeApprovalDock'
 import { GitTerminalDock } from './GitTerminalDock'
 import { McpApprovalCard } from './McpApprovalCard'
 import { PreviewProbe } from './PreviewProbe'
@@ -196,6 +197,7 @@ export function Layout() {
       <ProcessDock />
       <BrowserAgentDock />
       <AppCaptureDock />
+      <ChangeApprovalDock />
       </div>
     </div>
   )

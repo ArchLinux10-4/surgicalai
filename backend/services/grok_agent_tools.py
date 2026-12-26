@@ -126,6 +126,7 @@ TOOL_USE_BROWSER = "use_browser"
 TOOL_SCREENSHOT_APP = "screenshot_app"
 TOOL_WATCH_DEPLOY = "watch_deploy"
 TOOL_RESOLVE_CHANGE = "resolve_change"
+TOOL_CHANGES = "changes_request"
 TOOL_REPORT_BLOCKED = "report_blocked"
 TOOL_SHOW_DIAGRAM = "show_diagram"
 
@@ -137,6 +138,7 @@ CONTEXT_TOOLS = frozenset({
     TOOL_REQUEST_HISTORY, TOOL_REQUEST_SHEET, TOOL_REQUEST_PLANS, TOOL_REQUEST_PREVIEW, TOOL_REQUEST_WEB_SEARCH,
     TOOL_REQUEST_MCP, TOOL_REQUEST_REPO, TOOL_READ_BROWSER, TOOL_USE_BROWSER,
     TOOL_SCREENSHOT_APP, TOOL_WATCH_DEPLOY, TOOL_RESOLVE_CHANGE,
+    TOOL_CHANGES,
 })
 
 _EDIT_MODES = frozenset({"edit", "agent"})
@@ -837,7 +839,7 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
                            browser_agent_enabled=False,
                            screenshot_app_enabled=False,
                            deploy_watch_enabled=False,
-                           resolve_enabled=False):
+                           resolve_enabled=False, changes_enabled=False):
     """Return the OpenAI-style tool schemas Grok should be offered for ``mode``.
 
     * ``edit`` / ``agent`` — full write + read toolset + report_blocked.
@@ -898,6 +900,9 @@ def build_grok_agent_tools(mode="edit", github_enabled=False, history_enabled=Fa
         tools.append(_schema_watch_deploy())
     if resolve_enabled and m in _EDIT_MODES:
         tools.append(_schema_resolve_change())
+    if changes_enabled and m in _EDIT_MODES:
+        from services.change_tool import function_schema as _changes_schema
+        tools.append(_changes_schema())
     if diagram_enabled and m != "plan":
         from services.diagram_spec import show_diagram_schema
         tools.append(show_diagram_schema())
@@ -935,6 +940,7 @@ TOOL_PROGRESS_LABELS = {
     TOOL_SCREENSHOT_APP: "Screenshotting SurgicalAI…",
     TOOL_WATCH_DEPLOY: "Watching the deploy…",
     TOOL_RESOLVE_CHANGE: "Checking a flagged change…",
+    TOOL_CHANGES: "Checking your proposed changes…",
     TOOL_GIT_CLI: "Running git…",
     TOOL_LOCAL: "Running on this Mac…",
     TOOL_PROCESS: "Managing a process…",
@@ -1643,6 +1649,8 @@ def _context_body(name, args):
         return "app_capture", "{}"
     if name == TOOL_RESOLVE_CHANGE:
         return "resolve_change", _json.dumps({"change_id": str(args.get("change_id") or "")})
+    if name == TOOL_CHANGES:
+        return "changes_request", _json.dumps(args)
     if name == TOOL_WATCH_DEPLOY:
         payload = {
             "action": args.get("action") or "watch",
@@ -1810,7 +1818,7 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
                              browser_agent_enabled=False,
                              screenshot_app_enabled=False,
                              deploy_watch_enabled=False,
-                             resolve_enabled=False):
+                             resolve_enabled=False, changes_enabled=False):
     """Function-tool contract for Grok. No XML tag names, and no instruction to ignore them.
 
     The main system text Grok receives is the tag-free head plus the code-quality
@@ -1927,6 +1935,9 @@ def build_grok_system_suffix(mode="edit", github_enabled=False,
     if resolve_enabled and m in _EDIT_MODES:
         from services.change_resolve import spec_text as _rc_text
         lines.append("• resolve_change — " + _rc_text("function"))
+    if changes_enabled and m in _EDIT_MODES:
+        from services.change_tool import spec_text as _changes_text
+        lines.append("• changes_request — " + _changes_text("function"))
     if preflight_enabled and m in _EDIT_MODES and wants_edit:
         lines.append(
             "A preflight check may reject an edit. If a tool result starts "
@@ -1987,7 +1998,7 @@ def build_grok_agent_instruction(mode="edit", github_enabled=False,
                                  browser_agent_enabled=False,
                                  screenshot_app_enabled=False,
                                  deploy_watch_enabled=False,
-                                 resolve_enabled=False):
+                                 resolve_enabled=False, changes_enabled=False):
     """Native-tool replacement for the pipeline's XML turn suffix.
 
     ``wants_edit`` False is a plain question on an Edit/Agent turn: same
@@ -2092,6 +2103,11 @@ def build_grok_agent_instruction(mode="edit", github_enabled=False,
     if screenshot_app_enabled:
         from services.app_capture.constants import SHORT_SUMMARY as _sa_short
         parts.append(f"Call screenshot_app to {_sa_short}")
+    if changes_enabled:
+        parts.append(
+            "When the user asks to apply, save, undo, set aside or bring back proposed changes, call "
+            "changes_request. Do not write those edits again."
+        )
     if resolve_enabled:
         parts.append(
             "Call resolve_change with a change id from the change ledger to close a QA-flagged change "

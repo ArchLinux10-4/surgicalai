@@ -2666,6 +2666,23 @@ _CHECKS_WATCH_EVERY_S = 10
 _CHECKS_WATCH_REGISTER_S = 30  # GitHub needs a moment to register checks after a push.
 
 
+_CHECKS_WATCH_FRESH_S = 60
+
+
+def _pr_idle_s(gh_repo, number: int):
+    """Seconds since the PR last changed (a push counts), or None when unknown."""
+    from datetime import datetime, timezone
+    try:
+        when = gh_repo.get_pull(number).updated_at
+        if not isinstance(when, datetime):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - when).total_seconds()
+    except Exception:
+        return None
+
+
 def _gh_checks_watch(gh_repo, number: int, *, sleep=time.sleep, clock=time.monotonic) -> str:
     start = clock()
     failures = 0
@@ -2683,6 +2700,10 @@ def _gh_checks_watch(gh_repo, number: int, *, sleep=time.sleep, clock=time.monot
         waited = int(clock() - start)
         suffix = f" Waited {waited}s." if waited else ""
         registering = line.endswith("has no checks.") and waited < _CHECKS_WATCH_REGISTER_S
+        if registering:
+            # A PR untouched for a while with no checks has none; only a fresh push is still registering.
+            age = _pr_idle_s(gh_repo, number)
+            registering = age is None or age < _CHECKS_WATCH_FRESH_S
         if not line.startswith("Checks still running") and not registering:
             return line + suffix
         if waited + _CHECKS_WATCH_EVERY_S > _CHECKS_WATCH_MAX_S:
@@ -3022,11 +3043,12 @@ def _outcome_next(out: dict, ok: bool) -> str:
     return "The step that failed is listed above. Fix that and ask again."
 
 
-def _audit_refused(dlog, *, session_id: str, command: str, reason: str) -> None:
+def _audit_refused(dlog, *, session_id: str, command: str, reason: str, detail: str = "") -> None:
     if dlog is None:
         return
     try:
-        dlog("git_cli_refused", session_id=session_id or "", command=(command or "")[:180], reason=reason)
+        dlog("git_cli_refused", session_id=session_id or "", command=(command or "")[:180], reason=reason,
+             detail=(detail or "")[:160])
     except Exception:
         return
 
@@ -3197,7 +3219,8 @@ async def resolve_git_call(
             reason = "rejected"
         else:
             reason = "refused"
-        _audit_refused(dlog, session_id=session_id, command=(state.get("command") or "")[:180], reason=reason)
+        _audit_refused(dlog, session_id=session_id, command=(state.get("command") or "")[:180], reason=reason,
+                       detail=str(state.get("note") or ""))
         yield _done(state, run=False, note=state["note"], stop=False, branch=head, waited_s=waited)
         return
     if state.get('action') in ('push', 'pr_create', 'pr_ready', 'pr_merge'):

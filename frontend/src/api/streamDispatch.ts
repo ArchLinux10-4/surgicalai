@@ -8,6 +8,7 @@ import type { StreamEvent } from './streamEvents.ts'
 import { publishProcessEvent } from '../lib/processEvents.ts'
 import { publishBrowserAgentEvent } from '../lib/browserAgentEvents.ts'
 import { publishAppCaptureEvent } from '../lib/appCaptureEvents.ts'
+import { publishChangeApprovalEvent } from '../lib/changeApprovalEvents.ts'
 
 type Send = (msg: unknown) => void
 
@@ -88,6 +89,18 @@ export function dispatchStreamChunk(chunk: StreamEvent, h: StreamHandlers) {
     case 'change_resolved':
       // The agent closed a flagged change. Every card re-reads the applied and resolved lists.
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('sai-applied-refresh'))
+      return
+    case 'change_approval_needed':
+      publishChangeApprovalEvent({
+        sessionId: String(chunk.session_id ?? ''),
+        card: chunk.card as any,
+        reply: (resp) => {
+          const sender = send()
+          if (!sender) return false
+          sender({ type: 'change_cli_response', ...resp })
+          return true
+        },
+      })
       return
     case 'token':
     case 'chat':

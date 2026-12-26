@@ -1,21 +1,17 @@
-import { assertActiveFile, refreshFiles, saveFolderFiles } from '../lib/folderFiles'
-import { identityError, verifyFileRead } from '../lib/fileIdentity'
-import { FolderFileStatus } from './FolderFileStatus'
 import { useEffect, useMemo, useState } from 'react'
-import { CheckCircle, DoneAll, ExpandMore, FolderOpen } from '@mui/icons-material'
+import { CheckCircle, ExpandMore } from '@mui/icons-material'
 import { api } from '../api/client'
 import type { SessionFile } from '../types'
-import { buildChangeLedger } from '../lib/changeLedger'
 import { migrateLocalApplied } from '../lib/diffChange'
-import { PreviewChangesButton } from './ProposalPreview'
+import { refreshFiles } from '../lib/folderFiles'
 import { acquireApplyLock, releaseApplyLock } from '../lib/fileApplyLock'
-import { applyChanges as runApply, notifyApplied } from '../hooks/useApplyChange'
-import { ApplyProgressStrip } from './ApplyProgressStrip'
-import type { ApplyProgress } from '../lib/applyProgress'
-import { applyStageLabel } from '../lib/applyProgress'
+import { notifyApplied } from '../hooks/useApplyChange'
 import { toast } from '../lib/toast'
 import { clientLog } from '../lib/clientLog'
-import { ApplyAtomicError, summarizeApply, type FileApplyResult } from '../lib/applyOutcome'
+import { statusLabel, canInclude, summarizeChangeSet, type ProposedChange, type ReviewFile } from '../lib/changeSet'
+import { loadChangeSet, useChangeSetStore } from '../stores/changeSetStore'
+import { PreviewChangesButton } from './ProposalPreview'
+import { FolderFileStatus } from './FolderFileStatus'
 
 type Props = {
   messages: any[]
@@ -25,282 +21,300 @@ type Props = {
   repoMode: boolean
 }
 
-export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSessionFiles, repoMode }: Props) {
-  const [appliedIds, setAppliedIds] = useState<Set<string>>(new Set())
-  const [resolvedIds, setResolvedIds] = useState<Set<string>>(new Set())
-  const [applying, setApplying] = useState(false)
-  const [saving, setSaving] = useState(false)
+const primary = 'px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-success/15 text-success border border-success/30 hover:bg-success/25 disabled:opacity-40'
+const secondary = 'px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-surface text-muted border border-border hover:text-ink disabled:opacity-40'
+const link = 'text-[11px] font-semibold text-accent hover:underline disabled:opacity-40'
+
+const baseName = (path: string) => path.split('/').pop() || path
+const dismissKey = (sessionId: string) => `sai-bar-dismissed:${sessionId}`
+
+function focusFile(fileId: string) {
+  if (fileId) window.dispatchEvent(new CustomEvent('sai-focus-file', { detail: { fileId } }))
+}
+
+function Row({ change, children }: { change: ProposedChange; children?: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-2 min-w-0 py-0.5">
+      {children}
+      <button type="button" className="min-w-0 truncate text-left hover:underline" title={change.file}
+        onClick={() => focusFile(change.file_id)}>
+        <span className="text-ink">{baseName(change.file)}</span>
+        <span className="text-muted"> · {change.symbol || change.summary || 'change'}</span>
+      </button>
+      <span className="shrink-0 font-mono text-[10px]">
+        <span className="text-success">+{change.added}</span> <span className="text-danger">-{change.removed}</span>
+      </span>
+    </div>
+  )
+}
+
+export function ChangesStatusBar({ messages, sessionId, sessionFiles, repoMode }: Props) {
+  const snapshot = useChangeSetStore(s => s.bySession[sessionId])
+  const summary = useMemo(() => summarizeChangeSet(snapshot), [snapshot])
+  const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
-  const [loaded, setLoaded] = useState(false)
-  const [applyProgress, setApplyProgress] = useState<ApplyProgress | null>(null)
-  const [applyStartedAt, setApplyStartedAt] = useState(0)
-  const [reviewOpen, setReviewOpen] = useState(false)
-  const [dismissedKey, setDismissedKey] = useState('')
+  const [open, setOpen] = useState<'' | 'ready' | 'left'>('')
+  const [unticked, setUnticked] = useState<Set<string>>(new Set())
+  const [review, setReview] = useState<ReviewFile[] | null>(null)
+  const [dismissed, setDismissed] = useState(() => {
+    try { return localStorage.getItem(dismissKey(sessionId)) || '' } catch { return '' }
+  })
+  const latestCard = messages.filter(m => m.surgical_data).slice(-1)[0]?.id || ''
 
   useEffect(() => {
-    let current = true
-    const fetchApplied = () => {
-      migrateLocalApplied(sessionId)
-        .catch(() => {})
-        .finally(() => {
-          api.surgical.getApplied(sessionId)
-            .then(({ applied_ids, resolved }: { applied_ids: string[]; resolved?: { id: string }[] }) => {
-              if (current) {
-                setAppliedIds(new Set(applied_ids))
-                setResolvedIds(new Set((resolved || []).map(r => r.id)))
-                setLoaded(true)
-              }
-            })
-            .catch(() => { if (current) setLoaded(false) })
-        })
-    }
-    fetchApplied()
-    window.addEventListener('sai-applied-refresh', fetchApplied)
-    return () => { current = false; window.removeEventListener('sai-applied-refresh', fetchApplied) }
+    void migrateLocalApplied(sessionId).catch(() => {}).finally(() => loadChangeSet(sessionId))
+  }, [sessionId])
+  useEffect(() => { void loadChangeSet(sessionId) }, [sessionId, latestCard, sessionFiles])
+  useEffect(() => {
+    const reload = () => { void loadChangeSet(sessionId) }
+    window.addEventListener('sai-applied-refresh', reload)
+    return () => window.removeEventListener('sai-applied-refresh', reload)
   }, [sessionId])
 
-  const ledger = useMemo(
-    () => buildChangeLedger({ messages, appliedIds, resolvedIds, sessionId, sessionFiles }),
-    [messages, appliedIds, resolvedIds, sessionId, sessionFiles],
-  )
+  const selected = summary.ready.filter(c => !unticked.has(c.id))
+  const inFolder = repoMode || selected.some(c => sessionFiles.find(f => f.id === c.file_id)?.repo_path)
 
-  const latestMsgKey = messages.filter(m => m.surgical_data).slice(-1)[0]?.id || ''
-  const showClean = ledger.status === 'clean' && dismissedKey !== latestMsgKey
-  const unmatched = ledger.files.some(f => !f.fileId)
-  useEffect(() => { setReviewOpen(false) }, [ledger.status])
-
-  if (!loaded) return null
-  if (ledger.status === 'none' || (ledger.status === 'clean' && !showClean)) {
-    return error ? <p role="alert" className="text-xs text-danger whitespace-pre-line [overflow-wrap:anywhere]">{error}</p> : null
-  }
-
-  const focusFile = (fileId: string) => {
-    setReviewOpen(false)
-    window.dispatchEvent(new CustomEvent('sai-focus-file', { detail: { fileId } }))
-  }
-
-  const saveToFolder = async () => {
-    if (saving || applying || unmatched) return
-    setSaving(true)
+  /** Every write goes through here so the screen is re-read whether or not it worked. */
+  const run = async (label: string, fileIds: string[], action: () => Promise<void>) => {
+    if (busy) return
     setError('')
+    const locked: string[] = []
+    setBusy(label)
     try {
-      await saveFolderFiles(sessionId, ledger.pendingIds)
-    } catch (e: any) {
-      setError(e?.message || 'Save to folder failed')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleApplyAll = async () => {
-    if (applying || saving) return
-    setError('')
-    const started = Date.now()
-    setApplying(true)
-    setApplyStartedAt(started)
-    setApplyProgress({
-      stage: 'reading',
-      label: applyStageLabel('reading'),
-      detail: `Preparing ${ledger.cleanChanges} change${ledger.cleanChanges !== 1 ? 's' : ''}…`,
-      fraction: 0,
-    })
-    let wroteDisk = 0
-    let appliedFiles = 0
-    let appliedChanges = 0
-    let failed = 0
-    let failedChanges = 0
-    let skippedLocked = 0
-    let firstFailReason = ''
-    const results: FileApplyResult[] = []
-    const markPromises: Promise<any>[] = []
-    try {
-      // Execute exactly the validated ledger, not a second filename lookup.
-      for (const fd of ledger.files) {
-          const fdFileId = fd.fileId
-          const applyChanges = fd.clean
-          if (!applyChanges.length) continue
-          assertActiveFile(sessionId, fdFileId, fd.filename)
-          if (!acquireApplyLock(fdFileId)) {
-            skippedLocked++
-            continue
-          }
-          try {
-            const current = await api.sessionFiles.get(sessionId, fdFileId)
-            verifyFileRead(current, sessionId, fdFileId, fd.filename)
-            const outcome = await runApply({
-              sessionId,
-              filename: fd.filename,
-              fileId: fdFileId,
-              changes: applyChanges,
-              fileContent: current.content,
-              expectedSha: current.content_sha,
-              mode: 'all',
-            })
-            const applied = outcome.raw
-            if (outcome.changed) {
-              assertActiveFile(sessionId, fdFileId, fd.filename)
-              const saved = await api.sessionFiles.update(
-                sessionId,
-                fdFileId,
-                applied.modified_content,
-                `Applied ${applyChanges.length} change${applyChanges.length !== 1 ? 's' : ''}`,
-                current.content_sha,
-                outcome.appliedIds,
-              )
-              if (saved?.written_to_disk) wroteDisk++
-              appliedFiles++
-              appliedChanges += applied.applied_count ?? applyChanges.length
-            }
-            const realFailed = outcome.failed.filter(f => f.code !== 'already_applied')
-            failedChanges += realFailed.length
-            results.push({
-              name: fd.filename,
-              applied: outcome.changed ? (applied.applied_count ?? applyChanges.length) : 0,
-              failed: realFailed.length,
-              error: realFailed[0]?.detail,
-              atomic: !!applied?.failed_changes?.some((f: any) => f.atomic_failure),
-            })
-            for (const id of outcome.appliedIds) {
-              markPromises.push(api.surgical.markApplied(sessionId, id).catch((err: any) => {
-                clientLog('mark_applied_failed', { change_id: id, error: String(err?.message || err).slice(0, 200) }, sessionId)
-              }))
-            }
-          } catch (e: any) {
-            failed++
-            const atomic = e instanceof ApplyAtomicError
-            results.push({ name: fd.filename, applied: 0, failed: applyChanges.length, error: e?.message || '', atomic })
-            if (!firstFailReason) firstFailReason = e?.message || ''
-          } finally {
-            releaseApplyLock(fdFileId)
-          }
+      for (const id of fileIds.filter(Boolean)) {
+        if (!acquireApplyLock(id)) throw new Error('A file is already being updated. Please wait.')
+        locked.push(id)
       }
-      await Promise.all(markPromises)
-      await refreshFiles(sessionId)
+      await action()
+    } catch (e: any) {
+      clientLog('change_bar_action_failed', { action: label, error: String(e?.message || e).slice(0, 200) }, sessionId)
+      setError(e?.message || 'That did not work. Nothing else was changed.')
+    } finally {
+      locked.forEach(releaseApplyLock)
+      await refreshFiles(sessionId).catch(() => {})
       notifyApplied()
-      const summary = summarizeApply(results)
-      clientLog('apply_all_result', {
-        severity: summary.severity, files: results.length, applied_files: appliedFiles,
-        applied_changes: appliedChanges, failed_files: failed, failed_changes: failedChanges,
-        skipped_locked: skippedLocked,
-        failures: results.filter(r => r.failed > 0 || r.error).map(r => ({ file: r.name, atomic: !!r.atomic, error: (r.error || '').slice(0, 160) })),
-      }, sessionId)
-      if (failed === 0 && failedChanges === 0 && !skippedLocked && appliedFiles > 0) {
-        const dest = wroteDisk === appliedFiles ? 'Written to disk' : wroteDisk ? `${wroteDisk} written to disk · check Files for the rest` : 'Saved to the session copy'
-        toast.success(`${dest}. Applied ${appliedChanges} change(s) across ${appliedFiles} file(s)`)
-      } else if (failedChanges > 0 || failed > 0 || skippedLocked) {
-        const detail = summary.lines.length ? [summary.title, ...summary.lines].join('\n') : ''
-        setError(detail || firstFailReason || (skippedLocked ? 'A file is already being updated. Please wait.' : 'Some changes could not be applied.'))
-        if (summary.severity === 'partial') toast.success(`Applied ${appliedChanges} change(s) in ${appliedFiles} file(s). ${results.filter(r => r.failed > 0 || r.error).length} file(s) still need attention.`)
-      }
-    } catch (e: any) {
-      clientLog('apply_all_error', { error: String(e?.message || e).slice(0, 200) }, sessionId)
-      setError(e.message || 'Apply all failed')
-    } finally {
-      setApplying(false)
-      setApplyProgress(null)
+      await loadChangeSet(sessionId)
+      setBusy('')
     }
   }
+
+  const apply = (save: boolean) => run(save ? 'Applying and saving…' : 'Applying…', [...new Set(selected.map(c => c.file_id))], async () => {
+    const result = await api.changes.apply(sessionId, {
+      ids: selected.map(c => c.id), save_to_folder: save, revision: snapshot?.revision || '',
+    })
+    const problems = [
+      ...result.files.filter(f => !f.ok).map(f => `${f.file}: ${f.error}`),
+      ...(result.saved?.conflicts || []).map((c: any) => `${c.filename}: not saved, the folder copy changed.`),
+    ]
+    clientLog('apply_all_result', { files: result.files.length, failures: problems.length, save }, sessionId)
+    setOpen('')
+    setUnticked(new Set())
+    if (problems.length) throw new Error(problems.join('\n'))
+    toast.success(`Applied ${selected.length} change${selected.length === 1 ? '' : 's'}${save ? ' and saved to your folder' : ''}`)
+  })
+
+  const openReview = async () => {
+    if (review) return setReview(null)
+    setError('')
+    try {
+      setUnticked(new Set())
+      setReview((await api.changes.saveReview(sessionId)).files)
+    } catch (e: any) {
+      setError(e?.message || 'Could not load the review.')
+    }
+  }
+
+  const save = () => {
+    const files = (review || []).filter(f => f.change_ids.some(id => !unticked.has(id)))
+    const all = files.flatMap(f => f.change_ids)
+    const chosen = all.filter(id => !unticked.has(id))
+    return run('Saving…', files.map(f => f.file_id), async () => {
+      const result = await api.changes.save(sessionId, {
+        file_ids: files.map(f => f.file_id), only_ids: chosen.length === all.length ? null : chosen,
+      })
+      setReview(null)
+      setUnticked(new Set())
+      if (result.conflicts.length) throw new Error(result.conflicts.map((c: any) => `${c.filename}: ${c.reason}`).join('\n'))
+      toast.success(`Saved ${result.applied.length} file${result.applied.length === 1 ? '' : 's'} to your folder`)
+    })
+  }
+
+  const undo = () => summary.receipt && run('Undoing…', [], async () => {
+    const result = await api.changes.undo(sessionId, summary.receipt!.id)
+    const problems = result.files.filter(f => !f.ok).map(f => `${f.file}: ${f.error}`)
+    if (problems.length) throw new Error(problems.join('\n'))
+    toast.success('Undone')
+  })
+
+  const change = (label: string, action: () => Promise<unknown>) => run(label, [], async () => { await action() })
+
+  const toggle = (id: string) => setUnticked(prev => {
+    const next = new Set(prev)
+    if (!next.delete(id)) next.add(id)
+    return next
+  })
+
+  const dismiss = () => {
+    const key = `${summary.receipt?.id || ''}:${summary.leftOut.map(c => c.id).join(',')}`
+    setDismissed(key)
+    try { localStorage.setItem(dismissKey(sessionId), key) } catch { /* private mode */ }
+  }
+  const quietKey = `${summary.receipt?.id || ''}:${summary.leftOut.map(c => c.id).join(',')}`
+  // Ready and unsaved work can never be hidden. Notes about the rest can.
+  const actionable = summary.ready.length > 0 || summary.unsaved.length > 0
+  const visible = actionable || ((summary.open || !!summary.receipt) && dismissed !== quietKey)
+
+  if (!snapshot || (!visible && !error)) return null
+
+  const byId = new Map(snapshot.changes.map(c => [c.id, c]))
+  const savable = summary.unsaved.filter(u => u.state === 'pending')
+  const conflicted = summary.unsaved
+    .filter(u => u.state !== 'pending')
+    .map(u => sessionFiles.find(f => f.id === u.file_id))
+    .filter((f): f is SessionFile => !!f)
 
   return (
-    <div className="relative flex flex-col gap-1.5 min-w-0">
-      {error && <p role="alert" className="text-xs text-danger [overflow-wrap:anywhere]">{error}</p>}
-      {applying && applyProgress && (
-        <ApplyProgressStrip progress={applyProgress} startedAt={applyStartedAt} className="max-w-[420px]" />
-      )}
-      <div className="flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-xl border border-border bg-surface/80 text-[12px]">
-        {unmatched ? (
-          <span className="text-warning">{identityError}</span>
-        ) : ledger.status === 'clean' ? (
-          <>
-            <CheckCircle sx={{ fontSize: 16 }} className="text-success shrink-0" />
-            <span className="text-ink">
-              All changes applied · {ledger.files.length} file{ledger.files.length === 1 ? '' : 's'}
-            </span>
-            <button
-              type="button"
-              className="ml-auto text-[11px] text-muted hover:text-ink"
-              onClick={() => setDismissedKey(latestMsgKey)}
-            >
-              Dismiss
-            </button>
-          </>
-        ) : (ledger.status === 'attention' || ledger.status === 'outdated') && repoMode ? (
-          <>
-            <FolderOpen sx={{ fontSize: 16 }} className="text-muted shrink-0" />
-            <span className="text-ink">{ledger.status === 'outdated'
-              ? 'Folder changed · No chat edits to save for these files'
-              : 'Check file differences before writing to the folder'}</span>
-            <button type="button" className="ml-auto text-accent font-semibold" aria-expanded={reviewOpen} onClick={() => setReviewOpen(v => !v)}>
-              {reviewOpen ? 'Close' : 'Show files'}
-            </button>
-          </>
-        ) : ledger.status === 'unsaved' && repoMode ? (
-          <>
-            <FolderOpen sx={{ fontSize: 16 }} className="text-accent shrink-0" />
-            <span className="text-ink">{ledger.unsavedFiles} file{ledger.unsavedFiles === 1 ? '' : 's'} in chat only</span>
-            <button type="button" disabled={saving || applying} className="btn-primary px-2 py-1 text-[11px] ml-auto disabled:opacity-50" onClick={() => { void saveToFolder() }}>
-              {saving ? 'Saving…' : 'Save to folder'}
-            </button>
-          </>
-        ) : ledger.status === 'flagged' ? (
-          <>
-            <span className="text-ink">{ledger.flaggedChanges} QA-flagged change(s) need review</span>
-            <button type="button" className="text-accent font-semibold ml-auto" onClick={() => setReviewOpen((v) => !v)}>
-              Review
-            </button>
-          </>
-        ) : (
-          <>
-            <span className="text-ink">
-              {ledger.cleanChanges} change{ledger.cleanChanges !== 1 ? 's' : ''} in {ledger.files.filter(f => f.clean.length).length} file(s) to review
-            </span>
-            <button
-              type="button"
-              disabled={applying || ledger.cleanChanges === 0}
-              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-success/15 text-success border border-success/30 text-[11px] font-semibold disabled:opacity-50"
-              onClick={() => { void handleApplyAll() }}
-            >
-              <DoneAll sx={{ fontSize: 13 }} />
-              Apply all
-            </button>
-            <PreviewChangesButton sessionId={sessionId} label="Preview all pending" />
-            <button type="button" className="text-accent font-semibold" onClick={() => setReviewOpen((v) => !v)}>
-              Review <ExpandMore sx={{ fontSize: 14 }} style={{ transform: reviewOpen ? 'rotate(180deg)' : undefined }} />
-            </button>
-          </>
-        )}
-      </div>
-      {reviewOpen && !unmatched && ledger.status !== 'clean' && (
-        <ul className="absolute bottom-full left-0 right-0 mb-1 max-h-48 overflow-y-auto rounded-xl border border-border bg-surface shadow-modal z-30 text-[12px]">
-          {ledger.files.map((f) => {
-            const row = sessionFiles.find(file => file.id === f.fileId)
-            if (ledger.status === 'attention' || ledger.status === 'outdated') {
-              if (!row?.disk_state || row.disk_state === 'applied') return null
-              return <li key={f.filename} className="flex flex-wrap gap-2 items-center justify-between px-3 py-2">
-                <span className="font-mono [overflow-wrap:anywhere]">{f.filename}</span>
-                <FolderFileStatus file={row} />
-              </li>
-            }
-            return (
-            <li key={f.filename}>
-              <button
-                type="button"
-                className="flex w-full flex-col gap-0.5 px-3 py-2 text-left hover:bg-overlay"
-                onClick={() => f.fileId && focusFile(f.fileId)}
-              >
-                <span className="font-mono [overflow-wrap:anywhere]">{f.filename}</span>
-                {(f.clean.length > 0 || f.flagged.length > 0 || f.disk === 'pending') && (
-                  <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    {f.clean.length > 0 && <span className="text-muted whitespace-nowrap">{f.clean.length} pending</span>}
-                    {f.flagged.length > 0 && <span className="text-warning whitespace-nowrap">{f.flagged.length} QA</span>}
-                    {f.disk === 'pending' && <span className="text-accent whitespace-nowrap">Not saved</span>}
-                  </span>
+    <div className="flex flex-col gap-1.5 min-w-0" data-changes-bar="1">
+      {error && <p role="alert" className="text-xs text-danger whitespace-pre-line [overflow-wrap:anywhere]">{error}</p>}
+      {visible && (
+        <div className="rounded-xl border border-border bg-surface/80 text-[12px] divide-y divide-border/60 max-h-[45vh] overflow-y-auto">
+          {summary.ready.length > 0 && (
+            <div className="px-3.5 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="flex items-center gap-1 text-left text-ink font-semibold"
+                  aria-expanded={open === 'ready'} onClick={() => setOpen(open === 'ready' ? '' : 'ready')}>
+                  <ExpandMore sx={{ fontSize: 16 }} className={open === 'ready' ? '' : '-rotate-90'} />
+                  Ready to apply: {summary.ready.length} change{summary.ready.length === 1 ? '' : 's'} in {summary.readyFiles} file{summary.readyFiles === 1 ? '' : 's'}
+                  {summary.groups.length > 1 && <span className="font-normal text-muted">· from {summary.groups.length} requests</span>}
+                </button>
+                <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                  <PreviewChangesButton sessionId={sessionId} />
+                  <button type="button" className={inFolder ? secondary : primary} disabled={!!busy || !selected.length}
+                    onClick={() => void apply(false)}>
+                    {busy || (unticked.size ? `Apply ${selected.length}` : 'Apply')}
+                  </button>
+                  {inFolder && (
+                    <button type="button" className={primary} disabled={!!busy || !selected.length} onClick={() => void apply(true)}>
+                      Apply and save
+                    </button>
+                  )}
+                </div>
+              </div>
+              {open === 'ready' && summary.groups.map(group => (
+                <div key={group.request} className="mt-1.5">
+                  <p className="text-[11px] text-muted truncate" title={group.label}>You asked: {group.label}</p>
+                  {group.changes.map(c => (
+                    <div key={c.id} className="flex items-center gap-2">
+                      <Row change={c}>
+                        <input type="checkbox" checked={!unticked.has(c.id)} onChange={() => toggle(c.id)}
+                          aria-label={`Include ${c.symbol || c.file}`} />
+                      </Row>
+                      <button type="button" className={`${link} ml-auto shrink-0`} disabled={!!busy}
+                        onClick={() => void change('Removing…', () => api.changes.setAside(sessionId, [c.id]))}>
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {summary.blocked.length > 0 && (
+            <div className="px-3.5 py-2 flex flex-wrap items-center gap-2 text-warning">
+              <span>{summary.blocked.length} change{summary.blocked.length === 1 ? '' : 's'} flagged by QA, not part of Apply.</span>
+              <button type="button" className={`${link} ml-auto`} onClick={() => focusFile(summary.blocked[0].file_id)}>Open</button>
+            </div>
+          )}
+
+          {summary.unsaved.length > 0 && (
+            <div className="px-3.5 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 text-ink [overflow-wrap:anywhere]">
+                  Applied, not saved to your folder: {summary.unsaved.map(u => baseName(u.file)).join(', ')}
+                </span>
+                {savable.length > 0 && (
+                  <button type="button" className={`${primary} ml-auto`} disabled={!!busy} onClick={() => void openReview()}>
+                    {review ? 'Close review' : 'Review and save'}
+                  </button>
                 )}
+              </div>
+              {conflicted.map(file => <FolderFileStatus key={file.id} file={file} disabled={!!busy} />)}
+              {review && (
+                <div className="mt-2 space-y-2">
+                  {review.filter(f => f.state === 'pending').map(f => (
+                    <div key={f.file_id}>
+                      <p className="font-semibold text-ink [overflow-wrap:anywhere]">{f.file}</p>
+                      {f.other_edits && <p className="text-warning">This file also has edits that are not from these changes. Saving includes them.</p>}
+                      {f.change_ids.map(id => {
+                        const c = byId.get(id)
+                        return c ? (
+                          <Row key={id} change={c}>
+                            <input type="checkbox" checked={!unticked.has(id)} onChange={() => toggle(id)}
+                              aria-label={`Save ${c.symbol || c.file}`} />
+                          </Row>
+                        ) : null
+                      })}
+                      <pre className="mt-1 max-h-48 overflow-auto rounded-lg border border-border bg-base p-2 text-[11px] leading-4 font-mono">
+                        {f.diff.split('\n').map((line, i) => (
+                          <div key={i} className={line.startsWith('+') ? 'text-success' : line.startsWith('-') ? 'text-danger' : 'text-muted'}>{line || ' '}</div>
+                        ))}
+                      </pre>
+                    </div>
+                  ))}
+                  <button type="button" className={primary}
+                    disabled={!!busy || !review.some(f => f.change_ids.some(id => !unticked.has(id)))}
+                    onClick={() => void save()}>
+                    {busy || (unticked.size ? 'Save only the selected changes' : 'Save to folder')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {summary.leftOut.length > 0 && (
+            <div className="px-3.5 py-1.5">
+              <button type="button" className="flex items-center gap-1 text-muted" aria-expanded={open === 'left'}
+                onClick={() => setOpen(open === 'left' ? '' : 'left')}>
+                <ExpandMore sx={{ fontSize: 16 }} className={open === 'left' ? '' : '-rotate-90'} />
+                Not included ({summary.leftOut.length})
               </button>
-            </li>
-            )
-          })}
-        </ul>
+              {open === 'left' && summary.leftOut.map(c => (
+                <div key={c.id} className="py-0.5">
+                  <div className="flex items-center gap-2">
+                    <Row change={c} />
+                    <button type="button" className={`${link} ml-auto shrink-0`} disabled={!!busy}
+                      onClick={() => void change(canInclude(c.status) ? 'Including…' : 'Removing…', () => canInclude(c.status)
+                        ? api.changes.include(sessionId, [c.id])
+                        : api.changes.setAside(sessionId, [c.id]))}>
+                      {canInclude(c.status) ? 'Include' : 'Remove'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-muted [overflow-wrap:anywhere]">{statusLabel(c.status)}: {c.reason}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {(summary.receipt || !actionable) && (
+            <div className="px-3.5 py-1.5 flex flex-wrap items-center gap-2">
+              {!actionable && !summary.open && (
+                <span className="flex items-center gap-1 text-ink">
+                  <CheckCircle sx={{ fontSize: 16 }} className="text-success" /> Nothing left to apply or save
+                </span>
+              )}
+              {summary.receipt && (
+                <button type="button" className={link} disabled={!!busy} onClick={() => void undo()}
+                  title={`Undo the last write to ${summary.receipt.files.join(', ')}`}>
+                  Undo last change to {summary.receipt.files.map(baseName).join(', ')}
+                </button>
+              )}
+              {!actionable && (
+                <button type="button" className="ml-auto text-[11px] text-muted hover:text-ink" onClick={dismiss}>Dismiss</button>
+              )}
+            </div>
+          )}
+        </div>
       )}
     </div>
   )

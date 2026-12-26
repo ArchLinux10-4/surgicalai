@@ -429,6 +429,10 @@ async def _run_offline_edit(
             )
             saved = bool(save_result.get("ok"))
             if saved:
+                from services.change_set import record_receipt
+                record_receipt(session_id, "offline", [{
+                    "file_id": file_id, "file": filename, "created": False,
+                    "before": target_file.get("content") or "", "after": rewritten, "change_ids": []}])
                 _dlog("offline_edit_saved", session_id=session_id, user_id=user_id,
                       filename=filename, file_id=file_id, new_lines=len(rewritten.splitlines()))
         except Exception as exc:

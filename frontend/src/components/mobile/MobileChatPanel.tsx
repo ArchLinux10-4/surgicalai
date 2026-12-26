@@ -43,6 +43,8 @@ import { ProcessesChip } from '../ProcessesChip'
 import { ProcessDock } from '../ProcessDock'
 import { BrowserAgentDock } from '../BrowserAgentDock'
 import { AppCaptureDock } from '../AppCaptureDock'
+import { ChangeApprovalDock } from '../ChangeApprovalDock'
+import { ChangesStatusBar } from '../ChangesStatusBar'
 import { RepoChip } from '../Repositories'
 import { AgentMissionControl } from '../AgentMissionControl'
 import { PlanTab } from '../plan/PlanTab'
@@ -2212,6 +2214,12 @@ export function MobileChatPanel() {
       {activeSessions && !offline && !isStreaming && !isCompacting && !uploadingFiles && (effectiveMode === 'edit' || effectiveMode === 'agent') && (
         <ReleaseReview sid={activeSessions} />
       )}
+      {activeSessions && !isStreaming && (
+        <div className="flex-shrink-0 px-3 pt-2">
+          <ChangesStatusBar key={activeSessions} messages={messages} sessionId={activeSessions}
+            sessionFiles={sessionFiles} setSessionFiles={setSessionFiles} repoMode={false} />
+        </div>
+      )}
       {/* ── Input bar ── */}
       <div className="flex-shrink-0 bg-base px-3 pt-2 pb-3 border-t border-border/60">
         <QueuedMessagesTray
@@ -2496,6 +2504,7 @@ export function MobileChatPanel() {
       <ProcessDock />
       <BrowserAgentDock />
       <AppCaptureDock />
+      <ChangeApprovalDock />
       {activePlanId && (
         <div className="fixed inset-0 z-[70] flex flex-col bg-base">
           <div className="flex items-center justify-between border-b border-border px-3 py-2">

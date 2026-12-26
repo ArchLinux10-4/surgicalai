@@ -775,6 +775,14 @@ def _update_session_file_impl(
     applied_ids: list[str] | None = None, single_change: dict | None = None,
 ) -> dict:
     """Persist new content with version snapshot and optimistic concurrency."""
+    if applied_ids:
+        # An option the user has since replaced or removed must not blend back into the file.
+        from services import change_set
+        refused = change_set.refusals(session_id, applied_ids)
+        if refused:
+            _dlog("session_file_update_refused", session_id=session_id[:8] if session_id else None,
+                  file_id=file_id, refused=len(refused), reason=refused[0]["reason"][:120])
+            raise HTTPException(status_code=409, detail="Not applied. " + refused[0]["reason"])
     with get_db_ctx() as conn:
         row = conn.execute(
             "SELECT content, filename, updated_at, repo_path, base_sha FROM session_files WHERE id = ? AND session_id = ?",
@@ -863,6 +871,11 @@ def _update_session_file_impl(
                      change.original_code, change.new_code),
                 )
         conn.commit()
+    if applied_ids:
+        from services import change_set
+        change_set.record_receipt(session_id, "user", [{
+            "file_id": file_id, "file": filename, "created": False,
+            "before": prev_content, "after": new_content, "change_ids": list(applied_ids)}])
     written_to_disk = False
     try:
         from services.repo_apply import maybe_auto_apply

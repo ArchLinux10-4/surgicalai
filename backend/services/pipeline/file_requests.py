@@ -263,6 +263,7 @@ CONTEXT_TAG_KINDS = (
     "plans",
     "deploy_watch",
     "resolve_change",
+    "changes_request",
 )
 
 

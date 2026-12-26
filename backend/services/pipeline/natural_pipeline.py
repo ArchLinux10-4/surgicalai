@@ -2463,6 +2463,26 @@ async def run_natural_pipeline_stream(
                 TAG_DEFS.pop("resolve_change", None)
                 log_swallowed("natural_pipeline.resolve_change_setup", _rc_err, session_id=session_id)
 
+        # changes_request: apply, save and undo what the user approves. Offered only once
+        # the chat has edit cards, so other turns keep their prompt byte for byte.
+        _changes_tools = False
+        _changes_guidance = ""
+        if (not str(arch_model or "").startswith("ollama") and session_id
+                and not (plan_run_id or forced_edit_plan)):
+            try:
+                from services.change_ledger import session_has_cards as _has_cards
+                from services.change_tool import spec_text as _ch_text
+                _changes_tools = bool(_has_cards(session_id))
+                if _changes_tools:
+                    TAG_DEFS["changes_request"] = {"open": "<changes_request>", "close": "</changes_request>"}
+                    if not _native_edit_tools:
+                        _changes_guidance = "\n" + _ch_text("tag") + "\n"
+            except Exception as _ch_err:
+                _changes_tools = False
+                _changes_guidance = ""
+                TAG_DEFS.pop("changes_request", None)
+                log_swallowed("natural_pipeline.changes_setup", _ch_err, session_id=session_id)
+
         # ── screenshot_app: picture of SurgicalAI UI (hosted-safe). ──
         _screenshot_app_tools = False
         _screenshot_app_guidance = ""
@@ -2690,6 +2710,7 @@ async def run_natural_pipeline_stream(
                     screenshot_app_enabled=_screenshot_app_tools,
                     deploy_watch_enabled=_deploy_watch_tools,
                     resolve_enabled=_resolve_tools,
+                    changes_enabled=_changes_tools,
                     dlog=_dlog, session_id=session_id, user_id=user_id)
                 _gpt_system_text += _grok_sys_suffix
                 _dlog("natural_native_system_suffix_appended",
@@ -2943,7 +2964,12 @@ async def run_natural_pipeline_stream(
             if _git_outcome_sent or not _git_ledger:
                 return ""
             from services.git_cli import render_git_outcome as _render_git_outcome
-            block = _render_git_outcome(_git_ledger)
+            # A written answer does not need the raw lines of successful reads under it.
+            _shown = _git_ledger
+            if (full_response or "").strip():
+                _shown = [e for e in _git_ledger
+                          if not (e.get("level") == "read" and e.get("ok") and not e.get("steps"))]
+            block = _render_git_outcome(_shown)
             if not block:
                 return ""
             prefix = "\n\n" if (full_response or "").strip() else ""
@@ -2968,7 +2994,7 @@ async def run_natural_pipeline_stream(
         # freely use every stop tag. GPT's API only accepts the first four
         # (_agent_stop_seqs[:4] below). "preview" is last, so GPT captures it
         # in the stream parser instead of via a stop sequence, same as aws.
-        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent", "app_capture", "deploy_watch", "resolve_change"]
+        _stop_tag_order = ["search", "filereq", "github", "plan", "history", "plans", "aws", "git", "local", "process", "preview", "sheet", "repo", "browser_agent", "app_capture", "deploy_watch", "resolve_change", "changes_request"]
         _agent_stop_seqs = (
             [TAG_DEFS[t]["close"] for t in _stop_tag_order if t in TAG_DEFS]
             if _tag_stop_enabled else []
@@ -3014,6 +3040,8 @@ async def run_natural_pipeline_stream(
                 return ("deploy_watch", (_block or "").strip())
             if _kind == "resolve_change":
                 return ("resolve_change", (_block or "").strip())
+            if _kind == "changes_request":
+                return ("changes_request", (_block or "").strip())
             if _kind == "browser_agent":
                 from services.browser_agent.grammar import parse_body as _ba_parse
                 return ("browser_agent", _ba_parse(_block))
@@ -3076,6 +3104,8 @@ async def run_natural_pipeline_stream(
             _AGENT_INSTRUCTION += _deploy_watch_guidance
         if _resolve_guidance:
             _AGENT_INSTRUCTION += _resolve_guidance
+        if _changes_guidance:
+            _AGENT_INSTRUCTION += _changes_guidance
         if _screenshot_app_guidance:
             _AGENT_INSTRUCTION += _screenshot_app_guidance
         if _sheet_guidance:
@@ -3103,6 +3133,7 @@ async def run_natural_pipeline_stream(
                 screenshot_app_enabled=_screenshot_app_tools,
                 deploy_watch_enabled=_deploy_watch_tools,
                 resolve_enabled=_resolve_tools,
+                changes_enabled=_changes_tools,
                 dlog=_dlog, session_id=session_id, user_id=user_id)
 
         # smart_stream sets this flag only for Edit; execute_task also opts in
@@ -3221,6 +3252,7 @@ async def run_natural_pipeline_stream(
         # this flag an edit-intent turn is nudged to write code and ends with a
         # false "no changes" notice (seen with real gpt-6.2-sol, 2026-12-12).
         _ran_plans_lookup = False
+        _ran_changes_tool = False
         _sheet_run_id = uuid.uuid4().hex
         _preflight_rounds = 0
         # Native-tool completeness pass (GPT). See the block before the preflight
@@ -3947,6 +3979,7 @@ async def run_natural_pipeline_stream(
                         screenshot_app_enabled=_screenshot_app_tools,
                         deploy_watch_enabled=_deploy_watch_tools,
                         resolve_enabled=_resolve_tools,
+                        changes_enabled=_changes_tools,
                         diagram_enabled=not _wants_edit,
                         dlog=_dlog, session_id=session_id, user_id=user_id)
                     _gpt_call_kwargs["tools"] = _grok_tools
@@ -5541,6 +5574,32 @@ async def run_natural_pipeline_stream(
                     _dispatch_end(bool(_rc_done), _rc_note)
                     continue
 
+                if _kind == "changes_request":
+                    from services.change_tool import resolve_changes_call as _resolve_changes
+                    from services.tool_footer import tool_footer as _tool_footer
+                    _ch_done = {"note": "", "ran": False}
+                    _ch_wait0 = _approval_wait_s(client_inbox)
+                    async for _ch_ev in _resolve_changes(
+                        _data, session_id=session_id or "", user_id=user_id or "",
+                        client_inbox=client_inbox, dlog=_dlog,
+                    ):
+                        if _ch_ev.get("type") == "changes_done":
+                            _ch_done = _ch_ev
+                        else:
+                            _o = _tool_tracker.observe(_ch_ev)
+                            if _o:
+                                yield sse(_o)
+                            yield sse(_ch_ev)
+                    _streaming_t0 += _approval_wait_s(client_inbox) - _ch_wait0
+                    # The request was about existing changes, so no new edit is owed.
+                    _ran_changes_tool = True
+                    current_messages = current_messages + [
+                        {"role": "assistant", "content": _assistant_echo},
+                        {"role": "user", "content": _tool_footer("changes_request", _ch_done["note"])},
+                    ]
+                    _dispatch_end(bool(_ch_done["ran"]), _ch_done["note"])
+                    continue
+
                 if _kind == "deploy_watch":
                     from services.deploy_watch.runner import resolve_deploy_watch_call as _resolve_deploy
                     _dw_body = _data if isinstance(_data, str) else str(_data or "")
@@ -6311,6 +6370,7 @@ async def run_natural_pipeline_stream(
                     or (_ran_terminal_tool and _stop_after_command)
                     or (_ran_sheet_tool and not _has_edits_or_plan)
                     or (_ran_plans_lookup and not _has_edits_or_plan)
+                    or (_ran_changes_tool and not _has_edits_or_plan)
                 ):
                     _dlog(
                         "agent_loop_terminal_answer_exit" if _ran_terminal_tool
@@ -8675,6 +8735,7 @@ async def run_natural_pipeline_stream(
                     or (_ran_terminal_tool and _stop_after_command)
                     or (_ran_sheet_tool and not skipped_changes_struct)
                     or (_ran_plans_lookup and not skipped_changes_struct)
+                    or (_ran_changes_tool and not skipped_changes_struct)
                 ):
                     _dlog(
                         "no_edits_terminal_silent" if _ran_terminal_tool
@@ -11307,6 +11368,12 @@ async def run_natural_pipeline_stream(
                 "targeted_ctx":        _targeted_ctx,
             })
         _companion_budget = budget_chars(model_for("qa"), 0.25)
+        try:
+            from services.change_ledger import earlier_unapplied
+            _earlier_proposals = earlier_unapplied(session_id, [c["filename"] for c in change_shells])
+        except Exception as _ep_err:
+            _earlier_proposals = []
+            log_swallowed("natural_pipeline.earlier_proposals", _ep_err, session_id=session_id)
         # ── Pipeline deadline gate for the QA judge (session aaade983) ──────
         # In aaade983 the LLM QA calls STARTED at 827s — already 17s past the
         # 810s deadline — and ran 72s, finishing at 899.8s, 0.1s before
@@ -11427,7 +11494,7 @@ async def run_natural_pipeline_stream(
                 architect_risks=all_qa_risks,
                 targeted_context=cs["targeted_ctx"],
                 qa_feedback=None,
-                same_run_context=companion_context(cs, change_shells, _companion_budget),
+                same_run_context=companion_context(cs, change_shells, _companion_budget, _earlier_proposals),
                 user_request=user_request,
             ))
             for cs in change_shells
@@ -11954,7 +12021,7 @@ async def run_natural_pipeline_stream(
                         architect_risks=all_qa_risks,
                         targeted_context=change_shells[idx]["targeted_ctx"],
                         qa_feedback=None,
-                        same_run_context=companion_context(change_shells[idx], change_shells, _companion_budget),
+                        same_run_context=companion_context(change_shells[idx], change_shells, _companion_budget, _earlier_proposals),
                         user_request=user_request,
                     )))
                     for idx in _unscored
@@ -14877,7 +14944,7 @@ async def run_natural_pipeline_stream(
                     architect_risks=all_qa_risks,
                     targeted_context=change_shells[idx]["targeted_ctx"],
                     qa_feedback=qa_results[idx],   # pass prior QA so it knows what to watch for
-                    same_run_context=companion_context(change_shells[idx], change_shells, _companion_budget),
+                    same_run_context=companion_context(change_shells[idx], change_shells, _companion_budget, _earlier_proposals),
                     user_request=user_request,
                 )))
                 for idx in fixed_indices
@@ -15318,7 +15385,7 @@ async def run_natural_pipeline_stream(
                     architect_risks=all_qa_risks,
                     targeted_context=_cs["targeted_ctx"],
                     qa_feedback=None,
-                    same_run_context=companion_context(_cs, change_shells, _companion_budget) + "\n\nOther changes in this file, with their text:\n" + _sibling_text,
+                    same_run_context=companion_context(_cs, change_shells, _companion_budget, _earlier_proposals) + "\n\nOther changes in this file, with their text:\n" + _sibling_text,
                     user_request=user_request,
                 )
             from services.qa_recheck import recheck_composed as _recheck_composed
