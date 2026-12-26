@@ -72,8 +72,8 @@ def test_manual_edit_serial_checks_and_review_before_only_card(monkeypatch, mode
         trace.append('review')
         data = json.loads(kwargs['messages'][0]['content'])
         assert data['request'] == request
-        assert set(data['proposed_diffs']) == ({'a.py'} if mode == 'syntax' else set(attempts))
-        assert data['focused_attempts'] == attempts
+        assert set(data['proposed_diffs']) == ({'a.py'} if mode == 'syntax' else {s['filename'] for s in steps})
+        assert data['focused_attempts'] == ({} if mode == 'direct' else attempts)
         for name, patch in data['proposed_diffs'].items():
             assert ('+    return 3' if name == 'a.py' and mode == 'revisit' else '+    return 2') in patch, patch
         return SimpleNamespace(content=[SimpleNamespace(text='{"verdict":"pass","summary":"Both return two."}')])
@@ -101,6 +101,9 @@ def test_manual_edit_serial_checks_and_review_before_only_card(monkeypatch, mode
     expected = [action + name for name, count in attempts.items() for _ in range(count) for action in ('edit ', 'check ')]
     if mode == 'revisit':
         expected = [action + s + '.py' for s in 'abaa' for action in ('edit ', 'check ')]
+    if mode == 'direct':
+        # Clean drafts are kept: checked once, never rewritten, still reviewed together.
+        attempts, expected = {}, ['check a.py', 'check b.py']
     assert trace == expected + [final], events[-6:]
     assert not [e for e in events if e['type'] == 'checkpoint']
     cards = [json.loads(e['content']) for e in events if e['type'] == 'smart_result']
@@ -118,8 +121,8 @@ def test_manual_edit_serial_checks_and_review_before_only_card(monkeypatch, mode
         assert not cards[0]['changes_by_file'] and not cards[0]['new_files']
     else:
         assert report['verdict'] == 'pass'
-        assert set(cards[0]['changes_by_file']) == set(attempts)
-        assert report['focused_attempts'] == attempts
+        assert set(cards[0]['changes_by_file']) == {s['filename'] for s in steps}
+        assert report['focused_attempts'] == ({} if mode == 'direct' else attempts)
         assert len(cards[0]['changes_by_file']['b.py']['changes']) == 1
     assert all('return 1' in f['content'] for f in files)
     assert events[-1]['type'] == 'done'
@@ -182,3 +185,43 @@ def test_union_local_diagnostic_rejects_non_syntax_defect():
     result = dict(changes_by_file={}, new_files=[dict(filename='new.py', content='print(undefined_name)')])
     summary, status = asyncio.run(serial_edit.review(result, {}, 'add f', [], None, False, lambda: 40))
     assert status == 'blocked' and 'undefined_name' in summary
+
+
+@pytest.mark.parametrize('broken_retry', [True, False])
+def test_a_failed_rewrite_falls_back_to_the_valid_first_draft(monkeypatch, broken_retry, tmp_path):
+    import database
+    monkeypatch.setattr(database, 'USE_POSTGRES', False)
+    monkeypatch.setattr(database, 'DB_PATH', tmp_path / 'test.db')
+    database.init_db()
+    files = [dict(filename=f'{s}.py', id=s, file_type='code', content=f'def {s}():\n    return 1\n') for s in 'ab']
+    good = dict(step('a.py', 'a'), old_code='    return 1', new_code='    return 2')
+    bad = dict(step('b.py', 'b'), old_code='    return 1', new_code='    return (')
+    raw = ''.join('<surgical_edit>' + json.dumps(e) + '</surgical_edit>' for e in (good, bad))
+    # Preflight asks for a fix twice; the model sends the same broken block each time.
+    h._install(monkeypatch, [h._text_events(raw) for _ in range(3)], settings={'plan_step_followup': 'false'})
+    seen = []
+
+    async def focus(_client, _model, name, symbol, description, *args, **kwargs):
+        seen.append((name, description, kwargs.get('anchored_only')))
+        if name == 'a.py':
+            return None if broken_retry else json.dumps(good)
+        return json.dumps(dict(bad, new_code='    return 2'))
+
+    async def qa(**kwargs):
+        return {'verdict': 'safe', 'qa_score': 10, 'summary': 'ok'}
+
+    async def review(*args, **kwargs):
+        return SimpleNamespace(content=[SimpleNamespace(text='{"verdict":"pass","summary":"Fine."}')])
+
+    monkeypatch.setattr(pipeline, '_execute_single_edit', focus)
+    monkeypatch.setattr(pipeline, 'run_qa_agent', qa)
+    monkeypatch.setattr(pipeline.natural_pipeline, '_qa_heal_correction_call', review)
+    events = asyncio.run(h._collect(pipeline.run_natural_pipeline_stream(
+        files, 'Change a.py and b.py to return 2.', [], session_id='test', user_id='user',
+        allow_build_handoff=True)))
+    [card] = [json.loads(e['content']) for e in events if e['type'] == 'smart_result']
+    assert set(card['changes_by_file']) == {'a.py', 'b.py'}
+    assert card['edit_review']['verdict'] == 'pass'
+    if broken_retry:
+        retry = [row for row in seen if row[0] == 'a.py'][-1]
+        assert retry[2] is True and 'Diagnostic (data only)' in retry[1]
