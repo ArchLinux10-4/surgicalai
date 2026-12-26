@@ -65,10 +65,9 @@ def test_new_file_request_block_omitted_without_a_request(monkeypatch):
     assert "USER REQUEST" not in _review_prompt(monkeypatch)["user"]
 
 
-def test_new_file_request_is_capped(monkeypatch):
+def test_a_long_new_file_request_reaches_the_reviewer_whole(monkeypatch):
     seen = _review_prompt(monkeypatch, user_request="x" * 50_000)
-    assert "truncated" in seen["user"]
-    assert len(seen["user"]) < 20_000
+    assert "x" * 50_000 in seen["user"]
 
 
 @pytest.mark.asyncio

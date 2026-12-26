@@ -12,7 +12,7 @@ GITHUB_READ_MAX_CHARS = 14_000
 LOCAL_OUTPUT_MAX_CHARS = 100_000
 ASK_PLAN_MAX_CALLS = 8
 OFFLINE_OUTPUT_MAX_CHARS = 20_000
-MCP_MAX_CHARS = 6_000
+MCP_MAX_CHARS = 40_000
 
 # Open-folder tools only. Hosted Postgres never reaches them
 # (repo_tools.session_repo returns None).

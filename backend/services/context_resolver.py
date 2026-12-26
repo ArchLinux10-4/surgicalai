@@ -52,6 +52,7 @@ SymbolMapsByName = Dict[str, Tuple]
 MAX_TOTAL_LINES = 400   # hard cap across all resolved sections
 MAX_SYMBOLS_PER_REQUEST = 4  # max symbols returned for grep/callers/usages
 MAX_CALLERS = 5          # max unique call sites for callers/usages
+_GREP_WHOLE_SYMBOL_LINES = 120  # a larger symbol is shown around the match instead
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -62,6 +63,7 @@ def resolve_context_requests(
     requests: List[Dict],
     symbol_maps_by_name: SymbolMapsByName,
     requesting_file: str = "",
+    max_lines: int = 0,
 ) -> str:
     """
     Resolve a list of context requests from the Surgeon into formatted code.
@@ -75,13 +77,18 @@ def resolve_context_requests(
 
     resolved: List[str] = []
     total_lines = 0
+    cap = max_lines or MAX_TOTAL_LINES
 
-    for req in requests:
-        if total_lines >= MAX_TOTAL_LINES:
+    for n, req in enumerate(requests):
+        if total_lines >= cap:
+            resolved.append(
+                "[NOT ANSWERED, the line limit for one reply was reached: "
+                f"{describe_requests(requests[n:])}. Ask for these again.]"
+            )
             break
 
         req_type = req.get("type", "")
-        remaining = MAX_TOTAL_LINES - total_lines
+        remaining = cap - total_lines
 
         if req_type == "symbol":
             section = _resolve_symbol(
@@ -120,11 +127,13 @@ def resolve_context_requests(
         else:
             continue
 
-        if section:
+        if not section:
+            resolved.append(f"[Nothing found for: {describe_requests([req])}]")
+        else:
             resolved.append(section)
             total_lines += section.count("\n") + 1
 
-    if not resolved:
+    if not total_lines:
         return ""
 
     header = (
@@ -228,6 +237,7 @@ def _resolve_grep(
 
     found_symbols: List[Tuple[str, object]] = []  # (fname, symbol) deduplicated
     seen_paths: set = set()
+    seen_lines: list = []
 
     for fname, (smap, sf) in symbol_maps_by_name.items():
         if file_hint and not _file_matches(fname, file_hint):
@@ -246,7 +256,7 @@ def _resolve_grep(
 
             # Try AST expansion first
             enclosing = _enclosing_symbol(lineno, smap)
-            if enclosing:
+            if enclosing and enclosing.end_line - enclosing.start_line < _GREP_WHOLE_SYMBOL_LINES:
                 key = f"{fname}::{enclosing.full_path}"
                 if key not in seen_paths:
                     seen_paths.add(key)
@@ -254,8 +264,10 @@ def _resolve_grep(
             else:
                 # No AST symbol — create a tight raw window (±20 lines)
                 key = f"{fname}::L{lineno}"
-                if key not in seen_paths:
+                near = any(k == fname and abs(at - lineno) <= 20 for k, at in seen_lines)
+                if key not in seen_paths and not near:
                     seen_paths.add(key)
+                    seen_lines.append((fname, lineno))
                     ws = max(0, i - 20)
                     we = min(len(lines), i + 21)
                     raw = "\n".join(
@@ -291,6 +303,11 @@ def _resolve_grep(
             parts.append(block)
             used += block.count("\n") + 1
 
+    if len(found_symbols) >= MAX_SYMBOLS_PER_REQUEST:
+        parts.append(
+            f'[Only the first {MAX_SYMBOLS_PER_REQUEST} places matching "{pattern}" are shown. '
+            "Name a file or use a narrower pattern to see others.]"
+        )
     return "\n\n".join(parts)
 
 
@@ -320,9 +337,14 @@ def _resolve_lines(
         e = min(len(lines), end)
         e = min(e, s + line_budget)
         chunk = "\n".join(f"{s + j + 1:5d}: {lines[s + j]}" for j in range(e - s))
+        wanted = min(len(lines), end)
+        note = (
+            f"\n[Lines {e + 1}-{wanted} of {fname} are not shown. Ask for them next.]"
+            if wanted > e else ""
+        )
         return (
-            f"LINE RANGE [{fname} L{start}–{e}]:\n"
-            f"{chunk}"
+            f"LINE RANGE [{fname} L{s + 1}–{e} of {len(lines)}]:\n"
+            f"{chunk}{note}"
         )
 
     return ""
@@ -407,6 +429,9 @@ def _resolve_callers(
             parts.append(block)
             used += block.count("\n") + 1
 
+    if len(found) >= MAX_CALLERS:
+        parts.append(f"[Only the first {MAX_CALLERS} call sites are shown. Use grep with a file to see others.]")
+
     return "\n\n".join(parts)
 
 
@@ -477,6 +502,9 @@ def _resolve_usages(
             parts.append(block)
             used += block.count("\n") + 1
 
+    if len(found) >= MAX_CALLERS:
+        parts.append(f"[Only the first {MAX_CALLERS} usages are shown. Use grep with a file to see others.]")
+
     return "\n\n".join(parts)
 
 
@@ -516,8 +544,12 @@ def _format_symbol_block(fname: str, sym, reason: str, line_budget: int) -> str:
 
     # Truncate to budget
     if len(lines) > line_budget:
+        total = len(code.splitlines())
         lines = lines[:line_budget]
-        lines.append(f"  ... [{len(code.splitlines()) - line_budget} more lines truncated]")
+        lines.append(
+            f"  ... [lines {start + line_budget}-{start + total - 1} of {fname} not shown; "
+            'ask with {"type": "lines"} to read them]'
+        )
 
     numbered = "\n".join(f"{start + j:5d}: {lines[j]}" for j in range(len(lines)))
     path = getattr(sym, "full_path", "?")

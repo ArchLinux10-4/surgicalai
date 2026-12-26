@@ -221,13 +221,13 @@ def test_get_pr_and_diff_lead_with_a_summary(fake_repo):
     assert diff.startswith("PR #12: Fix login")
     assert "1 file changed, +40/-5" in diff
     assert "Files:" in diff
-    assert "[patch truncated]" not in diff
+    assert "[patch truncated" not in diff
 
 
 def test_long_patch_is_marked_truncated(fake_repo):
-    fake_repo.prs = [_pr(patch="+" + ("x" * 5000))]
+    fake_repo.prs = [_pr(patch="+" + ("x" * 50_000))]
     diff = _run("get_pr_diff", {"pr_number": 12})
-    assert "[patch truncated]" in diff
+    assert "[patch truncated: read the file" in diff
 
 
 def test_get_issue_and_comments(fake_repo):

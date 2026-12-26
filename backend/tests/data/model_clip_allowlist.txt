@@ -1,0 +1,106 @@
+routers/chat.py: "diff": diff[:8000],
+routers/chat.py: **({"thinking_text": "".join(_impl_thinking)[:20000]}
+routers/chat.py: **({"thinking_text": "".join(_resume_thinking)[:20000]}
+routers/chat.py: _mode_think = "".join(_mode_thinking)[:20000]
+routers/chat.py: _task_msg_metadata["thinking_text"] = str(thinking_text)[:20000]
+routers/chat.py: _thinking_text = "".join(_thinking_parts)[:20000]
+routers/chat.py: thinking=("".join(_think_parts))[:24000])
+routers/chat.py: thinking=("".join(_think_parts))[:24000],
+routers/chat.py: total_chars += len(content[:4000])
+routers/debug.py: event_name = str(body.get("event", "unknown"))[:_CLIENT_EVENT_MAX_STR]
+routers/debug.py: key = str(k)[:_CLIENT_EVENT_MAX_STR]
+routers/debug.py: out[key] = str(v)[:_CLIENT_EVENT_MAX_STR]
+routers/debug.py: out[key] = v[:_CLIENT_EVENT_MAX_STR]
+routers/debug.py: return {"_nonobject": str(data)[:_CLIENT_EVENT_MAX_STR]}
+routers/debug.py: session_id=str(body.get("session_id", ""))[:_CLIENT_EVENT_MAX_STR],
+routers/images.py: return body.images[:MAX_INPUT_IMAGES]
+routers/session_files.py: return f"(CSV parse error: {e})\n\n{content[:2000]}"
+routers/tests.py: output = output[:MAX_OUTPUT_CHARS]
+services/anthropic_billing.py: (error_message or "")[:1000],
+services/browser_agent/format.py: body = body[:SNAPSHOT_MAX_CHARS].rsplit("\n", 1)[0]
+services/browser_agent/grammar.py: call["text"] = str(args["text"])[:TYPE_MAX_CHARS]
+services/browser_agent/grammar.py: call[field] = str(args[field]).strip()[:2000]
+services/build_decisions.py: "answer": (answer_text or "").strip()[:2000],
+services/build_decisions.py: meta["build_pause"] = dict(pause, status="answered", answer=(answer_text or "")[:2000])
+services/build_events.py: text = text[:MAX_LINE]
+services/build_plan_context.py: "diff": diff[:8000],
+services/build_receipts.py: raise RuntimeError('Not written: ' + '\n'.join(errors[:10])[:3000])
+services/build_verification.py: reason = COMPILER + "\n" + "\n".join(ordered[:24])[:5000]
+services/build_verification.py: return summary + ("\n" + "\n".join(check.errors[:24])[:5000] if check.errors else "")
+services/change_ledger.py: for n, r in enumerate(rows[:MAX_ROWS], 1):
+services/chat_titles.py: collapsed = _WHITESPACE_RE.sub(" ", _strip_inline(source.strip()[:_SCAN_LIMIT])).strip()
+services/chat_titles.py: line = _LEADING_MARKUP_RE.sub("", line.strip()[:_SCAN_LIMIT])
+services/check_summary.py: line = line[:MAX_LINE_CHARS]
+services/check_summary.py: lines = [ln.rstrip()[:MAX_LINE_CHARS] for ln in (plain or "").splitlines() if ln.strip()]
+services/check_summary.py: return "\n".join(parts)[:MAX_NOTE_CHARS]
+services/check_summary.py: return text[:MAX_NOTE_CHARS]
+services/context_usage/compose_edit.py: clean_history.append({"role": role, "content": content[:4000]})
+services/datalab/loader.py: for name, df in list(dfs.items())[:MAX_SHEETS]:
+services/datalab/loader.py: for ws in wb.worksheets[:MAX_SHEETS]:
+services/datalab/loader.py: sample = text[:8192]
+services/datalab/profiler.py: dict(zip(cols, r)) for r in sheet.rows[:MAX_ROWS_PROFILE_SAMPLE]
+services/domain_guides/match.py: sample = _FENCE.sub(" ", (text or "")[:2000])
+services/edit_intent.py: out.append(strip_attachment_hint(content)[:1500])
+services/git_cli.py: return "PR files (untrusted data): " + shown[:1500] + (" [partial list]" if partial else "")
+services/github_context_tools.py: body = body[:10_000] + " [comment truncated]"
+services/github_context_tools.py: body = body[:20_000] + "\n[body truncated]"
+services/github_context_tools.py: candidates = candidates[:_SEARCH_FALLBACK_MAX_FILES]
+services/github_context_tools.py: for e in blobs[:_LIST_FILES_MAX_ENTRIES]:
+services/github_context_tools.py: if b"\x00" in raw[:8000]:
+services/github_context_tools.py: return patch[:40_000] + "\n[patch truncated: read the file to see the rest]"
+services/github_natural_tag.py: if b"\x00" in raw[:8000]:
+services/grok_ask_plan_native.py: reasoning_text = (reasoning_text + rc)[:2000]
+services/inapp_browser.py: "outer_html": str(payload.get("outerHTML") or payload.get("outer_html") or "")[:4000],
+services/inapp_browser.py: await self._cdp.send("Input.insertText", {"text": str(text)[:4000]})
+services/live_edit_stream.py: return "\n".join(lines[:_MAX_ORIGINAL_LINES]), True
+services/local_exec.py: "stdout": shown[:1_000_000],
+services/mcp_client.py: "text": text[:1500],
+services/mcp_client.py: payload = json.dumps({"servers": servers[:MAX_SERVERS]})
+services/mcp_client.py: return (prefix + suffix)[:MAX_RESULT_CHARS]
+services/offline/offline_pipeline.py: text = text[:_PLAIN_CHAT_FILE_MAX_CHARS] + "\n... [truncated]"
+services/openai_web_search.py: for src in sources[:MAX_SOURCES]:
+services/openai_web_search.py: return (prefix + suffix)[:MAX_RESULT_CHARS]
+services/openai_web_search.py: return text[:MAX_QUERY_CHARS]
+services/openai_web_search.py: shown = [s for s in sources if isinstance(s, dict) and s.get("url")][:MAX_SOURCES]
+services/openai_web_search.py: {"type": "web_search_query", "content": (query or "")[:MAX_QUERY_CHARS]},
+services/pipeline/file_context.py: preview = content[:1500] + (f"\n...[{len(content)-1500} chars]" if len(content) > 1500 else "")
+services/pipeline/file_requests.py: # ── Markers go FIRST so [:4000] truncation never chops them ──
+services/pipeline/llm_calls.py: # starving it. Replaces the old blind per-message `str(content)[:8000]` chop
+services/pipeline/natural_pipeline.py: _grok_reasoning_text = (_grok_reasoning_text + _rc)[:2000]
+services/pipeline/natural_pipeline.py: _tb = _tb_sheet.format_exc()[:1500]
+services/pipeline/plan_window.py: for i in targets[:PLAN_EXECUTE_MAX_WINDOW]:
+services/pipeline/qa.py: output = (result.stdout + result.stderr)[:3000]
+services/plan_hits.py: "meta": meta[:MAX_TEXT],
+services/plan_hits.py: "meta": one_line(str(item.get("meta") or ""))[:MAX_TEXT],
+services/plan_hits.py: "title": m["title"][:MAX_TEXT],
+services/plan_hits.py: "title": one_line(str(item.get("title") or ""), "Plan")[:MAX_TEXT],
+services/plan_search.py: for i, t in enumerate(tasks[:_MAX_STATUS_STEPS], 1):
+services/plan_step_outcome.py: "requirements": reqs[:MAX_REQUIREMENTS],
+services/preflight.py: shown = problems[:_MAX_PROBLEMS]
+services/preview_check.py: "errors": errors[:_MAX_ERRORS],
+services/preview_check.py: "logs": logs[:_MAX_LOGS],
+services/preview_check.py: piece = piece[:80_000]
+services/preview_check.py: return STOP_TAG_ORDER[:GPT_STOP_LIMIT]
+services/preview_check.py: shown_errors = (judged.get("errors") or [])[:_MAX_ERRORS]
+services/preview_check.py: shown_logs = (judged.get("logs") or [])[:_MAX_LOGS]
+services/project_typecheck.py: raise RuntimeError(f"TypeScript check incomplete: {result.stderr.strip()[:1500]}")
+services/repo_lints.py: return cleaned[:_MAX_PATHS], truncated
+services/repo_lints.py: shown = errors[:_MAX_FINDINGS]
+services/repo_tools.py: "terms": [str(t) for t in terms if str(t).strip()][:REPO_SEARCH_MAX_TERMS],
+services/repo_tools.py: parsed[field] = raw.strip()[:_DIFF_FIELD_MAX]
+services/repo_tools.py: return out[:_RG_STDOUT_MAX], False, len(out) > _RG_STDOUT_MAX
+services/research_intent.py: sample = _FENCE.sub(" ", text[:2000])
+services/semantic_chunks.py: return out[:MAX_CHUNKS_PER_FILE]
+services/semantic_chunks.py: text = head + "\n".join(lines[a - 1:b])[:MAX_CHARS]
+services/sheet_tools.py: traceback=traceback.format_exc()[:1500],
+services/steering.py: text = text[:STEER_MAX_CHARS]
+services/task_planner.py: tasks = tasks[:MAX_AGENT_TASKS]
+services/task_runner.py: thinking=("".join(think_parts))[:24000])
+services/task_runner.py: thinking=("".join(think_parts))[:24000],
+services/task_runner.py: update_task(task_id, thinking=("".join(think_parts))[:24000])
+services/tool_activity.py: target = _clip(str((parsed or {}).get("change_id") if isinstance(parsed, dict) else parsed or "")[:MAX_TARGET], MAX_TARGET)
+services/tool_activity.py: target = _clip(str(parsed or "")[:MAX_TARGET], MAX_TARGET)
+services/usage_meter.py: return json.dumps(kwargs.get("messages") or [])[:200000]
+services/user_memory.py: chosen = [row for score, row in sorted(scored, key=lambda item: item[0], reverse=True) if score > 0][:RECALL_LIMIT]
+services/user_memory.py: return "\n".join(lines)[:MAX_MEMORY_CHARS]
+services/user_memory.py: summary = (row.get("session_summary") or "")[:MAX_SUMMARY_CHARS]

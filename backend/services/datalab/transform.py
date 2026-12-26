@@ -12,6 +12,7 @@ Architect model is a Claude model (claude-opus-4-6 default), per project rule.
 """
 from __future__ import annotations
 
+from services.model_context import fit
 import json
 import re
 from dataclasses import dataclass, field
@@ -78,7 +79,7 @@ def _build_user_message(profile: dict, table_map: dict, user_request: str,
     }
     msg = (
         "Workbook profile and request below. Author the DuckDB SQL.\n\n"
-        + json.dumps(payload, default=str)[:60000]
+        + fit(json.dumps(payload, default=str), label="the workbook profile", budget=200_000, recover="")
     )
     if prior_error:
         msg += (

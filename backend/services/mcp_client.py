@@ -461,7 +461,33 @@ def flatten_call_result(result) -> tuple:
     return "\n".join(parts), is_error
 
 
-def format_result(server_id: str, tool: str, text: str, nonce: Optional[str] = None) -> str:
+# A long result is kept so the rest can be read without running the tool again.
+PAGE_ARG = "read_from"
+_PAGES: "dict[str, str]" = {}
+_MAX_PAGES = 16
+
+
+def _page_key(user_id: str, server_id: str, tool: str, arguments: dict) -> str:
+    args = {k: v for k, v in (arguments or {}).items() if k != PAGE_ARG}
+    return json.dumps([user_id, server_id, tool, args], sort_keys=True, default=str)
+
+
+def _keep_pages(key: str, text: str) -> None:
+    _PAGES.pop(key, None)
+    _PAGES[key] = text
+    while len(_PAGES) > _MAX_PAGES:
+        _PAGES.pop(next(iter(_PAGES)))
+
+
+def _page_offset(value) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def format_result(server_id: str, tool: str, text: str, nonce: Optional[str] = None,
+                  offset: int = 0) -> str:
     """Wrap untrusted tool text. The closing tag is kept."""
     raw = nonce or secrets.token_hex(8)
     clean = re.sub(r"[^0-9a-fA-F]", "", str(raw))[:16] or secrets.token_hex(8)
@@ -476,9 +502,15 @@ def format_result(server_id: str, tool: str, text: str, nonce: Optional[str] = N
     room = MAX_RESULT_CHARS - len(prefix) - len(suffix)
     if room < 0:
         return (prefix + suffix)[:MAX_RESULT_CHARS]
+    total = len(body)
+    body = body[offset:]
     if len(body) > room:
-        note = "\nOutput was cut. Ask for a narrower call if you need the rest."
-        body = body[: max(0, room - len(note))] + note
+        keep = max(0, room - 300)
+        end = offset + keep
+        body = body[:keep] + (
+            f"\n[INCOMPLETE: characters {offset}-{end} of {total} are shown. To read on, call "
+            f"this tool again with the same arguments plus \"{PAGE_ARG}\": {end}.]"
+        )
     return prefix + body + suffix
 
 
@@ -586,13 +618,18 @@ async def resolve_mcp_call(
     servers = load_servers(user_id)
     server = _find_server(servers, server_id)
     tool = _find_tool(server, tool_name) if server and server.get("enabled") else None
+    key = _page_key(user_id, server_id, tool_name, arguments)
+    saved = _PAGES.get(key) if PAGE_ARG in arguments else None
+    offset = _page_offset(arguments.get(PAGE_ARG)) if saved is not None else 0
     decision = decide_mcp_call(
         known=bool(server and server.get("enabled") and tool),
         always_allow=bool(tool and tool.get("always_allow")),
         has_inbox=client_inbox is not None,
         calls_so_far=calls_so_far,
     )
-    if decision["needs_approval"]:
+    if saved is not None and server and server.get("enabled"):
+        pass  # reading more of a result already fetched; nothing runs
+    elif decision["needs_approval"]:
         yield {
             "type": "mcp_approval_needed",
             "server": server_id,
@@ -620,7 +657,9 @@ async def resolve_mcp_call(
     error = None
     text = ""
     try:
-        if runner is not None:
+        if saved is not None:
+            out = {"text": saved}
+        elif runner is not None:
             out = await runner(server=server, tool=tool_name, arguments=arguments)
         else:
             out = await run_tool(server, tool_name, arguments)
@@ -659,7 +698,9 @@ async def resolve_mcp_call(
         yield {"type": "mcp_done", "run": True, "counted": True, "note": note,
                "server": server_id, "tool": tool_name}
         return
-    wrapped = format_result(server_id, tool_name, text)
+    if len(text) > MAX_RESULT_CHARS - 1000:
+        _keep_pages(key, text)
+    wrapped = format_result(server_id, tool_name, text, offset=offset)
     yield {
         "type": "mcp_call",
         "server": server_id,

@@ -79,10 +79,14 @@ def test_request_block_is_omitted_when_there_is_no_request(monkeypatch):
     assert "USER REQUEST" not in seen["user"]
 
 
-def test_very_long_request_is_capped(monkeypatch):
+def test_a_long_request_reaches_the_reviewer_whole(monkeypatch):
     seen = _review_prompt(monkeypatch, user_request="x" * 50_000)
-    assert len(seen["user"]) < 20_000
-    assert "truncated" in seen["user"]
+    assert "x" * 50_000 in seen["user"]
+
+
+def test_a_request_too_big_for_the_model_says_what_is_missing(monkeypatch):
+    seen = _review_prompt(monkeypatch, user_request="x" * 2_000_000)
+    assert "INCOMPLETE VIEW of the user request" in seen["user"]
 
 
 @pytest.mark.asyncio

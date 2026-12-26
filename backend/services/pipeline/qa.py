@@ -4,6 +4,13 @@ import os as _os
 import json
 import re
 from database import get_setting
+from services.model_context import (
+    NEED_CONTEXT_RULES,
+    budget_chars,
+    fit,
+    parse_need_context,
+    run_with_reads,
+)
 from services.model_roles import model_for
 from .common import (
     AsyncAnthropic,
@@ -468,15 +475,14 @@ async def _run_qa_for_new_file(file_result: dict, codebase_context: str, user_id
     # Same reason as run_qa_agent: without the user's words the reviewer cannot
     # notice a name, limit or value the build agent wrote differently.
     _req_text = (user_request or "").strip()
-    if len(_req_text) > 6000:
-        _req_text = _req_text[:6000] + "\n...[request truncated]"
+    _req_text = fit(_req_text, label="the user request", budget=budget_chars(_model, 0.2), recover="")
     _request_block = (
         "USER REQUEST (verbatim; this is what the user actually asked for):\n"
         f"{_req_text}\n\n"
     ) if _req_text else ""
 
     prefix = f"""{_request_block}CODEBASE CONTEXT (imports, types, and API signatures in the project):
-{codebase_context[:3000]}
+{fit(codebase_context, label="the codebase context", budget=budget_chars(_model, 0.2), recover="Do not assume what the unshown part says.")}
 
 NEW FILE: {filename}
 """
@@ -887,6 +893,7 @@ async def run_qa_agent(
     qa_feedback: dict = None,
     same_run_context: str = "",
     user_request: str = "",
+    read_sources: dict = None,
 ) -> dict:
     """
     QA agent: verifies Surgeon output before showing diff card to user.
@@ -938,7 +945,8 @@ async def run_qa_agent(
 
     _orig_snippet = _cap_code(original_code)
     _new_snippet = _cap_code(new_code)
-    other_ctx = other_files_context[:8000] + ("\n... [truncated]" if len(other_files_context) > 8000 else "")
+    other_ctx = fit(other_files_context, label="the other files in this session",
+                    budget=budget_chars(_qa_model, 0.25))
     # Unchanged flag for QA awareness
     _no_change = _orig_snippet.strip() == _new_snippet.strip()
 
@@ -979,10 +987,10 @@ async def run_qa_agent(
     if qa_feedback:
         _issues = []
         for _qk in ("import_issues", "type_errors", "logic_errors", "downstream_risks"):
-            for _qi in (qa_feedback.get(_qk) or [])[:2]:
+            for _qi in (qa_feedback.get(_qk) or []):
                 _issues.append(f"  - {_qk.replace('_', ' ')}: {_qi}")
         if qa_feedback.get("plan_deviation"):
-            _issues.append(f"  - plan deviation: {qa_feedback['plan_deviation'][:150]}")
+            _issues.append(f"  - plan deviation: {qa_feedback['plan_deviation']}")
         if _issues:
             _qa_feedback_block = (
                 "\n\nPREVIOUS QA FAILURE — Surgeon already attempted this. These issues were found:\n"
@@ -1045,8 +1053,7 @@ async def run_qa_agent(
     # build agent dropped or mangled (a path, a name, a value) is invisible
     # otherwise: the description it wrote describes the code it wrote.
     _req_text = (user_request or "").strip()
-    if len(_req_text) > 6000:
-        _req_text = _req_text[:6000] + "\n...[request truncated]"
+    _req_text = fit(_req_text, label="the user request", budget=budget_chars(_qa_model, 0.2), recover="")
     _request_block = (
         "USER REQUEST (verbatim; this is what the user actually asked for):\n"
         f"{_req_text}\n\n"
@@ -1114,55 +1121,75 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
     _qa_had_starvation = False  # tracks thinking-starvation for retry logic
     _qa_required = ("behavior_cases",) if isinstance(targeted_context, ProbeRequest) else ("verdict", "qa_score")
     _qa_reask = ""
+    _qa_can_read = bool(read_sources) and not isinstance(targeted_context, ProbeRequest)
+    if _qa_can_read:
+        review_system += ("\n\n" + NEED_CONTEXT_RULES
+                          + "Reads return the files as they were before this change.")
+
+    async def _ask_claude(_user: str) -> str:
+        # --- Robust QA call for adaptive-thinking models ---
+        # Session 69ee9da7: Sonnet 5 with max_tokens=4000/6000 spent ALL
+        # tokens on thinking, zero text output → QA failure on 1763-line
+        # symbol.
+        _dlog("qa_call_config", session_id=session_id,
+              model=_qa_model, attempt=_qa_attempt,
+              wrapper="safe_claude_call")
+        _qa_msg = await _safe_claude_call_refusal_fallback(
+            _qa_aclient, model=_qa_model,
+            desired_text_tokens=16000,
+            system=review_system,
+            messages=[{"role": "user", "content": _user}],
+        )
+        if _is_refusal_response(_qa_msg):
+            # Refusal text can be partial prose — never let the prose
+            # fallback below turn it into a verdict.
+            raise _QARefusalError("QA model refused the request (stop_reason=refusal)")
+        # Iterate blocks defensively — adaptive-thinking models may emit
+        # non-text blocks first, so content[0] is not guaranteed to be text.
+        _qa_raw_text = "".join(
+            _qb.text for _qb in _qa_msg.content if hasattr(_qb, "text")
+        ).strip()
+        _dlog("qa_response_blocks", session_id=session_id,
+              block_count=len(_qa_msg.content),
+              block_types=[getattr(_qb, "type", "?") for _qb in _qa_msg.content],
+              # stop_reason/output_tokens were NOT logged in session
+              # dd543a3a, which made the empty-response mechanism
+              # unprovable. Log them so the next occurrence is provable.
+              stop_reason=getattr(_qa_msg, "stop_reason", None),
+              output_tokens=getattr(getattr(_qa_msg, "usage", None), "output_tokens", None))
+        if not _qa_raw_text:
+            # Empty text (e.g. thinking-only response). Raise a clear,
+            # typed error so the retry loop fires with a logged cause
+            # instead of an opaque JSONDecodeError on "".
+            _dlog("qa_agent_empty_text",
+                  session_id=session_id, filename=filename,
+                  symbol=symbol_path, model=_qa_model,
+                  attempt=_qa_attempt,
+                  stop_reason=getattr(_qa_msg, "stop_reason", None),
+                  block_types=[getattr(_qb, "type", "?") for _qb in _qa_msg.content],
+                  user_id=user_id)
+            raise ValueError(
+                f"QA model returned no text blocks "
+                f"(stop_reason={getattr(_qa_msg, 'stop_reason', None)})"
+            )
+        return _qa_raw_text
+
+    async def _ask_openai(_user: str) -> str:
+        return await asyncio.to_thread(
+            _openai_qa_json, client, review_system, _user, session_id)
+
+    async def _ask(_call, _user: str) -> str:
+        _raw = await run_with_reads(
+            _call, _user, sources=read_sources if _qa_can_read else {},
+            budget=budget_chars(_qa_model, 0.25))
+        if parse_need_context(_raw):
+            raise ValueError("QA kept asking to read and gave no verdict")
+        return _raw
+
     for _qa_attempt in range(2):
       try:
         if _qa_use_claude:
-            # --- Robust QA call for adaptive-thinking models ---
-            # Session 69ee9da7: Sonnet 5 with max_tokens=4000/6000 spent ALL
-            # tokens on thinking, zero text output → QA failure on 1763-line
-            # symbol.  Session b7d8f1b0: fix attempt with max_tokens=16000 +
-            # adaptive thinking still starved (16K all thinking); retry at
-            _dlog("qa_call_config", session_id=session_id,
-                  model=_qa_model, attempt=_qa_attempt,
-                  wrapper="safe_claude_call")
-            _qa_msg = await _safe_claude_call_refusal_fallback(
-                _qa_aclient, model=_qa_model,
-                desired_text_tokens=16000,
-                system=review_system,
-                messages=[{"role": "user", "content": user_msg + _qa_reask}],
-            )
-            if _is_refusal_response(_qa_msg):
-                # Refusal text can be partial prose — never let the prose
-                # fallback below turn it into a verdict.
-                raise _QARefusalError("QA model refused the request (stop_reason=refusal)")
-            # Iterate blocks defensively — adaptive-thinking models may emit
-            # non-text blocks first, so content[0] is not guaranteed to be text.
-            _qa_raw_text = "".join(
-                _qb.text for _qb in _qa_msg.content if hasattr(_qb, "text")
-            ).strip()
-            _dlog("qa_response_blocks", session_id=session_id,
-                  block_count=len(_qa_msg.content),
-                  block_types=[getattr(_qb, "type", "?") for _qb in _qa_msg.content],
-                  # stop_reason/output_tokens were NOT logged in session
-                  # dd543a3a, which made the empty-response mechanism
-                  # unprovable. Log them so the next occurrence is provable.
-                  stop_reason=getattr(_qa_msg, "stop_reason", None),
-                  output_tokens=getattr(getattr(_qa_msg, "usage", None), "output_tokens", None))
-            if not _qa_raw_text:
-                # Empty text (e.g. thinking-only response). Raise a clear,
-                # typed error so the retry loop fires with a logged cause
-                # instead of an opaque JSONDecodeError on "".
-                _dlog("qa_agent_empty_text",
-                      session_id=session_id, filename=filename,
-                      symbol=symbol_path, model=_qa_model,
-                      attempt=_qa_attempt,
-                      stop_reason=getattr(_qa_msg, "stop_reason", None),
-                      block_types=[getattr(_qb, "type", "?") for _qb in _qa_msg.content],
-                      user_id=user_id)
-                raise ValueError(
-                    f"QA model returned no text blocks "
-                    f"(stop_reason={getattr(_qa_msg, 'stop_reason', None)})"
-                )
+            _qa_raw_text = await _ask(_ask_claude, user_msg + _qa_reask)
             _dlog("qa_agent_raw_response",
                   session_id=session_id, filename=filename,
                   symbol=symbol_path, model=_qa_model,
@@ -1190,8 +1217,7 @@ ARCHITECT PRE-ANALYSIS RISKS (evaluate each in risk_verdicts):
         else:
             client = _get_client(user_id)
 
-            _qa_raw_text = await asyncio.to_thread(
-                _openai_qa_json, client, review_system, user_msg, session_id)
+            _qa_raw_text = await _ask(_ask_openai, user_msg + _qa_reask)
             _dlog("qa_agent_raw_response",
                   session_id=session_id, filename=filename,
                   symbol=symbol_path, model=_qa_model,
