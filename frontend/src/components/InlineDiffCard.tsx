@@ -22,6 +22,7 @@ import type { ApplyProgress } from '../lib/applyProgress'
 import { applyStageLabel } from '../lib/applyProgress'
 import { clientLog } from '../lib/clientLog'
 import { buildQARetryReportText } from '../lib/qaRetryReport'
+import { retryFailedStepsMessage } from '../lib/failedSteps'
 import { getApplyGate, provenanceEvidence } from '../lib/qaApplyPolicy'
 import { parseServerUtc, relativeTimeFromServer } from '../lib/relativeTime'
 
@@ -1991,13 +1992,10 @@ export function InlineDiffCard({ result, sessionId, onApplied, onRetryWithQA, su
           {onRetryWithQA && (
             <button
               type="button"
-              onClick={() => onRetryWithQA(
-                `Retry the edit that was not applied: ${failedSteps.map(s => `${s.symbol || 'the edit'} in ${s.filename || 'the file'}`).join(', ')}. ` +
-                'Send it again as a line-range edit (edit_start_line and edit_end_line) with no old_code.',
-              )}
+              onClick={() => onRetryWithQA(retryFailedStepsMessage(failedSteps))}
               className="mt-2 text-[11px] font-semibold px-2 py-1 rounded-lg text-accent border border-accent/30"
             >
-              Retry as a line edit
+              Retry
             </button>
           )}
         </div>

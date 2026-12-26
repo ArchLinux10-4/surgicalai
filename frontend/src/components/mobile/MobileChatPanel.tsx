@@ -20,6 +20,7 @@ const NO_QUEUE: SteerQueueItem[] = []
 import { AssistantMarkdown } from '../AssistantMarkdown'
 import { MobileDiffCard } from './MobileDiffCard'
 import { InlineDiffCard } from '../InlineDiffCard'
+import { FailedStepsBanner } from '../FailedStepsBanner'
 import { LiveEditCard } from '../LiveEditCard'
 import { BuildLiveStack, BuildRunHeader, useBuildRun } from '../../buildux'
 import { MobileModeSheet } from './MobileModeSheet'
@@ -377,6 +378,8 @@ function MessageBubbleImpl({ msg, sessionId, sessionFiles, setSessionFiles }: {
             label={`${modelFamily(msg._model).name} reasoning`}
           />
         )}
+
+        <FailedStepsBanner result={result} />
 
         {/* Natural text — collapse long narratives when Apply cards are present */}
         {msg.content && (() => {

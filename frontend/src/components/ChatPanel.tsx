@@ -6,6 +6,7 @@ import { api, type SteerStream } from '../api/client'
 import { toast } from '../lib/toast'
 import { attachPlanBuild, handleBuildEvent } from '../lib/planBuildAttach'
 import { InlineDiffCard } from './InlineDiffCard'
+import { FailedStepsBanner } from './FailedStepsBanner'
 import { LiveEditCard } from './LiveEditCard'
 import { NewFileCard } from './NewFileCard'
 import { AssistantMarkdown } from './AssistantMarkdown'
@@ -421,6 +422,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
         ) : isNaturalResult ? (
           /* Natural result: dense narrative + Apply cards */
           <div className="space-y-3">
+            <FailedStepsBanner result={surgicalResult} />
             {msg.content && (() => {
               const narrative = stripInternalTags(reply)
               const hasCards = Boolean(surgicalResult)
