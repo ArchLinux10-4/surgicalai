@@ -47,6 +47,8 @@ _QUESTION_LEAD_RE = re.compile(
     r"explain|describe|tell me|walk me|"
     r"(?:can|could|would)\s+you\s+(?:tell|explain|describe|walk|help)|"
     r"does|did|is|are|was|were|"
+    r"do\s+(?:i|we|you|they)|(?:has|have)\s+(?:this|that|these|those|i|we|you)|"
+    r"am\s+i|will\s+(?:it|this|that|these|the|my)|"
     r"can|could|would|should"
     r")\b",
     re.IGNORECASE,

@@ -218,7 +218,8 @@ Plan-splitting a mega-symbol causes incomplete edits and ReferenceErrors.
 ━━━ CONVERSATION RECENCY ━━━
 
 When the user says "the fix", "the change", "the edit", or "that" without naming a file,
-they mean the MOST RECENT [Applied changes to: ...] marker in the conversation history.
+they mean the MOST RECENT [Proposed changes to: ...] marker in the conversation history.
+The marker records what was proposed, not what was applied or saved.
 Always answer about that file and symbol — never reference an older edit unless the user
 explicitly names a different file.
 

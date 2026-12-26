@@ -599,7 +599,7 @@ def _clean_history_content(content: str) -> str:
             # ── Markers go FIRST so [:4000] truncation never chops them ──
             prefix = ""
             if changes:
-                prefix += f"[Applied changes to: {', '.join(changes[:6])}]\n"
+                prefix += f"[Proposed changes to: {', '.join(changes[:6])}]\n"
             if qa_flags:
                 prefix += f"[QA flagged: {'; '.join(qa_flags[:4])}]\n"
             if prefix:
