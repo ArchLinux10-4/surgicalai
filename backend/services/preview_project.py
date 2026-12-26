@@ -434,6 +434,12 @@ class _Job:
     cancel: threading.Event = field(default_factory=threading.Event)
     started_at: float = field(default_factory=time.time)
     fp: dict = field(default_factory=dict)
+    key: str = ""  # registry key; a proposal preview runs beside the normal one
+    name: str = PREVIEW_NAME
+    extra_env: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.key = self.key or self.session_id
 
 
 def _session_lock(session_id: str) -> threading.Lock:
@@ -724,18 +730,22 @@ def stop(session_id: str, user_id: str) -> dict:
             job = _jobs.get(session_id)
         if job is None:
             return status(session_id, user_id)
-        job.cancel.set()
-        job.phase = "stopped"
-        job.reason = ""
-        job.message = ""
-        from services import process_manager as pm
-        for db_id in (job.install_id, job.dev_id):
-            if db_id:
-                try:
-                    pm.stop(db_id, "user")
-                except Exception:
-                    pass
+        _stop_job(job)
         return _overlay(_safe_prepare(session_id, user_id), job)
+
+
+def _stop_job(job: _Job) -> None:
+    job.cancel.set()
+    job.phase = "stopped"
+    job.reason = ""
+    job.message = ""
+    from services import process_manager as pm
+    for db_id in (job.install_id, job.dev_id):
+        if db_id:
+            try:
+                pm.stop(db_id, "user")
+            except Exception:
+                pass
 
 
 def _safe_prepare(session_id: str, user_id: str) -> dict:
@@ -844,9 +854,9 @@ def _run(job: _Job) -> None:
             job.user_id,
             dev_argv(job.pm_name, job.script),
             job.project_dir,
-            PREVIEW_NAME,
+            job.name,
             job.root,
-            extra_env=PREVIEW_ENV,
+            extra_env={**PREVIEW_ENV, **job.extra_env},
         )
         job.dev_id = row.get("id") or ""
         deadline = time.time() + URL_TIMEOUT_S

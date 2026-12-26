@@ -8,7 +8,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
-from services import preview_project
+from services import preview_project, preview_proposal
 from services.session_auth import require_session_access_from_request
 
 router = APIRouter()
@@ -65,3 +65,31 @@ def project_stop(request: Request, body: StopBody):
     _guard_local_only()
     require_session_access_from_request(body.session_id, request)
     return preview_project.stop(body.session_id, _user_id(request))
+
+
+class ProposalBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    session_id: str
+    message_id: str = ""
+    confirm: bool = False
+
+
+@router.get("/proposal/status")
+def proposal_status(request: Request, session_id: str):
+    _guard_local_only()
+    require_session_access_from_request(session_id, request)
+    return preview_proposal.status(session_id, _user_id(request))
+
+
+@router.post("/proposal/start")
+def proposal_start(request: Request, body: ProposalBody):
+    _guard_local_only()
+    require_session_access_from_request(body.session_id, request)
+    return preview_proposal.start(body.session_id, _user_id(request), body.message_id, body.confirm)
+
+
+@router.post("/proposal/stop")
+def proposal_stop(request: Request, body: StopBody):
+    _guard_local_only()
+    require_session_access_from_request(body.session_id, request)
+    return preview_proposal.stop(body.session_id, _user_id(request))

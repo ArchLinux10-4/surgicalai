@@ -1256,6 +1256,8 @@ def _purge_session(conn, session_id: str) -> None:
     """
     try:
         from services.process_manager import stop_session
+        from services.preview_proposal import discard
+        discard(session_id)
         stop_session(session_id)
     except Exception:
         pass
