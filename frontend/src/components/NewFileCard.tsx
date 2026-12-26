@@ -1,3 +1,5 @@
+import { isClosed, statusLabel } from '../lib/changeSet'
+import { loadChangeSet, useChangeSetStore } from '../stores/changeSetStore'
 import { refreshFiles } from '../lib/folderFiles'
 import React, { useState, useRef, useCallback } from 'react'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
@@ -43,9 +45,20 @@ function detectLang(filename: string, lang: string): string {
 interface SingleFileCardProps {
   file: NewFile
   sessionId: string
+  messageId?: string
 }
 
-function SingleFileCard({ file, sessionId }: SingleFileCardProps) {
+function SingleFileCard({ file, sessionId, messageId }: SingleFileCardProps) {
+  // An older or removed version must not be addable as if it were current.
+  const proposal = useChangeSetStore(s => s.bySession[sessionId]?.changes.find(
+    c => c.kind === 'new' && c.message_id === messageId && c.file === file.filename))
+  const closed = !!proposal && isClosed(proposal.status)
+  const include = () => {
+    if (!proposal) return
+    api.changes.include(sessionId, [proposal.id])
+      .then(() => loadChangeSet(sessionId))
+      .catch(() => setSaveError('Could not include this file. Try again.'))
+  }
   const theme = useThemeStore(s => s.theme)
   // Collapsed by default for every file — keeps long files from blowing up scroll height
   const [collapsed, setCollapsed] = useState(true)
@@ -243,8 +256,15 @@ function SingleFileCard({ file, sessionId }: SingleFileCardProps) {
       {/* Action bar */}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 bg-surface/60 border-t border-border/60">
         <span className="text-[11px] text-muted min-w-0">
-          {sessionFile ? 'This path is already in the chat. Check Files for its current version.' : 'Add to session to edit with AI'}
+          {closed ? `${statusLabel(proposal!.status)}: ${proposal!.reason}`
+            : sessionFile ? 'This path is already in the chat. Check Files for its current version.' : 'Add to session to edit with AI'}
         </span>
+        {closed && !sessionFile ? (
+          <button type="button" onClick={include}
+            className="shrink-0 px-3 py-1.5 rounded-lg text-[12px] font-semibold text-accent border border-accent/30">
+            {proposal!.status === 'replaced' ? 'Use this instead' : 'Include'}
+          </button>
+        ) : (
         <button
           onClick={handleSave}
           disabled={!!sessionFile || saving}
@@ -264,6 +284,7 @@ function SingleFileCard({ file, sessionId }: SingleFileCardProps) {
             <><Add sx={{ fontSize: 13 }} /> Add to session</>
           )}
         </button>
+        )}
       </div>
     </div>
   )
@@ -274,9 +295,10 @@ function SingleFileCard({ file, sessionId }: SingleFileCardProps) {
 interface NewFileCardProps {
   result: SmartResult
   sessionId: string
+  messageId?: string
 }
 
-export function NewFileCard({ result, sessionId }: NewFileCardProps) {
+export function NewFileCard({ result, sessionId, messageId }: NewFileCardProps) {
   const newFiles = result.new_files || []
   const editFiles = result.changes_by_file ? Object.entries(result.changes_by_file) : []
   const hasEdits = editFiles.length > 0
@@ -309,6 +331,7 @@ export function NewFileCard({ result, sessionId }: NewFileCardProps) {
           key={`${sessionId}:${file.filename}`}
           file={file}
           sessionId={sessionId}
+          messageId={messageId}
         />
       ))}
 

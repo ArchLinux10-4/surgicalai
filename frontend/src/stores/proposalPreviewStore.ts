@@ -74,6 +74,9 @@ export async function loadProposalPreview(sessionId: string) {
     if (status.state === 'running' || status.state === 'starting') {
       set(sessionId, status)
       void follow(sessionId)
+    } else {
+      const shown = useProposalPreviewStore.getState().bySession[sessionId]?.state
+      if (shown === 'running') set(sessionId, null)
     }
   } catch { /* hosted installs do not have this route */ }
 }

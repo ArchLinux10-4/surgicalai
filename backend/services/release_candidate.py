@@ -58,13 +58,14 @@ class Change:
 def _changes(root, env, head, secret, maximum):
     raw = _git(root, env, 'status', '--porcelain=v1', '-z', '--no-renames',
                '--untracked-files=all', '--ignore-submodules=none')
+    # Recovery copies SurgicalAI writes next to edited files are never part of a release.
+    entries = [line for line in raw.split('\0')
+               if line and not (line[:2] == '??' and '.surgicalai_backups' in line[3:].split('/')[:-1])]
     # Bound argv and the review card. Never silently truncate the approved set.
-    if raw.count('\0') > 256 or len(ascii(raw)) > 24000:
+    if len(entries) > 256 or len(ascii('\0'.join(entries))) > 24000:
         raise CandidateError('Too many changes to review safely. Split the release into smaller commits.')
     items = []
-    for line in raw.split('\0'):
-        if not line:
-            continue
+    for line in entries:
         status, path = line[:2], line[3:]
         if status not in (' M', ' D', '??', ' T'):
             raise CandidateError('Staged, partially staged or conflicted work exists. Review it separately before publishing.')

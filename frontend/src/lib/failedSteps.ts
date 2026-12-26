@@ -29,3 +29,21 @@ export function retryFailedStepsMessage(steps: { filename: string; symbol: strin
     .map(s => `- ${s.symbol || 'the edit'} in ${s.filename || 'the file'}: ${s.reason}`)
     .join('\n')
 }
+
+type Message = { surgical_data?: string }
+
+/** True when every dropped edit's file was proposed again in a later reply. */
+export function coveredLater(messages: Message[], result: Result | null | undefined): boolean {
+  if (!result?.failed_steps?.length) return false
+  const read = (m: Message): Result | null => {
+    try { return m.surgical_data ? JSON.parse(m.surgical_data) as Result : null } catch { return null }
+  }
+  const key = JSON.stringify(result.failed_steps)
+  const at = messages.findIndex(m => JSON.stringify(read(m)?.failed_steps) === key)
+  if (at < 0) return false
+  const later = new Set(messages.slice(at + 1).flatMap(m => {
+    const data = read(m)
+    return data ? [...Object.keys(data.changes_by_file || {}), ...(data.new_files || []).map(x => x.filename)] : []
+  }))
+  return result.failed_steps.every(step => later.has(step.filename))
+}

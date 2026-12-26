@@ -36,6 +36,7 @@ export function isLocallySkipped(sessionId: string, changeId: string): boolean {
 /** Copy old browser-only applied flags onto the server, then delete them. */
 export async function migrateLocalApplied(sessionId: string): Promise<void> {
   if (!sessionId || typeof localStorage === 'undefined') return
+  await migrateLocalSkipped(sessionId)
   const flag = `sai-applied-migrated:${sessionId}`
   const prefix = `sai-applied:${sessionId}:`
   let keys: string[] = []
@@ -54,6 +55,25 @@ export async function migrateLocalApplied(sessionId: string): Promise<void> {
     try { localStorage.removeItem(key) } catch { /* ignore */ }
   }))
   try { localStorage.setItem(flag, '1') } catch { /* ignore */ }
+}
+
+/** Skips kept only in this browser are invisible to the server, which decides what is left to apply. */
+async function migrateLocalSkipped(sessionId: string): Promise<void> {
+  const prefix = skippedStorageKey(sessionId, '')
+  let keys: string[] = []
+  try {
+    keys = Object.keys(localStorage).filter(key => key.startsWith(prefix) && localStorage.getItem(key) === '1')
+  } catch {
+    return
+  }
+  if (!keys.length) return
+  const { api } = await import('../api/client')
+  await Promise.all(keys.map(async (key) => {
+    try {
+      await api.surgical.setResolution(sessionId, key.slice(prefix.length), 'skipped')
+      localStorage.removeItem(key)
+    } catch { /* keep the flag and try again next time */ }
+  }))
 }
 
 export function supersededKeysByMessage(messages: { id?: string; surgical_data?: string; message_type?: string }[]): Record<string, string> {

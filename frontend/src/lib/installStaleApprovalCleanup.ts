@@ -2,6 +2,7 @@ import { useAppStore } from '../stores/appStore'
 import { useProcessStore } from '../stores/processStore'
 import { useBrowserAgentStore } from '../browser/agentStore'
 import { useAppCaptureStore } from '../stores/appCaptureStore'
+import { useChangeApprovalStore } from '../stores/changeApprovalStore'
 import { keepUnlessStopped, sessionsThatStopped } from './staleApprovals'
 
 let installed = false
@@ -26,5 +27,7 @@ export function installStaleApprovalCleanup(): void {
     if (keepUnlessStopped(browser.approval, stopped) !== browser.approval) browser.setApproval(null)
     const capture = useAppCaptureStore.getState()
     if (keepUnlessStopped(capture.approval, stopped) !== capture.approval) capture.setApproval(null)
+    const changes = useChangeApprovalStore.getState()
+    if (keepUnlessStopped(changes.approval, stopped) !== changes.approval) changes.setApproval(null)
   })
 }

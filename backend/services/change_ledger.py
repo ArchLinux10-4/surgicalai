@@ -2,8 +2,7 @@
 
 Log bd721882: the agent was asked to "fix" a flagged change it could not see, did not know the other three
 changes in the card were already applied, and could not tell the change was a duplicate. It saw only the
-QA text. This module reads the stored cards plus ``applied_changes`` and ``change_resolutions`` and renders
-one line per change. Only the newest card per file counts, matching the UI.
+QA text. This module renders one line per change from ``change_set``, which the status bar and cards also use.
 """
 from __future__ import annotations
 
@@ -15,6 +14,16 @@ SCAN_MESSAGES = 8
 _PREFIXES = ("__NATURAL_AND_RESULT__:", "__SURGICAL_RESULT__:")
 
 DIRECTIVE = "A status is the app's record, not proof."
+ACT_DIRECTIVE = (
+    "Unapplied changes are not in the files you read; if the user still wants one, send it again. "
+    "To apply, save, undo, set aside or bring back listed changes, use changes_request with their ids. "
+    "Do not write them with the terminal or stash them. "
+    "To look at a proposal the user presses Preview changes; applying first is not needed."
+)
+READ_DIRECTIVE = (
+    "Unapplied changes are not in the files. This mode cannot apply or save; the user uses the status bar "
+    "or Edit mode. To look at a proposal the user presses Preview changes."
+)
 FLAGGED_DIRECTIVE = (
     " A change marked QA blocked is still on the user's screen and the user cannot apply it. If it is already "
     "in the file or inside another applied change, call resolve_change with its id; the app checks and closes it. "
@@ -52,6 +61,21 @@ def _cards(session_id: str) -> list:
     return out
 
 
+def earlier_unapplied(session_id: str, filenames: list, limit: int = 6) -> list:
+    """Diffs still waiting on the same files, so a review does not assume they landed."""
+    if not session_id or not filenames:
+        return []
+    from services import change_set
+    names = set(filenames)
+    out = [f"{i.path}:\n{i.change.get('diff') or ''}" for i in change_set.evaluate(session_id)[0]
+           if i.kind == "edit" and i.path in names and i.status in change_set.APPLICABLE and i.change.get("diff")]
+    return out[-limit:]
+
+
+def session_has_cards(session_id: str) -> bool:
+    return bool(session_id) and bool(_cards(session_id))
+
+
 def _states(session_id: str) -> tuple:
     from database import get_db_ctx
     from services import change_resolutions as cr
@@ -69,41 +93,38 @@ def _states(session_id: str) -> tuple:
 
 
 def session_changes(session_id: str) -> list:
-    """One dict per change in the newest card of each file, with its state."""
+    """One dict per change the user can still see, newest card first. Older versions are left out."""
     if not session_id:
         return []
-    cards = _cards(session_id)
-    if not cards:
-        return []
-    applied, resolved = _states(session_id)
-    seen_files: set = set()
+    from services import change_set
+    items, _files = change_set.evaluate(session_id)
     rows = []
-    for card in cards:  # newest first
-        for key, group in card.items():
-            if not isinstance(group, dict):
+    cards: dict = {}
+    for item in items:
+        cards.setdefault(item.message_id, []).append(item)
+    for group in reversed(list(cards.values())):
+        for item in group:
+            if item.status == "replaced" and item.resolution != "superseded":
                 continue
-            path = group.get("filename") or key
-            if path in seen_files:
-                continue
-            seen_files.add(path)
-            for change in group.get("changes") or []:
-                cid = change.get("id")
-                if not cid or not str(change.get("diff") or "").strip():
-                    continue
-                qa = change.get("qa_result") or {}
-                sym = change.get("symbol") or {}
-                if cid in applied:
-                    state = "applied"
-                elif cid in resolved:
-                    state = resolved[cid]
-                else:
-                    state = "pending"
-                rows.append({
-                    "id": cid, "file": path, "symbol": sym.get("name") or sym.get("full_path") or "",
-                    "state": state, "verdict": qa.get("verdict") or "", "score": qa.get("qa_score"),
-                    "sources": list(qa.get("block_sources") or []),
-                    "reason": str(qa.get("summary") or "")[:160],
-                })
+            qa = item.change.get("qa_result") or {}
+            sym = item.change.get("symbol") or {}
+            if item.status in change_set.APPLICABLE:
+                state = "pending"
+            elif item.status == "replaced":
+                state = "superseded"
+            elif item.status == "removed":
+                state = item.resolution
+            elif item.status == "in_file" and item.resolution == "already_applied":
+                state = "already_applied"
+            else:
+                state = item.status
+            rows.append({
+                "id": item.id, "file": item.path,
+                "symbol": sym.get("name") or sym.get("full_path") or ("new file" if item.kind == "new" else ""),
+                "state": state, "verdict": qa.get("verdict") or "", "score": qa.get("qa_score"),
+                "sources": list(qa.get("block_sources") or []),
+                "reason": str(qa.get("summary") or "")[:160],
+            })
     return rows
 
 
@@ -118,38 +139,69 @@ def session_has_open_flagged(session_id: str) -> bool:
         return False
 
 
-def render_ledger(rows: list) -> str:
+_LABELS = {
+    "applied": "applied",
+    "saved": "applied and saved to the folder",
+    "in_file": "already in the file",
+    "edited": "applied, then edited since",
+    "superseded": "closed: inside another change",
+    "already_applied": "closed: already in the file",
+    "not_included": "set aside: came with an option the user replaced",
+    "no_fit": "no longer fits the file",
+    "unknown": "cannot tell whether it is applied",
+    "no_file": "its file is no longer in the chat",
+}
+_ORDER = {"pending": 0, "applied": 1, "edited": 1, "not_included": 2, "skipped": 2, "dismissed": 2}
+
+
+def _label(row: dict) -> str:
+    state = row["state"]
+    if state == "pending" and row["verdict"] == "blocked":
+        return f"pending, QA blocked {row['score']}/10 ({'/'.join(row['sources']) or 'llm'})"
+    if state == "pending":
+        return "pending, not yet applied"
+    if state in ("skipped", "dismissed"):
+        return f"{state} by the user"
+    return _LABELS.get(state, state)
+
+
+def _summary(rows: list) -> str:
+    """The same counts the status bar shows."""
+    ready = [r for r in rows if r["state"] == "pending" and r["verdict"] != "blocked"]
+    unsaved = sorted({r["file"] for r in rows if r["state"] in ("applied", "edited")})
+    lines = []
+    if ready:
+        files = len({r["file"] for r in ready})
+        lines.append(f"Ready to apply now: {len(ready)} change(s) in {files} file(s).")
+    else:
+        lines.append("Nothing is waiting to be applied.")
+    if unsaved:
+        lines.append("Applied in the chat: " + ", ".join(unsaved[:6]) + ".")
+    return "\n".join(lines)
+
+
+def render_ledger(rows: list, *, can_act: bool = True) -> str:
     if not rows:
         return ""
+    shown = sorted(rows, key=lambda r: _ORDER.get(r["state"], 3))
     lines = []
-    for n, r in enumerate(rows[:MAX_ROWS], 1):
-        label = r["state"]
-        if r["state"] == "pending" and r["verdict"] == "blocked":
-            src = "/".join(r["sources"]) or "llm"
-            label = f"pending, QA blocked {r['score']}/10 ({src})"
-        elif r["state"] == "pending":
-            label = "pending, not yet applied"
-        elif r["state"] in ("skipped", "dismissed"):
-            label = f"{r['state']} by the user"
-        elif r["state"] == "superseded":
-            label = "closed: inside another change"
-        elif r["state"] == "already_applied":
-            label = "closed: already in the file"
+    for n, r in enumerate(shown[:MAX_ROWS], 1):
         why = f": {r['reason']}" if r["state"] == "pending" and r["verdict"] == "blocked" and r["reason"] else ""
-        lines.append(f"{n}. [{label}] {r['file']} - {r['symbol']} (id {r['id']}){why}")
+        lines.append(f"{n}. [{_label(r)}] {r['file']} - {r['symbol']} (id {r['id']}){why}")
     extra = len(rows) - MAX_ROWS
     if extra > 0:
         lines.append(f"... and {extra} more.")
-    return ("Change ledger (the edit cards on the user's screen):\n" + "\n".join(lines) + "\n" + DIRECTIVE
-            + (FLAGGED_DIRECTIVE if open_flagged(rows) else ""))
+    text = ("Change ledger (the edit cards on the user's screen):\n" + _summary(rows) + "\n"
+            + "\n".join(lines) + "\n" + DIRECTIVE + " " + (ACT_DIRECTIVE if can_act else READ_DIRECTIVE))
+    return text + (FLAGGED_DIRECTIVE if can_act and open_flagged(rows) else "")
 
 
-def ledger_system_block(session_id: str, *, plan_build: bool, agent_task: bool) -> str:
-    """Block for an Edit system prompt; empty for Build, agent tasks, or a session with no emitted changes."""
+def ledger_system_block(session_id: str, *, plan_build: bool, agent_task: bool, can_act: bool = True) -> str:
+    """Block for a chat system prompt; empty for Build, agent tasks, or a session with no emitted changes."""
     if plan_build or agent_task or not session_id:
         return ""
     try:
-        text = render_ledger(session_changes(session_id))
+        text = render_ledger(session_changes(session_id), can_act=can_act)
     except Exception:
         return ""
     return ("\n\n[CHANGE LEDGER]\n" + text) if text else ""

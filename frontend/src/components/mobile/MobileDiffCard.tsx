@@ -1,3 +1,5 @@
+import { canInclude, isClosed, isDone, statusLabel, type ProposedChange } from '../../lib/changeSet'
+import { loadChangeSet, useChangeSetStore } from '../../stores/changeSetStore'
 import { acquireApplyLock, releaseApplyLock } from '../../lib/fileApplyLock'
 import { FolderFileStatus } from '../FolderFileStatus'
 import { identityError, resolveChangeFile, verifyFileRead } from '../../lib/fileIdentity'
@@ -84,9 +86,11 @@ function FileCard({
   const [activeChange, setActive]   = useState(0)
   const [confOpen, setConfOpen]     = useState(false)
   // Per-change applied state — keyed by change.id, same as InlineDiffCard
-  const [appliedMap, setAppliedMap] = useState<Record<string, boolean>>({})
+  const [localApplied, setAppliedMap] = useState<Record<string, boolean>>({})
   // Closed on the server without an apply: dismissed, skipped, superseded, already in the file.
-  const [resolvedMap, setResolvedMap] = useState<Record<string, ResolvedChange>>({})
+  const [localResolved, setResolvedMap] = useState<Record<string, ResolvedChange>>({})
+  const snapshot = useChangeSetStore(s => s.bySession[sessionId])
+  useEffect(() => { if (!useChangeSetStore.getState().bySession[sessionId]) void loadChangeSet(sessionId) }, [sessionId])
   // LLM-only QA ack (Option A) — machine hard-stops never ack-apply on mobile.
   const [llmAck, setLlmAck] = useState<Record<string, boolean>>({})
 
@@ -101,6 +105,26 @@ function FileCard({
   const folderFile = resolveChangeFile(sessionFilesForId, sessionId, filename, fileData)
   const effectiveFileId = folderFile?.id || ''
   const changeIds  = changes.map((c: any) => c.id).filter(Boolean)
+  // What the server says wins over what this device remembers.
+  const serverChanges: Record<string, ProposedChange> = Object.fromEntries((snapshot?.changes || []).map(c => [c.id, c]))
+  const appliedMap: Record<string, boolean> = { ...localApplied }
+  const resolvedMap: Record<string, boolean> = Object.fromEntries(Object.keys(localResolved).map(id => [id, true]))
+  for (const id of changeIds) {
+    const known = serverChanges[id]
+    if (!known) continue
+    appliedMap[id] = isDone(known.status)
+    resolvedMap[id] = isClosed(known.status)
+  }
+  const includeChange = (changeId: string) => {
+    api.surgical.clearResolution(sessionId, changeId).catch(() => {})
+      .then(() => api.changes.include(sessionId, [changeId]))
+      .then(() => {
+        setResolvedMap(prev => { const next = { ...prev }; delete next[changeId]; return next })
+        notifyApplied()
+        return loadChangeSet(sessionId)
+      })
+      .catch(() => toast.error('Could not include that change. Try again.'))
+  }
   const allApplied = changeIds.length > 0 && changeIds.every((id: string) => appliedMap[id] || resolvedMap[id])
 
   const currentChange = changes[activeChange]
@@ -293,6 +317,19 @@ function FileCard({
                   {appliedMap[changes[i]?.id] && <span className="ml-1 text-emerald-400">✓</span>}
                 </button>
               ))}
+            </div>
+          )}
+
+          {currentChange && serverChanges[currentChange.id] && serverChanges[currentChange.id].status !== 'ready' && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="font-semibold text-muted">{statusLabel(serverChanges[currentChange.id].status)}</span>
+              <span className="min-w-0 flex-1 text-muted/70">{serverChanges[currentChange.id].reason}</span>
+              {canInclude(serverChanges[currentChange.id].status) && (
+                <button type="button" onClick={() => includeChange(currentChange.id)}
+                  className="px-2 py-1 rounded-lg border border-accent/30 text-accent font-semibold">
+                  {serverChanges[currentChange.id].status === 'replaced' ? 'Use this instead' : 'Include'}
+                </button>
+              )}
             </div>
           )}
 

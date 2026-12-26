@@ -582,6 +582,78 @@ def clear_change_resolution(session_id: str, change_id: str, request: Request):
     return {"ok": True}
 
 
+def _change_call(fn, *args, **kwargs):
+    from services.change_set import ChangeSetError
+    try:
+        return fn(*args, **kwargs)
+    except ChangeSetError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+def _id_list(body: dict, key: str) -> list:
+    value = (body or {}).get(key) or []
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise HTTPException(status_code=400, detail=f"{key} must be a list of identifiers")
+    return value
+
+
+@router.get("/changes/{session_id}")
+def get_changes(session_id: str, request: Request):
+    """Every proposed change and what state it is in. The screen draws from this."""
+    require_session_access_from_request(session_id, request)
+    from services import change_set
+    return change_set.snapshot(session_id)
+
+
+@router.post("/changes/{session_id}/apply")
+def apply_change_set(session_id: str, body: dict, request: Request):
+    require_session_access_from_request(session_id, request)
+    from services import change_set
+    return _change_call(
+        change_set.apply, session_id, _id_list(body, "ids"),
+        save_to_folder=bool(body.get("save_to_folder")), revision=str(body.get("revision") or ""),
+        user_id=getattr(request.state, "user_id", "") or "")
+
+
+@router.get("/changes/{session_id}/save-review")
+def review_unsaved_changes(session_id: str, request: Request):
+    require_session_access_from_request(session_id, request)
+    from services import change_set
+    return {"files": change_set.save_review(session_id)}
+
+
+@router.post("/changes/{session_id}/save")
+def save_change_set(session_id: str, body: dict, request: Request):
+    require_session_access_from_request(session_id, request)
+    from services import change_set
+    only = _id_list(body, "only_ids") if body.get("only_ids") is not None else None
+    return _change_call(
+        change_set.save, session_id, _id_list(body, "file_ids"), only_ids=only,
+        user_id=getattr(request.state, "user_id", "") or "")
+
+
+@router.post("/changes/{session_id}/undo")
+def undo_change_set(session_id: str, body: dict, request: Request):
+    require_session_access_from_request(session_id, request)
+    from services import change_set
+    return _change_call(change_set.undo, session_id, str(body.get("receipt_id") or ""))
+
+
+@router.post("/changes/{session_id}/include")
+def include_changes(session_id: str, body: dict, request: Request):
+    """Bring back a removed change, or choose an older option instead."""
+    require_session_access_from_request(session_id, request)
+    from services import change_set
+    return {"ok": True, "count": change_set.include(session_id, _id_list(body, "ids"))}
+
+
+@router.post("/changes/{session_id}/set-aside")
+def set_aside_changes(session_id: str, body: dict, request: Request):
+    require_session_access_from_request(session_id, request)
+    from services import change_set
+    return {"ok": True, "count": change_set.set_aside(session_id, _id_list(body, "ids"))}
+
+
 @router.get("/applied/{session_id}")
 def get_applied_changes(session_id: str, request: Request):
     """Return all applied change IDs for a session — used on page load."""

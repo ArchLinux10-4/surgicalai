@@ -903,7 +903,7 @@ def _constant_definitions(diff: str, content: str) -> list:
     return found
 
 
-def companion_context(own: dict, shells: list, budget: int) -> str:
+def companion_context(own: dict, shells: list, budget: int, earlier: list | None = None) -> str:
     """The notes for one review, plus what other files really change and the constants it reads.
 
     Built at call time so a healed sibling is shown as it is now. Same-file
@@ -913,6 +913,7 @@ def companion_context(own: dict, shells: list, budget: int) -> str:
     items = [f"Diff of another change in this turn, to {s['symbol'].name} in {s['filename']}:\n{s['diff']}"
              for s in others]
     items += _constant_definitions(own.get("diff", ""), own.get("file_content", ""))
+    items += [f"Earlier proposal, not applied (it is NOT in the file): {text}" for text in earlier or []]
     shown, used = [], 0
     for item in items:
         if used + len(item) > budget:

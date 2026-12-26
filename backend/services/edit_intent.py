@@ -104,11 +104,36 @@ def pending_saved_plan(session_id, forced_edit_plan=None, plan_run_id=None) -> b
     return (latest.get("phase") or "") in _PENDING_PLAN_PHASES
 
 
+# "Why is this still here? Answer in 3 short sentences." is a question.
+_ANSWER_TAIL_RE = re.compile(
+    r"\?\s*(?:please\s+)?(?:answer|reply|respond)\s+(?:me\s+)?"
+    r"(?:in\s+[^?\n]{0,40}|briefly|yes or no)[.!]?\s*$",
+    re.IGNORECASE,
+)
+
+# "only apply the edits I approved and save" is about proposals that already
+# exist, so it must not be turned into a new task plan.
+_MANAGE_RE = re.compile(
+    r"^(?:(?:please|pls|ok|okay|yes|now|just|only|so|and|then|can you|could you|"
+    r"i want you to|i need you to|go ahead and)[,\s]+)*"
+    r"(?:apply|save|undo|include|restore|set aside|discard|revert)\b"
+    r"(?=.*\b(?:changes?|edits?|proposals?|cards?|approved|pending|applied|proposed|"
+    r"it|them|that|those|everything|all)\b)"
+    r"(?!.*\bto\s+(?!(?:(?:my|the)\s+)?(?:disk|folder|files?|mac|computer)\b)\w)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def is_change_command(text: str) -> bool:
+    body = strip_attachment_hint(text or "")
+    return len(body) <= 240 and _MANAGE_RE.match(body) is not None
+
+
 def _is_question(text: str) -> bool:
     body = (text or "").strip()
     if not body:
         return False
-    if body.endswith("?"):
+    if body.endswith("?") or _ANSWER_TAIL_RE.search(body):
         return True
     return _QUESTION_LEAD_RE.match(body) is not None
 

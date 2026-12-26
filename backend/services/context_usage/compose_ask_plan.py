@@ -400,6 +400,14 @@ def build_ask_plan_system_and_messages(
     except Exception:
         pass
 
+    try:
+        from services.change_ledger import ledger_system_block
+        _ledger = ledger_system_block(session_id or "", plan_build=False, agent_task=False, can_act=False)
+        if _ledger:
+            system_parts.append(_ledger)
+    except Exception:
+        pass
+
     system_prompt = "\n".join(system_parts)
     all_messages = [{"role": "system", "content": system_prompt}] + list(messages or [])
     if mode == 'ask' and not gates['ask_plan_is_ollama'] and all_messages[-1].get('role') == 'user':

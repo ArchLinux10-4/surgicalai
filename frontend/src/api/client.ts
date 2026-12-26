@@ -1,3 +1,4 @@
+import type { ChangeSnapshot, ReviewFile } from '../lib/changeSet'
 import type { StreamChunk, ProjectMemory, PromptTemplate, ImpactAnalysis, MultiFileAnalysis, MemoryPreset, ToolActivityEvent } from '../types'
 import { hydrateToolRows } from '../lib/toolActivity'
 import { receiptFor } from '../lib/releaseReview'
@@ -780,6 +781,22 @@ export const api = {
     listBackups: (path: string) => request<any[]>(`/files/backups?path=${encodeURIComponent(path)}`),
     restore: (file_path: string, backup_path: string) => request('/files/restore', { method: 'POST', body: JSON.stringify({ file_path, backup_path }) }),
   },
+  changes: {
+    get: (sessionId: string) => request<ChangeSnapshot>(`/surgical/changes/${sessionId}`),
+    apply: (sessionId: string, body: { ids: string[]; save_to_folder: boolean; revision: string }) =>
+      request<{ ok: boolean; receipt_id: string; files: { file: string; ok: boolean; error?: string }[]; saved: { conflicts: any[] } | null }>(
+        `/surgical/changes/${sessionId}/apply`, { method: 'POST', body: JSON.stringify(body) }),
+    saveReview: (sessionId: string) => request<{ files: ReviewFile[] }>(`/surgical/changes/${sessionId}/save-review`),
+    save: (sessionId: string, body: { file_ids: string[]; only_ids: string[] | null }) =>
+      request<{ applied: any[]; conflicts: any[]; skipped: any[] }>(`/surgical/changes/${sessionId}/save`, { method: 'POST', body: JSON.stringify(body) }),
+    undo: (sessionId: string, receiptId: string) =>
+      request<{ ok: boolean; files: { file: string; ok: boolean; error?: string }[] }>(
+        `/surgical/changes/${sessionId}/undo`, { method: 'POST', body: JSON.stringify({ receipt_id: receiptId }) }),
+    include: (sessionId: string, ids: string[]) =>
+      request<{ ok: boolean }>(`/surgical/changes/${sessionId}/include`, { method: 'POST', body: JSON.stringify({ ids }) }),
+    setAside: (sessionId: string, ids: string[]) =>
+      request<{ ok: boolean }>(`/surgical/changes/${sessionId}/set-aside`, { method: 'POST', body: JSON.stringify({ ids }) }),
+  },
   surgical: {
     analyze: (data: any) => request<any>('/surgical/analyze', { method: 'POST', body: JSON.stringify(data) }),
     apply: (data: any) => request<any>('/surgical/apply', { method: 'POST', body: JSON.stringify(data) }),
@@ -1459,7 +1476,7 @@ export const api = {
       }),
     update: async (sessionId: string, fileId: string, content: string, label?: string, expected_sha?: string, applied_ids?: string[], single_change?: unknown) => {
       const receipt = receiptFor(sessionId)
-      const saved = await request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'save this file')}`, { method: 'PUT', body: JSON.stringify({ content, label, expected_sha, ...(expected_sha ? { applied_ids, single_change } : {}) }) })
+      const saved = await request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'save this file')}`, { method: 'PUT', body: JSON.stringify({ content, label, expected_sha, applied_ids, ...(expected_sha ? { single_change } : {}) }) })
       if (saved?.ok === true && saved.id === fileId && expected_sha && applied_ids?.length) {
         receipt({kind: 'save', id: fileId, ids: applied_ids, content, disk: saved.written_to_disk === true})
       } else receipt({kind: 'invalidate'})

@@ -16,6 +16,7 @@ STEER_MAX_CHARS = 4000
 
 CLIENT_MESSAGE_TYPES = frozenset({
     "file_response",
+    "change_cli_response",
     "aws_cli_response",
     "git_cli_response",
     "local_cli_response",

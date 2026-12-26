@@ -21,8 +21,6 @@ from pathlib import Path
 from services import preview_project as pp
 
 PROPOSAL_NAME = "proposal preview (unapplied changes)"
-_PREFIXES = ("__NATURAL_AND_RESULT__:", "__SURGICAL_RESULT__:")
-_SCAN_MESSAGES = 20
 _SKIP_DIRS = {".git", "node_modules", "dist", "build", ".next", "coverage", "__pycache__", ".venv", "venv"}
 _SAFE_DIRS = ("src/", "public/")
 _SAFE_FILES = ("index.html",)
@@ -52,30 +50,6 @@ def shadow_dir(session_id: str) -> Path:
 
 # ── What is proposed ─────────────────────────────────────────────────────────
 
-def _results(session_id: str) -> list:
-    """Edit results on screen, newest first."""
-    from database import get_db_ctx
-    sql = ("SELECT id, content FROM chat_messages WHERE session_id = ? AND role = 'assistant' "
-           "AND (content LIKE '%NATURAL_AND_RESULT__:%' OR content LIKE '%SURGICAL_RESULT__:%') ")
-    with get_db_ctx() as conn:
-        rows = conn.execute(sql + "ORDER BY created_at DESC LIMIT ?", (session_id, _SCAN_MESSAGES)).fetchall()
-    out = []
-    for row in rows:
-        content = str(row["content"])
-        prefix = next((p for p in _PREFIXES if content.startswith(p)), None)
-        if not prefix:
-            continue
-        try:
-            data = json.loads(content[len(prefix):])
-            if prefix == _PREFIXES[0]:
-                data = data["result"]
-        except (ValueError, TypeError, KeyError):
-            continue
-        if isinstance(data, dict):
-            out.append(data)
-    return out
-
-
 def _session_files(session_id: str) -> list:
     from database import get_db_ctx
     from services.repo_apply import annotate_disk_state
@@ -103,57 +77,21 @@ def proposed_files(session_id: str, only: list | None = None) -> tuple:
     previewed: a partial design is not what the user was shown. ``only`` limits
     it to one card: that card's change ids and new file names.
     """
+    from services import change_set
+
     wanted = set(only or ())
-    from models.schemas import SurgicalChange
-    from services.change_ledger import _states
-    from services.surgical_editor import apply_changes_to_file
-
-    applied, resolved = _states(session_id)
-    session_files = _session_files(session_id)
-    by_id = {row["id"]: row for row in session_files}
-    by_name = {}
-    for row in session_files:
-        by_name.setdefault(row["filename"], row)
-        if row.get("repo_path"):
-            by_name[row["repo_path"]] = row
-
-    files, failures, seen = [], [], set()
-    for result in _results(session_id):  # the newest card per file wins, as in the UI
-        for key, group in (result.get("changes_by_file") or {}).items():
-            name = (group or {}).get("filename") or key
-            row = by_id.get((group or {}).get("file_id")) or by_name.get(name)
-            path = _rel((row or {}).get("repo_path") or name)
-            changes = [c for c in group.get("changes") or [] if not wanted or c.get("id") in wanted]
-            if path in seen or (wanted and not changes):
-                continue
-            seen.add(path)
-            pending = [c for c in changes if c.get("id") not in applied and c.get("id") not in resolved]
-            if not pending:
-                continue
-            if row is None:
-                failures.append(f"{name}: the file is no longer part of this chat.")
-                continue
-            try:
-                outcome = apply_changes_to_file(
-                    name, [SurgicalChange(**c) for c in pending],
-                    file_content=row.get("content") or "", session_id=session_id, source="proposal_preview")
-            except (ValueError, TypeError) as exc:
-                failures.append(f"{name}: {exc}")
-                continue
-            if outcome.failed_count or not isinstance(outcome.modified_content, str):
-                failures.append(f"{name}: {outcome.failed_count} change(s) no longer match the file.")
-                continue
-            files.append({"file_id": row["id"], "filename": name,
-                          "path": _rel(row.get("repo_path") or ""), "content": outcome.modified_content})
-        for created in result.get("new_files") or []:
-            name = created.get("filename") or ""
-            path = _rel(name)
-            if (not path or path in seen or not isinstance(created.get("content"), str)
-                    or (wanted and name not in wanted)):
-                continue
-            seen.add(path)
-            if path not in by_name:  # once saved it is a session file, with its own content
-                files.append({"file_id": "", "filename": name, "path": path, "content": created["content"]})
+    items, _files = change_set.evaluate(session_id)
+    skip = change_set.DONE if wanted else change_set.DONE + change_set.SET_ASIDE + ("replaced",)
+    ids = [i.id for i in items if i.status not in skip
+           and (not wanted or i.id in wanted or (i.kind == "new" and i.path in wanted))]
+    composed, failures = change_set.compose(session_id, ids, check=False)
+    files = []
+    for plan in composed:
+        path = _rel(plan["path"] or (plan["filename"] if plan["new"] else ""))
+        if plan["new"] and not path:
+            continue
+        files.append({"file_id": plan["file_id"], "filename": plan["filename"],
+                      "path": path, "content": plan["after"]})
     return files, failures
 
 
@@ -335,9 +273,18 @@ def _unavailable(reason: str, message: str = "", **extra) -> dict:
                  message=message or REASON_MESSAGES.get(reason) or pp.REASON_MESSAGES.get(reason, reason), **extra)
 
 
+def _nothing_left(session_id: str) -> bool:
+    from services import change_set
+    found, failures = proposed_files(session_id)
+    return not found and not failures and not change_set.snapshot(session_id)["unsaved"]
+
+
 def status(session_id: str, user_id: str) -> dict:
-    del user_id  # ownership is enforced by the router
-    return _body(pp._reconcile(_key(session_id)))
+    job = pp._reconcile(_key(session_id))
+    # Everything it showed is applied and saved, so the normal preview has it now.
+    if job is not None and job.phase == "running" and not getattr(job, "only", False) and _nothing_left(session_id):
+        return stop(session_id, user_id)
+    return _body(job)
 
 
 def files(session_id: str, only: list | None = None) -> dict:
@@ -391,6 +338,7 @@ def start(session_id: str, user_id: str, only: list | None = None, confirm: bool
             # Stops git-based build scripts from finding a repository above the copy.
             extra_env={"GIT_CEILING_DIRECTORIES": str(_previews_dir())},
         )
+        job.only = bool(only)
         with pp._jobs_lock:
             pp._jobs[key] = job
         threading.Thread(target=pp._run, args=(job,), daemon=True, name="proposal-preview").start()

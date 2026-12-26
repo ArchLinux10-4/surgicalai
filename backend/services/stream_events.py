@@ -7,6 +7,7 @@ import re
 
 EVENT_TYPES = frozenset({
     "aws_approval_needed",
+    "change_approval_needed",
     "build_deferred",
     "build_edit",
     "build_message",

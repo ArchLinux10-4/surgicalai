@@ -21,6 +21,7 @@ TOOL_TAG_NAMES = (
     "screenshot_app",
     "web_search_request", "mcp_request", "repo_request", "sheet_request",
     "plans_request", "deploy_watch", "resolve_change",
+    "changes_request",
 )
 
 # Tags whose body is one JSON object. Verified only for repo_request

@@ -82,7 +82,7 @@ def _review_paths(conn, sid, skipped):
 
 
 def _stored_cards(conn, sid, skipped):
-    """Check the latest stored card per path, even before the UI loads history.
+    """Check every stored card, even before the UI loads history.
 
     Local skips only exclude a proposal from review on this client. Never
     persist them as approvals, or use them to override changed chat text.
@@ -96,8 +96,11 @@ def _stored_cards(conn, sid, skipped):
     from services import change_resolutions as _cr
     _cr.ensure(conn)
     done |= {r[0] for r in conn.execute('SELECT change_id FROM change_resolutions WHERE session_id=?', (sid,))}
+    # An older option the user replaced is not waiting for review either.
+    from services import change_set
+    done |= {cid for cid, status in change_set.statuses(sid).items()
+             if status not in ('ready', 'blocked', 'unknown', 'no_fit')}
     pending = set()
-    seen = set()
     for (content,) in conn.execute(
         "SELECT content FROM chat_messages WHERE session_id=? AND role='assistant' "
         "AND (content GLOB '__NATURAL_AND_RESULT__:*' OR content GLOB '__SURGICAL_RESULT__:*') "
@@ -116,9 +119,6 @@ def _stored_cards(conn, sid, skipped):
             path = group.get('filename') or key
             if not isinstance(path, str) or not path or not isinstance(group.get('changes', []), list):
                 raise ValueError('Unrecognized edit')
-            if path in seen:
-                continue
-            seen.add(path)
             for change in group.get('changes') or []:
                 if not isinstance(change, dict) or not isinstance(change.get('diff', ''), str):
                     raise ValueError('Unrecognized change')
