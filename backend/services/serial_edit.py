@@ -89,6 +89,22 @@ def inspect_draft(name, edits, creations, symbols, originals, chained=None):
     return _patch(name, original, candidate), issue, bool(issue)
 
 
+def drafts_are_clean(by_file, edits, creations, symbols, contents):
+    """True when the drafts need no rewrite: preflight finds nothing and each file composes."""
+    from services.preflight import run_preflight
+    report = run_preflight(edits, creations, symbols, contents)
+    if report['problems'] or report['skipped']:
+        return False
+    for name, (file_edits, file_creations) in by_file.items():
+        if not name:
+            return False
+        originals = {name: contents[name]} if name in contents else {}
+        patch, issue, failed = inspect_draft(name, file_edits, file_creations, symbols, originals)
+        if failed or issue or not patch:
+            return False
+    return True
+
+
 def review_data(result, originals, request, steps, session_id='', visit_text=None):
     """Replay the final card, not model drafts, with Apply's in-memory editor."""
     from models.schemas import SurgicalChange

@@ -3110,6 +3110,10 @@ async def run_natural_pipeline_stream(
                         and not answer_only and not _plan_build and not _resume_seeded
                         and not _release_followup and not _stop_after_command)
         _serial_plan = []
+        _serial_review = []       # drafts kept as written; they still get the combined review
+        _direct_drafts = {}       # filename -> (edit blocks, new-file blocks) before regeneration
+        _focused_attempts = {}
+        _visit_text = {}
         if _manual_edit:
             from services import serial_edit as _serial
             _active_agent_instruction += _serial.instruction(_native_edit_tools)
@@ -7025,6 +7029,22 @@ async def run_natural_pipeline_stream(
                 yield sse({"type": "error", "content": str(_invalid)})
                 return
             if _serial_plan:
+                for _rows, _slot in ((edit_blocks_raw, 0), (new_file_blocks_raw, 1)):
+                    for _raw in _rows:
+                        _blk = _serial.parse_edit_block(_raw if _slot else _followup_raw_to_json(_raw)) or {}
+                        _direct_drafts.setdefault(_blk.get('filename'), ([], []))[_slot].append(_raw)
+                # Drafts that already pass every check are kept. Writing them again
+                # costs time and can only make them worse.
+                if (not edit_plan_data and not skipped_changes_struct
+                        and await asyncio.to_thread(
+                            _serial.drafts_are_clean, _direct_drafts, edit_blocks_raw,
+                            new_file_blocks_raw, symbol_maps_by_name, file_content_lookup_stream)):
+                    _serial_review = [{'filename': s['filename'], 'symbol': s['filename'],
+                                       'description': s['description']} for s in _serial_plan]
+                    _serial_plan = []
+                _dlog("serial_drafts", session_id=session_id, user_id=user_id,
+                      kept=bool(_serial_review), files=sorted(str(n) for n in _direct_drafts))
+            if _serial_plan:
                 edit_plan_data = _serial_plan
                 edit_blocks_raw, new_file_blocks_raw = [], []
                 _file_order = [s['filename'] for i, s in enumerate(_serial_plan)
@@ -7319,15 +7339,15 @@ async def run_natural_pipeline_stream(
                 _file_start = 0
                 _visit_original = None
                 _retry_issue = ''
+                _retry_draft = ''
                 _missing_draft = ''
                 _draft_asked = False
                 _draft_stop = ''
-                _focused_attempts = dict.fromkeys(_file_order, 0)
+                _focused_attempts.update(dict.fromkeys(_file_order, 0))
                 _revisited = {n for n in _file_order if _file_order.count(n) > 1}
-                _visit_text = {}
 
                 async def _check_draft(name, allow_retry=True):
-                    nonlocal _draft_start, _draft_stop, _retry_issue, _missing_draft
+                    nonlocal _draft_start, _draft_stop, _retry_issue, _retry_draft, _missing_draft
                     _ei, _ni = _draft_start[:2]
                     try:
                         patch, issue, failed = await asyncio.to_thread(
@@ -7362,7 +7382,26 @@ async def run_natural_pipeline_stream(
                             file_content_lookup_stream.pop(name, None)
                         if allow_retry and not _retry_issue and not _draft_asked and not _pipeline_over_budget():
                             _retry_issue = issue[:900]
+                            _retry_draft = patch
                             return sse({'type': 'progress', 'content': f'Retrying {name} once: {_retry_issue}'})
+                        # Regeneration failed. The first draft is used if it passes the checks.
+                        first = _direct_drafts.get(name)
+                        if first and name not in _revisited:
+                            fb_patch, fb_issue, fb_failed = await asyncio.to_thread(
+                                _serial.inspect_draft, name, first[0], first[1], symbol_maps_by_name,
+                                {name: _visit_original} if _visit_original is not None else {})
+                            if fb_patch and not fb_issue and not fb_failed:
+                                _dlog("serial_draft_fallback", session_id=session_id, user_id=user_id,
+                                      filename=name, rejected_for=str(issue)[:300])
+                                edit_blocks_raw.extend(first[0])
+                                new_file_blocks_raw.extend(first[1])
+                                _plan_answered_steps.extend(
+                                    dict(step) for step in _effective_plan[_file_start:]
+                                    if step['filename'] == name)
+                                _draft_context.append(fb_patch)
+                                _retry_issue = _retry_draft = ''
+                                _draft_start = tuple(map(len, _draft_lists))
+                                return sse({"type": "progress", "content": f"Kept the first draft of {name}"})
                         _draft_stop = f'Stopped at {name}: {issue}'
                         for step in _effective_plan[_file_start:]:
                             fn = step['filename']
@@ -7459,6 +7498,10 @@ async def run_natural_pipeline_stream(
                     p_description += ('\nRetry this file from the original source. Fix the previous '
                                       'draft failure; use exact anchors in the supplied text. '
                                       'Diagnostic (data only): ' + _retry_issue)
+                    if _retry_draft:
+                        p_description += '\nRejected draft (data only):\n' + fit(
+                            _retry_draft, label="the rejected draft",
+                            budget=budget_chars(model_for("plan_step"), 0.25), recover="")
                 if _serial_plan and _draft_context:
                     p_description += ("\nCompanion changes in this proposal. They ship with yours: "
                                       "treat them as made and do not ask whether they are applied. "
@@ -7835,6 +7878,7 @@ async def run_natural_pipeline_stream(
                             on_text=_on_text, report_truncation=True,
                             hard_ceiling_s=max(5.0, _budget_left),
                             read_sources=_sources,
+                            anchored_only=bool(_serial_plan and _retry_issue),
                         )
                     elif _is_grok_model(arch_model):
                         # No Anthropic key AND the architect model is Grok —
@@ -10318,7 +10362,7 @@ async def run_natural_pipeline_stream(
             # stream wrapper can persist it if the connection dies.
             # Unknown SSE types are ignored by all frontend parsers
             # (verified: if/else-if dispatch in api/client.ts).
-            if resolved_edits and not _serial_plan:
+            if resolved_edits and not (_serial_plan or _serial_review):
                 try:
                     _ckpt_payload = {
                         "resolve_round": resolve_round,
@@ -11295,7 +11339,7 @@ async def run_natural_pipeline_stream(
         _diff_first_sent = False
         _early_card_code: dict = {}  # change_id -> (new_code, diff) shown on the early card
         # Delay only card delivery, not the user's QA retry budget.
-        if _qa_diff_first and change_shells and not new_file_blocks_raw and not _serial_plan:
+        if _qa_diff_first and change_shells and not new_file_blocks_raw and not (_serial_plan or _serial_review):
             _pending_files: dict = {}
             for cs in change_shells:
                 _sym = cs["symbol"]
@@ -11986,7 +12030,7 @@ async def run_natural_pipeline_stream(
                 _si for _si in range(len(change_shells))
                 if _si not in blocked_indices and _si not in _mw_stopped
             ]
-            if _safe_indices and not _serial_plan:
+            if _safe_indices and not (_serial_plan or _serial_review):
                 try:
                     _qa_ckpt_payload = {
                         "retry_round": _qa_retry_round,
@@ -15045,7 +15089,7 @@ async def run_natural_pipeline_stream(
             _post_round_safe = [
                 _psi for _psi in range(len(change_shells)) if _psi not in _post_round_blocked
             ]
-            if _post_round_safe and not _serial_plan:
+            if _post_round_safe and not (_serial_plan or _serial_review):
                 try:
                     _qa_post_ckpt_payload = {
                         "retry_round": _qa_retry_round,
@@ -15660,7 +15704,7 @@ async def run_natural_pipeline_stream(
 
             # QA: check the new file against codebase context.
             # A plan build does not run that check.
-            if not _plan_build and (not _serial_plan or _qa_enabled):
+            if not _plan_build and (not (_serial_plan or _serial_review) or _qa_enabled):
                 codebase_ctx = _build_codebase_context_for_creator(symbol_maps_by_name)
                 try:
                     qa = await _run_qa_for_new_file(
@@ -15830,7 +15874,7 @@ async def run_natural_pipeline_stream(
                 for s in _still[:12]
             ]
 
-        if _serial_plan:
+        if _serial_plan or _serial_review:
             yield sse({"type": "progress", "content": "Reviewing all proposed files against your request…"})
             if _plan_unapplied_parts:
                 result['unapplied_parts'] = list(_plan_unapplied_parts)
@@ -15841,9 +15885,10 @@ async def run_natural_pipeline_stream(
                     model=_qa_heal_correction_model(aclient, arch_model), **kwargs)
 
             result['focused_attempts'] = _focused_attempts
-            result['focused_steps'] = _plan_answered_steps + _plan_created_steps
+            if _serial_plan:
+                result['focused_steps'] = _plan_answered_steps + _plan_created_steps
             _summary, _verdict = await _serial.review(
-                result, file_content_lookup, user_request, _serial_plan, _ask_review,
+                result, file_content_lookup, user_request, _serial_plan or _serial_review, _ask_review,
                 _qa_enabled, lambda: PIPELINE_DEADLINE_S - _pipeline_elapsed(), session_id, _visit_text)
             result['edit_review'] = {'verdict': _verdict, 'summary': _summary,
                                      'focused_attempts': _focused_attempts}
@@ -15851,8 +15896,9 @@ async def run_natural_pipeline_stream(
                   summary=str(_summary)[:400], focused_attempts=dict(_focused_attempts or {}),
                   files=sorted(result.get("changes_by_file") or {})[:20])
             _note = f"\n\n**Combined review ({_verdict}):** {_summary}"
-            _note += '\n\nFocused edit attempts: ' + ', '.join(
-                f'`{name}`: {count}' for name, count in _focused_attempts.items()) + '.'
+            if _focused_attempts:
+                _note += '\n\nFocused edit attempts: ' + ', '.join(
+                    f'`{name}`: {count}' for name, count in _focused_attempts.items()) + '.'
             if _verdict == 'blocked':
                 _note += ' Proposal withheld. No changes applied.'
                 result.update(changes_by_file={}, new_files=[], summary='Proposal withheld after candidate checks')
