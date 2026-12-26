@@ -2669,11 +2669,11 @@ _CHECKS_WATCH_REGISTER_S = 30  # GitHub needs a moment to register checks after 
 _CHECKS_WATCH_FRESH_S = 60
 
 
-def _head_age_s(gh_repo, number: int):
-    """Seconds since the PR head was committed, or None when unknown."""
+def _pr_idle_s(gh_repo, number: int):
+    """Seconds since the PR last changed (a push counts), or None when unknown."""
     from datetime import datetime, timezone
     try:
-        when = gh_repo.get_commit(gh_repo.get_pull(number).head.sha).commit.committer.date
+        when = gh_repo.get_pull(number).updated_at
         if not isinstance(when, datetime):
             return None
         if when.tzinfo is None:
@@ -2701,8 +2701,8 @@ def _gh_checks_watch(gh_repo, number: int, *, sleep=time.sleep, clock=time.monot
         suffix = f" Waited {waited}s." if waited else ""
         registering = line.endswith("has no checks.") and waited < _CHECKS_WATCH_REGISTER_S
         if registering:
-            # An older head with no checks has none; only a fresh push is still registering.
-            age = _head_age_s(gh_repo, number)
+            # A PR untouched for a while with no checks has none; only a fresh push is still registering.
+            age = _pr_idle_s(gh_repo, number)
             registering = age is None or age < _CHECKS_WATCH_FRESH_S
         if not line.startswith("Checks still running") and not registering:
             return line + suffix
