@@ -86,7 +86,7 @@ def inspect_draft(name, edits, creations, symbols, originals, chained=None):
     issue = _syntax(name, original, candidate)
     if not issue:
         issue = '; '.join(_diagnostics({name: (original, candidate)}))[:900]
-    return _patch(name, original, candidate)[:3000], issue, bool(issue)
+    return _patch(name, original, candidate), issue, bool(issue)
 
 
 def review_data(result, originals, request, steps, session_id='', visit_text=None):
