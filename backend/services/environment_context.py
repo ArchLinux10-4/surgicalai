@@ -64,6 +64,23 @@ def _file_status_lines(session_id: str) -> list[str]:
     return out
 
 
+def _preview_lines(root: str) -> list[str]:
+    """How the user sees a proposal. Only for a folder that has a dev script."""
+    try:
+        from services.preview_project import find_project_dir
+        project, _ = find_project_dir(Path(root), "")
+    except Exception:
+        return []
+    if project is None:
+        return []
+    return [
+        "Proposed edits are not on disk, so the project's dev server and use_browser show the "
+        "saved files, never a proposal. The user sees a proposal with the Preview changes button "
+        "under your reply. Never rewrite a proposal because it does not appear in the running app. "
+        "To say where to look, give an app path such as /?variant=b, not a server URL."
+    ]
+
+
 def environment_block(conn, session_id: str) -> str:
     """Stable identity and capabilities, plus the current branch on the last line.
 
@@ -127,6 +144,7 @@ def environment_block(conn, session_id: str) -> str:
         "When git_cli is available, use it for git and pull requests. "
         + shell_line
     )
+    lines.extend(_preview_lines(root))
     try:
         from services.process_manager import list_processes, live_urls
         procs = list_processes(session_id)

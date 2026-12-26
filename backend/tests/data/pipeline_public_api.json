@@ -1065,6 +1065,10 @@
  "common": {
   "type": "module"
  },
+ "companion_context": {
+  "type": "function",
+  "signature": "(own: dict, shells: list, budget: int) -> str"
+ },
  "companion_may_elevate": {
   "type": "function",
   "signature": "(review, tries=None) -> bool"

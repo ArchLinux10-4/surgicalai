@@ -878,6 +878,54 @@ def _qa_fallback_from_prose(raw_text: str, session_id: str = "", user_id: str = 
     }
 
 
+_CONSTANT_RE = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b|\b[A-Z]{3,}\b")
+
+
+def _constant_definitions(diff: str, content: str) -> list:
+    """Where constants named on the added lines are defined in that file."""
+    added = "\n".join(l[1:] for l in (diff or "").splitlines() if l.startswith("+") and not l.startswith("+++"))
+    lines = (content or "").splitlines()
+    found = []
+    for name in sorted(set(_CONSTANT_RE.findall(added))):
+        head = re.compile(rf"^(?:export\s+)?(?:const|let|var)?\s*{name}\s*(?::[^=]+)?=(?!=)")
+        for i, line in enumerate(lines):
+            if not head.match(line):
+                continue
+            end, depth = i, 0
+            while end < len(lines):
+                depth += sum(lines[end].count(c) for c in "([{") - sum(lines[end].count(c) for c in ")]}")
+                if depth <= 0:
+                    break
+                end += 1
+            body = "\n".join(lines[i:end + 1])
+            found.append(f"Definition of {name} (line {i + 1}):\n{body}")
+            break
+    return found
+
+
+def companion_context(own: dict, shells: list, budget: int) -> str:
+    """The notes for one review, plus what other files really change and the constants it reads.
+
+    Built at call time so a healed sibling is shown as it is now. Same-file
+    siblings are left to their own review.
+    """
+    others = [s for s in shells if s["filename"] != own["filename"] and s.get("diff")]
+    items = [f"Diff of another change in this turn, to {s['symbol'].name} in {s['filename']}:\n{s['diff']}"
+             for s in others]
+    items += _constant_definitions(own.get("diff", ""), own.get("file_content", ""))
+    shown, used = [], 0
+    for item in items:
+        if used + len(item) > budget:
+            break
+        shown.append(item)
+        used += len(item)
+    if len(shown) < len(items):
+        names = ", ".join(f"{s['symbol'].name} in {s['filename']}" for s in others) or "none"
+        shown.append(f"NOT SHOWN: {len(items) - len(shown)} of {len(items)} entries did not fit. "
+                     f"Changes in other files: {names}. Treat unseen text as not verified.")
+    return "\n\n".join(t for t in (own.get("same_run", ""), *shown) if t)
+
+
 async def run_qa_agent(
     original_code: str,
     new_code: str,

@@ -726,6 +726,10 @@ Check ALL of the following by comparing ORIGINAL → NEW:
    - If you find a logic error that would produce wrong results in normal use, score ≤ 4 (blocked)
    - If the logic looks correct for the described cases, note it as verified
 
+UNSEEN CODE: when your judgement depends on code you were not shown and you are offered a
+way to read it, read it before judging. If you still cannot see it, name it in
+downstream_risks as not verified and do not lower the score for that alone.
+
 SCORING RULES (ENFORCE STRICTLY):
 9-10 → safe:    Change exactly matches plan, logic verified, no issues, all imports present
 7-8  → safe:    Minor style notes but nothing breaking
@@ -975,7 +979,8 @@ Plan-splitting a mega-symbol causes incomplete edits and ReferenceErrors.
 ━━━ CONVERSATION RECENCY ━━━
 
 When the user says "the fix", "the change", "the edit", or "that" without naming a file,
-they mean the MOST RECENT [Applied changes to: ...] marker in the conversation history.
+they mean the MOST RECENT [Proposed changes to: ...] marker in the conversation history.
+The marker records what was proposed, not what was applied or saved.
 Always answer about that file and symbol — never reference an older edit unless the user
 explicitly names a different file.
 

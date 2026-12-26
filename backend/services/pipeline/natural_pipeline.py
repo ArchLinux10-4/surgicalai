@@ -178,6 +178,7 @@ from .qa import (
     _verify_cannot_anchor_claim,
     attribute_tsc_errors_to_indices,
     diff_introduced_errors,
+    companion_context,
     run_qa_agent,
     wrong_symbol_reason,
 )
@@ -11305,6 +11306,7 @@ async def run_natural_pipeline_stream(
                 "same_run":            _same_run,
                 "targeted_ctx":        _targeted_ctx,
             })
+        _companion_budget = budget_chars(model_for("qa"), 0.25)
         # ── Pipeline deadline gate for the QA judge (session aaade983) ──────
         # In aaade983 the LLM QA calls STARTED at 827s — already 17s past the
         # 810s deadline — and ran 72s, finishing at 899.8s, 0.1s before
@@ -11425,7 +11427,7 @@ async def run_natural_pipeline_stream(
                 architect_risks=all_qa_risks,
                 targeted_context=cs["targeted_ctx"],
                 qa_feedback=None,
-                same_run_context=cs["same_run"],
+                same_run_context=companion_context(cs, change_shells, _companion_budget),
                 user_request=user_request,
             ))
             for cs in change_shells
@@ -11952,7 +11954,7 @@ async def run_natural_pipeline_stream(
                         architect_risks=all_qa_risks,
                         targeted_context=change_shells[idx]["targeted_ctx"],
                         qa_feedback=None,
-                        same_run_context=change_shells[idx]["same_run"],
+                        same_run_context=companion_context(change_shells[idx], change_shells, _companion_budget),
                         user_request=user_request,
                     )))
                     for idx in _unscored
@@ -14875,7 +14877,7 @@ async def run_natural_pipeline_stream(
                     architect_risks=all_qa_risks,
                     targeted_context=change_shells[idx]["targeted_ctx"],
                     qa_feedback=qa_results[idx],   # pass prior QA so it knows what to watch for
-                    same_run_context=change_shells[idx]["same_run"],
+                    same_run_context=companion_context(change_shells[idx], change_shells, _companion_budget),
                     user_request=user_request,
                 )))
                 for idx in fixed_indices
@@ -15316,7 +15318,7 @@ async def run_natural_pipeline_stream(
                     architect_risks=all_qa_risks,
                     targeted_context=_cs["targeted_ctx"],
                     qa_feedback=None,
-                    same_run_context=(_cs["same_run"] or "") + "\n\nOther changes in this file, with their text:\n" + _sibling_text,
+                    same_run_context=companion_context(_cs, change_shells, _companion_budget) + "\n\nOther changes in this file, with their text:\n" + _sibling_text,
                     user_request=user_request,
                 )
             from services.qa_recheck import recheck_composed as _recheck_composed

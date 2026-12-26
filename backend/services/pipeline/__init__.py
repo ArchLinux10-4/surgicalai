@@ -300,6 +300,7 @@ from .qa import (  # noqa: F401
     _verify_cannot_anchor_claim,
     attribute_tsc_errors_to_indices,
     diff_introduced_errors,
+    companion_context,
     run_qa_agent,
     run_qa_for_changes,
     wrong_symbol_reason,
