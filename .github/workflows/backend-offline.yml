@@ -67,6 +67,7 @@ jobs:
             tests/test_build_receipts.py \
             tests/test_serial_edit.py \
             tests/test_targeted_heal_windows.py \
+            tests/test_tsc_symbol_attribution.py \
             tests/test_project_typecheck.py \
             tests/test_plan_compiler_retry.py \
             tests/test_plan_post_apply_diagnostics.py \

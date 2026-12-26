@@ -81,6 +81,51 @@ def test_orphan_line_attaches_to_nearest_symbol():
     assert list(by_idx.keys()) == [1]
 
 
+def test_healer_gets_the_line_within_the_edit_not_the_file_line(monkeypatch):
+    """A large function lower in the file: the compiler says file line 503,
+    which is line 203 of the function. Read as a function line, 503 sent the
+    healer to healthy code first."""
+    import asyncio
+
+    from qa_heal_harness import ScriptedReviewer, qa_result, run_heal_scenario, surgical_edit
+
+    filler = "".join(f"export const filler{i} = {i}\n" for i in range(300))
+    body = "".join(f"  const v{i} = {i}\n" for i in range(600))
+    func = "export function bigReport() {\n" + body + "  return v0\n}\n"
+    broken = func.replace("  const v200 = 200\n", "  const v200 = (200\n")
+
+    def reply(code):
+        return surgical_edit(filename="src/report.ts", symbol="bigReport",
+                             description="Change v200", new_code=code.rstrip("\n"))
+
+    fixed_window = "\n".join(func.splitlines()[181:223])  # lines 182-223
+    trace = asyncio.run(run_heal_scenario(
+        monkeypatch,
+        request="Change v200 in bigReport",
+        files=[{"id": "f1", "filename": "src/report.ts", "content": filler + func,
+                "language": "typescript", "file_type": "code"}],
+        rounds=[reply(broken), reply(fixed_window)],
+        reviewer=ScriptedReviewer(rule=lambda shown: qa_result("safe", 10, "ok")),
+    ))
+
+    assert trace.log("tsc_introduced_errors")[0]["introduced"][0]["line"] == 503
+    fix_request = trace.fix_request_text(1)
+    assert "(line 203)" in fix_request
+    assert "(line 503)" not in fix_request
+    assert "window 1 of" not in fix_request  # one window: the broken one
+    assert len(trace.builder_calls) == 2
+    assert trace.final_change()["new_code"].rstrip() == func.rstrip()
+
+
+def test_error_outside_every_edit_carries_no_edit_line():
+    composed, applied = _composed_two_edits()
+    far = composed.count("\n") + 50
+    by_idx = attribute_tsc_errors_to_indices(
+        composed, applied, [{"code": "TS1005", "line": far, "message": "x"}]
+    )
+    assert "edit_line" not in by_idx[1][0]
+
+
 def test_pipeline_wiring_uses_attribution_before_force_block():
     import inspect
     from services import pipeline as p

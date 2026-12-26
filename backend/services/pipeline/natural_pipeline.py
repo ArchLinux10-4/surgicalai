@@ -11821,8 +11821,12 @@ async def run_natural_pipeline_stream(
             return _introduced, _by_idx
 
         def _force_block_on_tsc(_idx, _errs, _suffix):
+            # Only a line counted within the edit is safe to quote (see
+            # attribute_tsc_errors_to_indices). Otherwise give no number.
             _msgs = [
-                f"{e.get('code', 'TS')} (line {e.get('line', '?')}): {(e.get('message', '') or '').strip()}"
+                e.get('code', 'TS')
+                + (f" (line {e['edit_line']})" if e.get('edit_line') else "")
+                + f": {(e.get('message', '') or '').strip()}"
                 for e in _errs
             ]
             qa_results[_idx]["type_errors"] = (
