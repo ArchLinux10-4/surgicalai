@@ -141,6 +141,10 @@ def attribute_tsc_errors_to_indices(
     covering every error — unattributable lines attach to the nearest symbol
     by line distance (never silently dropped).
 
+    An error inside its owner's span also gets ``edit_line``: the line counted
+    from the top of that edit. The healer and its correction windows count
+    lines that way, so a composed-file line would point them at other code.
+
     WHY (session 3a6150e9 / marketrates-ai): pre_check composed MongoRecordManager
     edits then force-blocked EVERY index when 8 syntactic errors appeared.
     EMPTY_CRITERIA / BATCH_UPDATE_FIELDS / buildQuery had LLM QA
@@ -199,6 +203,9 @@ def attribute_tsc_errors_to_indices(
                     owners,
                     key=lambda i: next(e - s for s, e, j in ranges if j == i),
                 )
+        start, end = next((s, e) for s, e, j in ranges if j == owner)
+        if line is not None and start <= line <= end:
+            err = {**err, "edit_line": line - start + 1}
         by_idx.setdefault(owner, []).append(err)
     return by_idx
 
