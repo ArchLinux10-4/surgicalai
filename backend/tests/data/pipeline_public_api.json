@@ -856,7 +856,7 @@
  },
  "_plan_step_followups": {
   "type": "function",
-  "signature": "(aclient, model: str, *, filename: str, symbol_name: str, description: str, first_raw: str, content: str, symbol_map, user_request: str, chain_seq: int, session_id: str = '', user_id: str = '', budget_s: float = 120.0, on_progress=None, unapplied: list | None = None, arch_model: str = '', preset_parts: list | None = None, rounds: int = 1)"
+  "signature": "(aclient, model: str, *, filename: str, symbol_name: str, description: str, first_raw: str, content: str, symbol_map, user_request: str, chain_seq: int, session_id: str = '', user_id: str = '', budget_s: float = 120.0, on_progress=None, unapplied: list | None = None, arch_model: str = '', preset_parts: list | None = None, rounds: int = 1, before: str | None = None)"
  },
  "_post_splice_structure_reason": {
   "type": "function",

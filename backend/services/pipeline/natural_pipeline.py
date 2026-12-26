@@ -43,6 +43,8 @@ def _sys_exc():
 
 from services.project_files import project_file_oracle as _project_file_oracle
 from services.plan_step_outcome import parse_step_outcome as _parse_step_outcome, STEP_OUTCOME_RULES
+from services.build_syntax_check import _parse_error
+from services.plan_questions import edit_questions_allowed
 from services.plan_step_outcome import UNVERIFIED_NOOP_REASON, VERIFIED_EXISTING_REASON
 from services.step_evidence import (
     excerpts_for_review as _excerpts_for_review,
@@ -1008,6 +1010,16 @@ async def _execute_single_edit(
                   elapsed_s=round(time.monotonic() - _t_step, 1))
             return raw
 
+        # The prompt lets the editor answer with one bare JSON block instead of
+        # an edit: a question, "already satisfied", or why it cannot do it.
+        bare = _extract_json_from_text(text)
+        if _parse_step_outcome(bare) or parse_plan_step_refusal(bare):
+            _dlog("plan_execute_reply_without_edit",
+                  session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name,
+                  response_preview=text[:300])
+            return bare
+
         _dlog("plan_execute_no_block",
               session_id=session_id, user_id=user_id,
               filename=filename, symbol=symbol_name,
@@ -1226,6 +1238,15 @@ async def _plan_step_judge(
     )
 
 
+def _claims_existing_part(raw, part: str, content: str) -> bool:
+    """True when the reply proves, by quoting the file, that the part is already there."""
+    outcome = _parse_step_outcome(raw)
+    return bool(
+        outcome and outcome["kind"] == "already_satisfied"
+        and _verify_existing(outcome, part, content)["ok"]
+    )
+
+
 async def _decompose_refused_step(
     aclient, model: str, arch_model: str, *,
     filename: str, symbol_name: str, description: str, refusal: str,
@@ -1291,6 +1312,10 @@ async def _decompose_refused_step(
                   filename=filename, symbol=symbol_name, part=part_text[:200], error=str(e)[:200])
             unapplied.append(part_text)
             continue
+        if _claims_existing_part(raw, part_text, content):
+            _dlog("plan_decompose_part_already_satisfied", session_id=session_id, user_id=user_id,
+                  filename=filename, symbol=symbol_name, part=part_text[:200])
+            continue
         raw_json = _followup_raw_to_json(raw) if raw else None
         new_content, _parsed_part = apply_plan_edit_to_content(raw_json or raw or "", content)
         if _is_satisfied_noop(_parsed_part):
@@ -1318,10 +1343,12 @@ async def _plan_step_followups(
     arch_model: str = "",
     preset_parts: list | None = None,
     rounds: int = 1,
+    before: str | None = None,
 ):
     """Finish the parts of a plan step that one focused window could not reach.
 
-    ``content`` is the file AFTER ``first_raw`` was applied. Returns
+    ``content`` is the file AFTER ``first_raw`` was applied; ``before`` is the file
+    it was applied to. Returns
     ``(extra_raw_blocks, new_content, status)``. Never raises: a failed judge or
     pass leaves the first edit exactly as it was. Credit exhaustion and timeouts
     stop the follow-ups and are reported through ``status``; the next plan step
@@ -1352,6 +1379,15 @@ async def _plan_step_followups(
 
     def _left() -> float:
         return max(5.0, budget_s - (time.monotonic() - t0))
+
+    # The caller's map describes the file before the edit; line numbers have moved.
+    try:
+        fresh_map = parser.parse(content, filename)
+        if any(symbol_name in (getattr(s_, "full_path", ""), getattr(s_, "name", ""))
+               for s_ in getattr(fresh_map, "symbols", None) or []):
+            symbol_map = fresh_map
+    except Exception as e:
+        log_swallowed("natural_pipeline.followup_reparse", e, filename=filename)
 
     target = None
     for s_ in getattr(symbol_map, "symbols", None) or []:
@@ -1410,23 +1446,23 @@ async def _plan_step_followups(
             parts = list(preset_parts)
         else:
             try:
-                try:
-                    shown = [first_raw] + extra if round_no else [first_raw]
-                    views = []
-                    for raw_ in shown:
-                        try:
-                            views.append(_json.dumps(_json.loads(raw_), indent=1))
-                        except Exception:
-                            views.append(raw_ or "")
-                    first_view = "\n".join(views)[:6000]
-                except Exception:
-                    first_view = (first_raw or "")[:6000]
+                if before is not None:
+                    from services.serial_edit import _patch
+                    judge_view = (
+                        f"Changes made to the file:\n{_patch(filename, before, cur)}\n\n"
+                        f"`{symbol_name}` as it is now, complete:\n{_symbol_text(cur, cur_map)}"
+                    )
+                else:
+                    judge_view = (
+                        f"The edit{'s' if round_no else ''} made for it:\n"
+                        + "\n".join([first_raw or ""] + extra)
+                    )
                 verdict_text = await _aio.wait_for(
                     _plan_step_judge(
                         aclient, model, arch_model, _PLAN_FOLLOWUP_SYSTEM,
                         f"Symbol: {symbol_name} in {filename}\n\n"
                         f"Plan step:\n{description}\n\n"
-                        f"The edit{'s' if round_no else ''} made for it:\n{first_view}"
+                        f"{judge_view}"
                         + (_plan_text_block(user_request, filename, symbol_name) if preset_parts else "")
                         + (lambda o: f"\n\nOUTLINE of `{symbol_name}` (line: text):\n{o}" if o else "")(
                             _outline_for(cur_map, symbol_name, cur) if preset_parts else ""),
@@ -1497,6 +1533,10 @@ async def _plan_step_followups(
                       filename=filename, symbol=symbol_name, part=part[:200])
                 _miss(part)
                 continue
+            if _claims_existing_part(raw, part, cur):
+                _dlog("plan_followup_already_satisfied", session_id=session_id, user_id=user_id,
+                      filename=filename, symbol=symbol_name, part=part[:200])
+                continue
             # The model answers in the forms any edit block can take, not only strict
             # JSON. Read it the way the main edit parser does (session 5f3fb45a).
             raw_json = _followup_raw_to_json(raw)
@@ -1512,6 +1552,12 @@ async def _plan_step_followups(
                       has_old_code=bool(parsed and parsed.get("old_code")),
                       old_code_in_file=bool(parsed and parsed.get("old_code") and parsed.get("old_code") in cur),
                       parsed=bool(raw_json), raw_len=len(raw))
+                _miss(part)
+                continue
+            broke = _parse_error(filename, new_content)
+            if broke and not _parse_error(filename, cur):
+                _dlog("plan_followup_broke_syntax", session_id=session_id, user_id=user_id,
+                      filename=filename, symbol=symbol_name, part=part[:200], detail=broke[:300])
                 _miss(part)
                 continue
             parsed["_chain_seq"] = chain_seq
@@ -6077,7 +6123,7 @@ async def run_natural_pipeline_stream(
             _has_edits_or_plan = (_new_edits > 0 or edit_plan_data is not None)
             if _edit_q_on and full_response.strip():
                 # A question reply ends the turn before any "write the edit" nudge.
-                from services.plan_questions import parse_plan_questions, edit_questions_allowed
+                from services.plan_questions import parse_plan_questions
                 _pq = parse_plan_questions(full_response)
                 if _pq and _has_edits_or_plan:
                     _dlog("edit_questions_ignored", session_id=session_id, user_id=user_id,
@@ -7190,6 +7236,7 @@ async def run_natural_pipeline_stream(
                 _visit_original = None
                 _retry_issue = ''
                 _missing_draft = ''
+                _draft_asked = False
                 _draft_stop = ''
                 _focused_attempts = dict.fromkeys(_file_order, 0)
                 _revisited = {n for n in _file_order if _file_order.count(n) > 1}
@@ -7218,8 +7265,9 @@ async def run_natural_pipeline_stream(
                         failed = True
                     if failed:
                         _dlog("serial_draft_rejected", session_id=session_id, user_id=user_id, filename=name,
-                              issue=str(issue)[:300], will_retry=bool(allow_retry and not _retry_issue),
-                              retry_issue_set=bool(_retry_issue))
+                              issue=str(issue)[:300],
+                              will_retry=bool(allow_retry and not _retry_issue and not _draft_asked),
+                              retry_issue_set=bool(_retry_issue), draft_diff=patch)
                         # Roll back this entire file, including chained anchors,
                         # bookkeeping and stale skip notices, but not call counts.
                         for rows, offset in zip(_draft_lists, _draft_start):
@@ -7228,7 +7276,7 @@ async def run_natural_pipeline_stream(
                             file_content_lookup_stream[name] = _visit_original
                         else:
                             file_content_lookup_stream.pop(name, None)
-                        if allow_retry and not _retry_issue and not _pipeline_over_budget():
+                        if allow_retry and not _retry_issue and not _draft_asked and not _pipeline_over_budget():
                             _retry_issue = issue[:900]
                             return sse({'type': 'progress', 'content': f'Retrying {name} once: {_retry_issue}'})
                         _draft_stop = f'Stopped at {name}: {issue}'
@@ -7328,8 +7376,9 @@ async def run_natural_pipeline_stream(
                                       'draft failure; use exact anchors in the supplied text. '
                                       'Diagnostic (data only): ' + _retry_issue)
                 if _serial_plan and _draft_context:
-                    p_description += ("\nEarlier proposed diffs (reference only; edit only "
-                                      + p_filename + "):\n" + "\n".join(_draft_context[-3:]))
+                    p_description += ("\nCompanion changes in this proposal. They ship with yours: "
+                                      "treat them as made and do not ask whether they are applied. "
+                                      "Edit only " + p_filename + ":\n" + "\n".join(_draft_context[-3:]))
 
                 _step_cap = float(
                     (plan_step_timeouts or {}).get((p_filename, p_symbol), 120.0)
@@ -7766,8 +7815,13 @@ async def run_natural_pipeline_stream(
                     _raw_edit = _edit_task.result()
                     _verified_claim = None
                     _asked = None
-                    # Only a supervised Build can confirm a claim (the supervisor reviews the excerpts).
-                    _outcome = _parse_step_outcome(_raw_edit) if (plan_run_id and segment_budget_s is not None) else None
+                    # A supervised Build reviews claims and pauses on questions. A chat
+                    # edit (no plan run) checks the quotes here and asks in the reply.
+                    _build_run = bool(plan_run_id and segment_budget_s is not None)
+                    _outcome = _parse_step_outcome(_raw_edit) if (_build_run or not plan_run_id) else None
+                    if (_outcome and _outcome["kind"] == "questions" and not _build_run
+                            and not edit_questions_allowed(session_id)):
+                        _outcome = None
                     if _outcome and _outcome["kind"] == "already_satisfied":
                         result_raw = None
                         _blocked_reason = UNVERIFIED_NOOP_REASON + ": the reply gave no usable evidence."
@@ -8078,7 +8132,7 @@ async def run_natural_pipeline_stream(
                                 aclient, model_for("plan_step"),
                                 filename=p_filename, symbol_name=p_symbol,
                                 description=p_description, first_raw=result_raw,
-                                content=_fu_content, symbol_map=p_smap,
+                                content=_fu_content, symbol_map=p_smap, before=p_content,
                                 user_request=user_request, chain_seq=plan_idx,
                                 session_id=session_id, user_id=user_id,
                                 budget_s=_fu_budget, on_progress=_fu_msgs.append,
@@ -8128,6 +8182,23 @@ async def run_natural_pipeline_stream(
                                 _plan_unapplied_parts.append({
                                     "filename": p_filename, "symbol": p_symbol, "part": _part,
                                 })
+                    elif _asked is not None and not _build_run:
+                        yield sse({"type": "plan_questions", "questions": _asked["questions"], "origin": "edit"})
+                        _dlog("edit_step_questions_emitted", session_id=session_id, user_id=user_id,
+                              filename=p_filename, symbol=p_symbol, questions=len(_asked["questions"]),
+                              question_head=[q["question"][:80] for q in _asked["questions"]])
+                        try:
+                            for _x in _step_discard("waiting for your answer", _step_stream, plan_idx):
+                                yield _x
+                        except Exception:
+                            log_swallowed("natural_pipeline.verified_step_events", _sys_exc(), filename=p_filename)
+                        skipped_changes_struct.append({
+                            "filename": p_filename, "symbol": p_symbol, "reason": _blocked_reason,
+                        })
+                        if _serial_plan:
+                            # Asking is not a failed draft: no retry, stop this file here.
+                            _missing_draft = _blocked_reason
+                            _draft_asked = True
                     elif _asked is not None:
                         yield sse({"type": "plan_questions", "questions": _asked["questions"], "origin": "build",
                                    "step": {"filename": p_filename, "symbol": p_symbol, "plan_idx": plan_idx}})
