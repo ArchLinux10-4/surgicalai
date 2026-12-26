@@ -52,17 +52,13 @@ def shadow_dir(session_id: str) -> Path:
 
 # ── What is proposed ─────────────────────────────────────────────────────────
 
-def _results(session_id: str, message_id: str = "") -> list:
+def _results(session_id: str) -> list:
     """Edit results on screen, newest first."""
     from database import get_db_ctx
     sql = ("SELECT id, content FROM chat_messages WHERE session_id = ? AND role = 'assistant' "
            "AND (content LIKE '%NATURAL_AND_RESULT__:%' OR content LIKE '%SURGICAL_RESULT__:%') ")
-    args = [session_id]
-    if message_id:
-        sql += "AND id = ? "
-        args.append(message_id)
     with get_db_ctx() as conn:
-        rows = conn.execute(sql + "ORDER BY created_at DESC LIMIT ?", (*args, _SCAN_MESSAGES)).fetchall()
+        rows = conn.execute(sql + "ORDER BY created_at DESC LIMIT ?", (session_id, _SCAN_MESSAGES)).fetchall()
     out = []
     for row in rows:
         content = str(row["content"])
@@ -99,13 +95,15 @@ def _rel(path: str) -> str:
     return "/".join(part for part in text.split("/") if part not in ("", "."))
 
 
-def proposed_files(session_id: str, message_id: str = "") -> tuple:
+def proposed_files(session_id: str, only: list | None = None) -> tuple:
     """``(files, failures)``: the unapplied changes composed onto the current files.
 
     Each file is ``{"file_id", "filename", "path", "content"}``; ``path`` is
     folder-relative and "" for an upload. Any failure means nothing should be
-    previewed: a partial design is not what the user was shown.
+    previewed: a partial design is not what the user was shown. ``only`` limits
+    it to one card: that card's change ids and new file names.
     """
+    wanted = set(only or ())
     from models.schemas import SurgicalChange
     from services.change_ledger import _states
     from services.surgical_editor import apply_changes_to_file
@@ -120,16 +118,16 @@ def proposed_files(session_id: str, message_id: str = "") -> tuple:
             by_name[row["repo_path"]] = row
 
     files, failures, seen = [], [], set()
-    for result in _results(session_id, message_id):  # the newest card per file wins, as in the UI
+    for result in _results(session_id):  # the newest card per file wins, as in the UI
         for key, group in (result.get("changes_by_file") or {}).items():
             name = (group or {}).get("filename") or key
             row = by_id.get((group or {}).get("file_id")) or by_name.get(name)
             path = _rel((row or {}).get("repo_path") or name)
-            if path in seen:
+            changes = [c for c in group.get("changes") or [] if not wanted or c.get("id") in wanted]
+            if path in seen or (wanted and not changes):
                 continue
             seen.add(path)
-            pending = [c for c in group.get("changes") or []
-                       if c.get("id") not in applied and c.get("id") not in resolved]
+            pending = [c for c in changes if c.get("id") not in applied and c.get("id") not in resolved]
             if not pending:
                 continue
             if row is None:
@@ -150,7 +148,8 @@ def proposed_files(session_id: str, message_id: str = "") -> tuple:
         for created in result.get("new_files") or []:
             name = created.get("filename") or ""
             path = _rel(name)
-            if not path or path in seen or not isinstance(created.get("content"), str):
+            if (not path or path in seen or not isinstance(created.get("content"), str)
+                    or (wanted and name not in wanted)):
                 continue
             seen.add(path)
             if path not in by_name:  # once saved it is a session file, with its own content
@@ -341,9 +340,16 @@ def status(session_id: str, user_id: str) -> dict:
     return _body(pp._reconcile(_key(session_id)))
 
 
-def start(session_id: str, user_id: str, message_id: str = "", confirm: bool = False) -> dict:
+def files(session_id: str, only: list | None = None) -> dict:
+    """The composed files alone, for the in-app sandbox preview. Writes nothing."""
+    found, failures = proposed_files(session_id, only)
+    return {"files": [] if failures else [{k: f[k] for k in ("file_id", "filename", "content")} for f in found],
+            "failures": failures}
+
+
+def start(session_id: str, user_id: str, only: list | None = None, confirm: bool = False) -> dict:
     with pp._session_lock(_key(session_id)):
-        files, failures = proposed_files(session_id, message_id)
+        files, failures = proposed_files(session_id, only)
         if failures:
             return _unavailable("cannot_compose", failures=failures)
         if not files:

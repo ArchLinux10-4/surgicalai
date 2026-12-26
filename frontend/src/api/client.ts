@@ -731,6 +731,25 @@ export const api = {
     saveSettings: (body: { enabled?: boolean; allowlist?: string[][] }) =>
       request('/processes/settings', { method: 'PUT', body: JSON.stringify(body) }),
   },
+  previewProposal: {
+    status: (sessionId: string) =>
+      request<import('../lib/proposalPreview').ProposalStatus>(`/preview/project/proposal/status?session_id=${encodeURIComponent(sessionId)}`),
+    start: (body: { sessionId: string; only?: string[]; confirm?: boolean }) =>
+      request<import('../lib/proposalPreview').ProposalStatus>('/preview/project/proposal/start', {
+        method: 'POST',
+        body: JSON.stringify({ session_id: body.sessionId, only: body.only || [], confirm: !!body.confirm }),
+      }),
+    files: (sessionId: string, only: string[]) =>
+      request<{ files: import('../lib/proposalPreview').ProposalFile[]; failures: string[] }>('/preview/project/proposal/files', {
+        method: 'POST',
+        body: JSON.stringify({ session_id: sessionId, only }),
+      }),
+    stop: (sessionId: string) =>
+      request<import('../lib/proposalPreview').ProposalStatus>('/preview/project/proposal/stop', {
+        method: 'POST',
+        body: JSON.stringify({ session_id: sessionId }),
+      }),
+  },
   previewProject: {
     status: (sessionId: string, fileId?: string) => {
       const query = new URLSearchParams({ session_id: sessionId })
@@ -1433,10 +1452,10 @@ export const api = {
       ),
     /** Resolve the full import graph (components + CSS + npm deps) for a live
      *  preview. Pass `content` to preview an unsaved/modified version. */
-    previewBundle: (sessionId: string, fileId: string, content?: string) =>
+    previewBundle: (sessionId: string, fileId: string, content?: string, overrides?: Record<string, string>) =>
       request<any>(`/chat/${sessionId}/files/${requireFileId(fileId, 'preview this file')}/preview-bundle`, {
         method: 'POST',
-        body: JSON.stringify(content != null ? { content } : {}),
+        body: JSON.stringify({ ...(content != null ? { content } : {}), ...(overrides ? { overrides } : {}) }),
       }),
     update: async (sessionId: string, fileId: string, content: string, label?: string, expected_sha?: string, applied_ids?: string[], single_change?: unknown) => {
       const receipt = receiptFor(sessionId)

@@ -23,6 +23,8 @@ import { applyStageLabel } from '../lib/applyProgress'
 import { clientLog } from '../lib/clientLog'
 import { buildQARetryReportText } from '../lib/qaRetryReport'
 import { retryFailedStepsMessage } from '../lib/failedSteps'
+import { cardTargets } from '../lib/proposalPreview'
+import { PreviewChangesButton } from './ProposalPreview'
 import { getApplyGate, provenanceEvidence } from '../lib/qaApplyPolicy'
 import { parseServerUtc, relativeTimeFromServer } from '../lib/relativeTime'
 
@@ -1438,7 +1440,12 @@ function FileChangeCard({ filename, fileData, sessionId, onApplied, onChangeAppl
                     const freshFile = await api.sessionFiles.get(sessionId, effectiveFileId)
                     if (freshFile?.content) setOriginalCode(freshFile.content)
                   } catch {}
-                  setModifiedCode(undefined)
+                  // Show the file with this card's changes, not the file as it is now.
+                  const ids = realChanges.map((c: any) => c.id).filter(Boolean)
+                  const proposed = ids.length
+                    ? await api.previewProposal.files(sessionId, ids).catch(() => null)
+                    : null
+                  setModifiedCode(proposed?.files.find(f => f.file_id === effectiveFileId)?.content)
                   setPreviewKey(k => k + 1)
                   setFileExpanded(true)
                   clientLog('diff_file_preview_opened', { filename, fileId: effectiveFileId }, sessionId)
@@ -1937,6 +1944,11 @@ export function InlineDiffCard({ result, sessionId, onApplied, onRetryWithQA, su
         {(result as any).qa_autofix_rounds === 0 && fileEntries.some(([, f]) => (f.changes || []).some((c: any) => c?.qa_result?.verdict === 'blocked')) && (
           <span className="text-[11px] text-warning flex-shrink-0" title="QA auto-fix rounds are set to 0, so a blocked change is not repaired automatically">
             Auto-fix is off in Settings
+          </span>
+        )}
+        {totalChanges > 0 && !allApplied && (
+          <span className="flex-shrink-0">
+            <PreviewChangesButton sessionId={sessionId} only={cardTargets(result)} />
           </span>
         )}
         {result.reasoning && (

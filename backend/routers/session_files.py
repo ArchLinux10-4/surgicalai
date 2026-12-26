@@ -1757,7 +1757,8 @@ def preview_bundle(session_id: str, file_id: str, request: Request, body: dict =
     its real local imports (components + CSS) instead of empty stubs, and with
     every bare npm dependency declared so the bundler can install it.
 
-    Body (optional): {"content": "<exact source to preview>"}. When omitted, the
+    Body (optional): {"content": "<exact source to preview>", "overrides":
+    {filename: content}} for other proposed files. When omitted, the
     stored content is used. This lets the frontend preview the *modified* version
     of a file without first persisting it.
     """
@@ -1793,6 +1794,10 @@ def preview_bundle(session_id: str, file_id: str, request: Request, body: dict =
         if (ft or "code") in _NON_GRAPH_TYPES:
             continue
         session_map[fn] = ct or ""
+
+    others = body.get("overrides")
+    if isinstance(others, dict):
+        session_map.update({str(k): v for k, v in others.items() if isinstance(v, str)})
 
     entry_content = override if isinstance(override, str) and override.strip() else (stored or "")
 

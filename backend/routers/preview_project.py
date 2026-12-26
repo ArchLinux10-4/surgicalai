@@ -70,7 +70,7 @@ def project_stop(request: Request, body: StopBody):
 class ProposalBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
     session_id: str
-    message_id: str = ""
+    only: list[str] = []
     confirm: bool = False
 
 
@@ -85,7 +85,14 @@ def proposal_status(request: Request, session_id: str):
 def proposal_start(request: Request, body: ProposalBody):
     _guard_local_only()
     require_session_access_from_request(body.session_id, request)
-    return preview_proposal.start(body.session_id, _user_id(request), body.message_id, body.confirm)
+    return preview_proposal.start(body.session_id, _user_id(request), body.only, body.confirm)
+
+
+@router.post("/proposal/files")
+def proposal_files(request: Request, body: ProposalBody):
+    _guard_local_only()
+    require_session_access_from_request(body.session_id, request)
+    return preview_proposal.files(body.session_id, body.only)
 
 
 @router.post("/proposal/stop")

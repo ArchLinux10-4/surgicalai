@@ -110,3 +110,10 @@ def test_files_that_run_at_startup_need_a_yes(tmp_path):
     (tmp_path / "src" / "pages.js").write_text("export const a = 1\n")
     rels = ["src/App.jsx", "src/pages.js", "package.json", "index.html"]
     assert prop.startup_code_touched(tmp_path, rels) == ["src/pages.js", "package.json"]
+
+
+def test_one_card_can_be_previewed_by_its_ids(chat):
+    sid, _root = chat
+    assert [f["path"] for f in prop.proposed_files(sid, ["c1"])[0]] == ["src/App.jsx"]
+    assert [f["path"] for f in prop.proposed_files(sid, ["src/Hero.jsx"])[0]] == ["src/Hero.jsx"]
+    assert prop.files(sid, ["nope"]) == {"files": [], "failures": []}

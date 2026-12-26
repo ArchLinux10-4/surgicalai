@@ -18,6 +18,8 @@ interface LivePreviewProps {
   code: string
   filename: string
   modifiedCode?: string
+  /** Other proposed files, by filename, to render with this one. */
+  overrides?: Record<string, string>
   sessionId?: string
   fileId?: string
 }
@@ -145,7 +147,7 @@ const BASE_DEPS: Record<string, string> = {
 }
 
 /* ─── Component ────────────────────────────────────────────────── */
-export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }: LivePreviewProps) {
+export function LivePreview({ code, filename, modifiedCode, overrides, sessionId, fileId }: LivePreviewProps) {
   const { theme } = useThemeStore()
   const [expanded, setExpanded] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -228,7 +230,7 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
     let cancelled = false
     setBundleLoading(true)
     api.sessionFiles
-      .previewBundle(sessionId, fileId, src)
+      .previewBundle(sessionId, fileId, src, overrides)
       .then((b: PreviewBundle) => {
         if (!cancelled) setBundle(b && b.files ? b : null)
       })
@@ -241,7 +243,7 @@ export function LivePreview({ code, filename, modifiedCode, sessionId, fileId }:
     return () => {
       cancelled = true
     }
-  }, [isHtml, sessionId, fileId, src, refreshKey])
+  }, [isHtml, sessionId, fileId, src, refreshKey, JSON.stringify(overrides)])
 
   const previewStyle: React.CSSProperties = expanded
     ? { flex: 1, minHeight: 0, width: '100%' }
