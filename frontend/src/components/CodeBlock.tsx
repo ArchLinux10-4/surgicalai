@@ -8,6 +8,10 @@ import { PENDING_LANG } from '../lib/mermaidFence'
 import { markdownCodeKind } from '../lib/markdownCodeKind'
 import { saveBlob } from '../lib/saveBlob'
 import { Check, ContentCopy, FileDownload, KeyboardArrowDown, KeyboardArrowUp } from '@mui/icons-material';
+import { openBrowserTo } from '../browser/openBrowser'
+import { proposalPathUrl } from '../lib/proposalPreview'
+import { useAppStore } from '../stores/appStore'
+import { useProposalPreviewStore } from '../stores/proposalPreviewStore'
 
 const COLLAPSE_LINES = 8
 
@@ -212,6 +216,7 @@ export function MarkdownCode({
   if (kind === 'mermaid') return <MermaidDiagram code={code} />
   if (kind === 'pending') return <MermaidPendingPlaceholder />
   if (kind === 'block') return <CodeBlock code={code} language={lang} />
+  if (code.startsWith('/')) return <PathCode code={code} />
 
   return (
     <code
@@ -223,6 +228,25 @@ export function MarkdownCode({
     >
       {code}
     </code>
+  )
+}
+
+const INLINE_CODE = `px-1.5 py-0.5 rounded-md font-mono border text-[12.5px] leading-[1.5] align-baseline
+  whitespace-normal break-words [overflow-wrap:anywhere] [box-decoration-break:clone] bg-surface border-border/60`
+
+/** An app path in a reply opens on the proposal preview server while one is running. */
+function PathCode({ code }: { code: string }) {
+  const sessionId = useAppStore(s => s.activeSessions)
+  const base = useProposalPreviewStore(s => {
+    const status = sessionId ? s.bySession[sessionId] : null
+    return status?.state === 'running' ? status.url : null
+  })
+  const url = proposalPathUrl(base, code)
+  if (!url) return <code className={`${INLINE_CODE} text-ink`}>{code}</code>
+  return (
+    <button type="button" title="Open in the preview of proposed changes" onClick={() => openBrowserTo(url, sessionId)}>
+      <code className={`${INLINE_CODE} text-accent underline`}>{code}</code>
+    </button>
   )
 }
 

@@ -49,6 +49,7 @@ import { asPlanUpdateNote, noteFromPlanEvent, replacesReplyText, type PlanUpdate
 import { reconcilePlanAfterTurn } from '../lib/planReconcile'
 import { PlanUpdateCard } from './plan/PlanUpdateNote'
 import { ChangesStatusBar } from './ChangesStatusBar'
+import { ProposalPreviewBanner } from './ProposalPreview'
 import { ReleaseReview } from './ReleaseReview'
 import { BrowserTab } from '../browser/BrowserTab'
 import { BrowserApplyReload } from '../browser/BrowserApplyReload'
@@ -3606,6 +3607,7 @@ export function ChatPanel() {
       {/* Apply All — single click to apply every pending change across all files */}
       {activeSessions && !isStreaming && (
         <div className="px-3 pt-2 flex-shrink-0">
+          <ProposalPreviewBanner key={`proposal-${activeSessions}`} sessionId={activeSessions} />
           <ChangesStatusBar
             key={activeSessions}
             messages={messages}

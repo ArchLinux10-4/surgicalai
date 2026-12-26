@@ -7,6 +7,7 @@ import { api } from '../api/client'
 import type { SessionFile } from '../types'
 import { buildChangeLedger } from '../lib/changeLedger'
 import { migrateLocalApplied } from '../lib/diffChange'
+import { PreviewChangesButton } from './ProposalPreview'
 import { acquireApplyLock, releaseApplyLock } from '../lib/fileApplyLock'
 import { applyChanges as runApply, notifyApplied } from '../hooks/useApplyChange'
 import { ApplyProgressStrip } from './ApplyProgressStrip'
@@ -262,6 +263,7 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, setSession
               <DoneAll sx={{ fontSize: 13 }} />
               Apply all
             </button>
+            <PreviewChangesButton sessionId={sessionId} label="Preview all pending" />
             <button type="button" className="text-accent font-semibold" onClick={() => setReviewOpen((v) => !v)}>
               Review <ExpandMore sx={{ fontSize: 14 }} style={{ transform: reviewOpen ? 'rotate(180deg)' : undefined }} />
             </button>

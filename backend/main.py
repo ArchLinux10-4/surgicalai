@@ -256,6 +256,8 @@ async def startup():
     try:
         from services.process_manager import sweep_orphans
         sweep_orphans()
+        from services.preview_proposal import remove_all_shadows
+        remove_all_shadows()
     except Exception:
         pass
     print("🚀 SurgicalAI backend running")
