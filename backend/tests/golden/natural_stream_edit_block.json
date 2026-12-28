@@ -66,6 +66,30 @@
   ]
  ],
  [
+  "tool_activity",
+  [
+   "agent",
+   "done_label",
+   "kind",
+   "label",
+   "phase",
+   "target",
+   "tool",
+   "type"
+  ]
+ ],
+ [
+  "tool_activity",
+  [
+   "ms",
+   "ok",
+   "phase",
+   "preview",
+   "summary",
+   "type"
+  ]
+ ],
+ [
   "checkpoint",
   [
    "content",

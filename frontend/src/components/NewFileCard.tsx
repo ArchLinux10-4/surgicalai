@@ -11,6 +11,7 @@ import { toast } from '../lib/toast'
 import { saveBlob } from '../lib/saveBlob'
 import type { SmartResult, NewFile } from '../types'
 import { InlineDiffCard } from './InlineDiffCard'
+import { NewFileNotice } from './NewFileNotice'
 import { LivePreview, isVisualFile } from './LivePreview'
 import { Add, Check, ContentCopy, Description, FileDownload, KeyboardArrowDown, KeyboardArrowUp, Visibility } from '@mui/icons-material';
 
@@ -191,11 +192,7 @@ function SingleFileCard({ file, sessionId, messageId }: SingleFileCardProps) {
         </div>
       )}
 
-      {file.qa_result?.omitted_chars || file.qa_result?.verdict === 'skipped' ? (
-        <p role="status" className="px-4 py-2 text-xs text-amber-600 dark:text-amber-400 break-words">
-          {file.qa_result.verdict === 'skipped' ? 'QA unavailable — this file was not reviewed.' : file.qa_result.summary}
-        </p>
-      ) : null}
+      <NewFileNotice qa={file.qa_result} className="px-4 py-2" />
 
       {/* File summary */}
       {file.summary && (
@@ -296,53 +293,62 @@ interface NewFileCardProps {
   result: SmartResult
   sessionId: string
   messageId?: string
+  onRetryWithQA?: (reportText: string) => void
+  supersededIds?: string[]
 }
 
-export function NewFileCard({ result, sessionId, messageId }: NewFileCardProps) {
+export function NewFileCard({ result, sessionId, messageId, onRetryWithQA, supersededIds }: NewFileCardProps) {
   const newFiles = result.new_files || []
   const editFiles = result.changes_by_file ? Object.entries(result.changes_by_file) : []
-  const hasEdits = editFiles.length > 0
+  // Only a `create` result leaves the edits to this card. For any other result
+  // the chat already draws them above it.
+  const hasEdits = result.intent === 'create' && editFiles.length > 0
 
-  if (!newFiles.length) return null
+  // A Build can withhold every new file and keep the edits.
+  if (!newFiles.length && !hasEdits) return null
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] font-semibold text-muted/80 uppercase tracking-wider">
-            {newFiles.length === 1 ? 'New file' : `${newFiles.length} new files`}
-          </span>
-          {((result as any).qa_status === 'pending') && (
-            <span className="text-[10px] px-2 py-0.5 rounded-full border border-border text-muted">Checking</span>
-          )}
-          {((result as any).qa_status === 'unfinished') && (
-            <span className="text-[10px] px-2 py-0.5 rounded-full border border-warning/40 text-warning">QA unfinished</span>
-          )}
-        </div>
-        {result.summary && (
-          <span className="text-[12px] text-muted truncate max-w-xs">{result.summary}</span>
-        )}
-      </div>
+      {newFiles.length > 0 && (
+        <>
+          {/* Header */}
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-semibold text-muted/80 uppercase tracking-wider">
+                {newFiles.length === 1 ? 'New file' : `${newFiles.length} new files`}
+              </span>
+              {((result as any).qa_status === 'pending') && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full border border-border text-muted">Checking</span>
+              )}
+              {((result as any).qa_status === 'unfinished') && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full border border-warning/40 text-warning">QA unfinished</span>
+              )}
+            </div>
+            {result.summary && (
+              <span className="text-[12px] text-muted truncate max-w-xs">{result.summary}</span>
+            )}
+          </div>
 
-      {/* File cards */}
-      {newFiles.map(file => (
-        <SingleFileCard
-          key={`${sessionId}:${file.filename}`}
-          file={file}
-          sessionId={sessionId}
-          messageId={messageId}
-        />
-      ))}
-
-      {/* Risks */}
-      {result.risks && result.risks.length > 0 && (
-        <div className="rounded-lg border border-warning/30 bg-warning/10 px-4 py-2.5">
-          <p className="text-[11px] font-semibold text-warning mb-1">Things to review</p>
-          {result.risks.map((r, i) => (
-            <p key={i} className="text-[12px] text-warning/80">• {r}</p>
+          {/* File cards */}
+          {newFiles.map(file => (
+            <SingleFileCard
+              key={`${sessionId}:${file.filename}`}
+              file={file}
+              sessionId={sessionId}
+              messageId={messageId}
+            />
           ))}
-        </div>
+
+          {/* Risks */}
+          {result.risks && result.risks.length > 0 && (
+            <div className="rounded-lg border border-warning/30 bg-warning/10 px-4 py-2.5">
+              <p className="text-[11px] font-semibold text-warning mb-1">Things to review</p>
+              {result.risks.map((r, i) => (
+                <p key={i} className="text-[12px] text-warning/80">• {r}</p>
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       {/* Mixed create+edit: show edit diffs below the new file cards */}
@@ -351,7 +357,7 @@ export function NewFileCard({ result, sessionId, messageId }: NewFileCardProps) 
           <span className="text-[11px] font-semibold text-muted/80 uppercase tracking-wider">
             Existing file edits
           </span>
-          <InlineDiffCard result={result} sessionId={sessionId} />
+          <InlineDiffCard result={result} sessionId={sessionId} onRetryWithQA={onRetryWithQA} supersededIds={supersededIds} />
         </div>
       )}
     </div>
