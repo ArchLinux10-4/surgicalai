@@ -68,6 +68,7 @@ jobs:
             tests/test_serial_edit.py \
             tests/test_targeted_heal_windows.py \
             tests/test_tsc_symbol_attribution.py \
+            tests/test_natural_stream_golden.py \
             tests/test_project_typecheck.py \
             tests/test_plan_compiler_retry.py \
             tests/test_plan_post_apply_diagnostics.py \
@@ -92,4 +93,4 @@ jobs:
           node-version: '22'
       - name: Offline gating truth table
         working-directory: frontend
-        run: node --experimental-strip-types --test src/lib/offlineMode.test.ts src/lib/releaseReview.test.ts src/buildux/buildReducer.test.ts src/lib/planSlices.test.ts src/lib/planUpdateNote.test.ts src/lib/healProgress.test.ts src/api/streamDispatch.test.ts src/lib/planCardModel.test.ts
+        run: node --experimental-strip-types --test src/lib/offlineMode.test.ts src/lib/releaseReview.test.ts src/buildux/buildReducer.test.ts src/lib/planSlices.test.ts src/lib/planUpdateNote.test.ts src/lib/healProgress.test.ts src/api/streamDispatch.test.ts src/lib/planCardModel.test.ts src/lib/newFileNotice.test.ts

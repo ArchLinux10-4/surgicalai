@@ -409,7 +409,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
             )}
             <DiffCardBoundary>
               {surgicalResult.intent === 'create' ? (
-                <NewFileCard result={surgicalResult} sessionId={sessionId} messageId={msg.id} />
+                <NewFileCard result={surgicalResult} sessionId={sessionId} messageId={msg.id} onRetryWithQA={onRetryWithQA} supersededIds={supersededKey ? supersededKey.split(',') : []} />
               ) : (
                 <>
                   <InlineDiffCard result={surgicalResult} sessionId={sessionId} onRetryWithQA={onRetryWithQA} supersededIds={supersededKey ? supersededKey.split(',') : []} />
@@ -482,7 +482,7 @@ function MessageImpl({ msg, sessionId, onRetryWithQA, supersededKey = '', order 
                 )}
                 <DiffCardBoundary>
                   {surgicalResult.intent === 'create' ? (
-                    <NewFileCard result={surgicalResult} sessionId={sessionId} messageId={msg.id} />
+                    <NewFileCard result={surgicalResult} sessionId={sessionId} messageId={msg.id} onRetryWithQA={onRetryWithQA} supersededIds={supersededKey ? supersededKey.split(',') : []} />
                   ) : (
                     <>
                       <InlineDiffCard result={surgicalResult} sessionId={sessionId} onRetryWithQA={onRetryWithQA} supersededIds={supersededKey ? supersededKey.split(',') : []} />

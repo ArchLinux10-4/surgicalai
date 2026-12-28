@@ -357,7 +357,7 @@ export interface SessionFile {
 }
 
 export interface NewFile {
-  qa_result?: QAResult & { omitted_chars?: number }
+  qa_result?: QAResult & { omitted_chars?: number; completeness_issues?: string[] }
   filename: string
   content: string
   language: string
