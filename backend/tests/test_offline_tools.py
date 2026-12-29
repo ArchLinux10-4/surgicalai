@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace as ns
 
+import httpx
 import pytest
 
 _BACKEND = Path(__file__).resolve().parents[1]
@@ -26,15 +27,17 @@ from services.offline.offline_tools import (
     to_ollama_messages,
 )
 from services.grok_agent_tools import TOOL_LOCAL, TOOL_REQUEST_FILE, TOOL_WRITE_NEW_FILE
+from test_change_set import PAGE, chat, edit  # noqa: F401  (chat is a fixture)
 
 _OFFLINE_ALLOWED = {
     "request_file", "request_search", "request_repo", TOOL_LOCAL,
     "git_cli", TOOL_WRITE_NEW_FILE, ot.TOOL_WRITE_FILE, ot.TOOL_EDIT_FILE,
 }
+_GATED_OFFLINE = {"request_plans", "show_diagram", "resolve_change", "changes_request"}
 _FORBIDDEN_OFFLINE = {
     "write_surgical_edit", "write_edit_plan", "aws_cli", "request_github",
     "request_web_search", "request_mcp", "read_browser", "run_process", "use_browser",
-    "screenshot_app", "report_blocked", "show_diagram",
+    "screenshot_app", "report_blocked",
 }
 
 
@@ -278,7 +281,7 @@ def test_tool_loop_payload_think_false_and_instruct_sampling(monkeypatch):
     assert "think" not in payload.get("options", {})
     opts = payload["options"]
     for key, val in QWEN_LOCAL_SAMPLING.items():
-        assert opts[key] == val
+        assert opts[key] == (0 if key == "presence_penalty" else val)
 
 
 def test_tool_loop_empty_content_uses_thinking(monkeypatch):
@@ -330,6 +333,8 @@ def test_plain_ollama_empty_content_uses_thinking(monkeypatch):
         "qwen3.8:27b",
         base,
     )))
+    # Plain chat keeps the model card's penalty; only tool turns send 0.
+    assert srv.last_payload["options"]["presence_penalty"] == 1.5
     srv.shutdown()
     assert any("Answer in thinking." in ln and '"type": "token"' in ln for ln in lines)
 
@@ -477,6 +482,7 @@ def test_offline_tool_names_by_flags():
             assert (ot.TOOL_WRITE_FILE in names) == (mode == "edit")
             assert (ot.TOOL_EDIT_FILE in names) == (mode == "edit")
             assert not names & _FORBIDDEN_OFFLINE
+            assert not names & _GATED_OFFLINE  # off unless their gate is on
             if TOOL_LOCAL in names:
                 local = next(t for t in tools if t["function"]["name"] == TOOL_LOCAL)
                 enum = local["function"]["parameters"]["properties"]["action"]["enum"]
@@ -827,3 +833,206 @@ def test_local_exec_default_unchanged(monkeypatch):
         force_enabled=True,
     )))
     assert all(e.get("note") != "The local tool is off." for e in events2)
+
+
+# ── Saved plans, diagrams, proposal tools, errors ─────────────────────────
+
+def _tool_chunk(*calls, content=None):
+    tool_calls = [
+        ns(index=n, id=f"call_{n}", function=ns(name=name, arguments=json.dumps(args)))
+        for n, (name, args) in enumerate(calls)
+    ] or None
+    return ns(choices=[ns(finish_reason="stop", delta=ns(
+        content=content, tool_calls=tool_calls, reasoning_content=None))])
+
+
+def _script_rounds(monkeypatch, *rounds):
+    """Each round is a chunk or an exception. Returns the payloads sent."""
+    _settings(monkeypatch, architect_model="ollama:qwen3.8:27b", ollama_model="qwen3.8:27b",
+              ollama_base_url="http://127.0.0.1:9", ollama_num_ctx="16384")
+    monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
+    monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
+    sent = []
+
+    def _chunks(payload, base_url, timeout=180):
+        sent.append(payload)
+        step = rounds[len(sent) - 1]
+        if isinstance(step, Exception):
+            raise step
+        yield step
+
+    monkeypatch.setattr(ot, "ollama_stream_chunks", _chunks)
+    return sent
+
+
+def _events(mode, *, session_id="s1", session_files=None, inbox=None, answer=None):
+    async def _run():
+        out = []
+        async for line in run_local_tool_loop(
+            mode=mode, messages=[{"role": "user", "content": "go"}],
+            session_files=session_files or [], session_id=session_id, user_id="u",
+            client_inbox=inbox,
+        ):
+            event = json.loads(line[6:])
+            out.append(event)
+            if event["type"] == "change_approval_needed":
+                inbox.put_nowait({"type": "change_cli_response", "action": answer,
+                                  "ids": [i["id"] for i in event["card"]["items"]]})
+        return out
+
+    return asyncio.run(_run())
+
+
+def _text(events):
+    return "".join(e.get("content", "") for e in events if e["type"] == "token")
+
+
+_DIAGRAM = ("show_diagram", {"title": "Flow", "mermaid": "flowchart TD\n  A-->B"})
+
+
+def test_diagram_is_shown_and_kept_in_the_edit_result(monkeypatch):
+    new_file = ("write_new_file", {"filename": "n.py", "content": "x = 1"})
+    _script_rounds(monkeypatch, _tool_chunk(_DIAGRAM, new_file), _tool_chunk())
+    events = _events("edit")
+    assert "```mermaid" in _text(events)
+    assert "returned no text" not in _text(events)
+    result = next(json.loads(e["content"]) for e in events if e["type"] == "smart_result")
+    assert "```mermaid" in result["natural_text"]
+    assert [f["filename"] for f in result["new_files"]] == ["n.py"]
+
+
+def test_failed_round_is_retried_once_and_keeps_proposals(monkeypatch):
+    from services.offline.offline_client import OfflineModelError
+
+    sent = _script_rounds(
+        monkeypatch,
+        _tool_chunk(("write_new_file", {"filename": "n.py", "content": "x = 1"})),
+        OfflineModelError("Ollama error: bad tool xml"),
+        OfflineModelError("Ollama error: bad tool xml"),
+    )
+    events = _events("edit")
+    assert len(sent) == 3
+    # The retry is not the same request, which can hang Ollama.
+    assert sent[2]["messages"][-1]["content"].startswith("[The last reply failed: Ollama error")
+    assert [m["role"] for m in sent[2]["messages"]] == [m["role"] for m in sent[1]["messages"]]
+    result = next(json.loads(e["content"]) for e in events if e["type"] == "smart_result")
+    assert [f["filename"] for f in result["new_files"]] == ["n.py"]
+    assert "stopped with an error" in result["natural_text"]
+
+
+def test_same_call_three_times_turns_tools_off(monkeypatch):
+    call = ("request_search", {"terms": ["zzz"]})
+    sent = _script_rounds(monkeypatch, _tool_chunk(call), _tool_chunk(call), _tool_chunk(call),
+                          _tool_chunk(content="answer"))
+    monkeypatch.setattr("services.grok_ask_plan_native._dispatch_context_request",
+                        lambda *a, **k: "nothing")
+    assert "answer" in _text(_events("ask"))
+    assert "tools" in sent[2] and "tools" not in sent[3]
+
+
+@pytest.mark.parametrize("status,body", [
+    (200, b'{"error":"XML syntax error"}\n'),
+    (500, b'{"error":"XML syntax error"}'),
+])
+def test_ollama_errors_are_reported(monkeypatch, status, body):
+    from contextlib import contextmanager
+    from services.offline.offline_client import OfflineModelError
+
+    class _Body(httpx.SyncByteStream):
+        def __iter__(self):
+            yield body
+
+    @contextmanager
+    def _fake(method, url, **kw):
+        yield httpx.Response(status, stream=_Body(), request=httpx.Request(method, url))
+
+    monkeypatch.setattr(ot.httpx, "stream", _fake)
+    with pytest.raises(OfflineModelError, match="XML syntax error"):
+        list(ot.ollama_stream_chunks({}, "http://ollama"))
+
+
+def test_plan_output_is_capped_and_schemas_reserve_context():
+    from services.limits import OFFLINE_OUTPUT_MAX_CHARS
+    from services.offline.offline_client import protect_system_prompt
+
+    capped = ot._cap_plan("p" * (OFFLINE_OUTPUT_MAX_CHARS + 5))
+    assert len(capped) == OFFLINE_OUTPUT_MAX_CHARS and "Plan truncated" in capped
+    msgs = [{"role": "system", "content": "s" * 46000}, {"role": "user", "content": "q"}]
+    assert protect_system_prompt(msgs, 16384) == msgs
+    assert len(protect_system_prompt(msgs, 16384, reserve_chars=4000)[0]["content"]) < 46000
+
+
+def test_change_commands_and_diagrams_skip_the_rewrite(monkeypatch):
+    from services.offline import offline_pipeline as op
+
+    seen = []
+
+    async def _edit(*a, **k):
+        seen.append("edit")
+        yield op._sse({"type": "chat", "content": "edit"})
+
+    async def _loop(**k):
+        seen.append(("loop", k["client_inbox"]))
+        yield op._sse({"type": "token", "content": "loop"})
+
+    monkeypatch.setattr(op, "_run_offline_edit", _edit)
+    monkeypatch.setattr(op, "run_local_tool_loop", _loop)
+    monkeypatch.setattr(op, "tools_supported", lambda _m: True)
+    monkeypatch.setattr(op, "get_offline_config",
+                        lambda: {"model": "qwen3.8:27b", "base_url": "http://127.0.0.1:1"})
+    monkeypatch.setattr("services.change_ledger.session_has_cards", lambda _s: True)
+    for request in ("save the changes", "draw a diagram of the update flow", "fix the bug"):
+        asyncio.run(_collect(op.run_offline_stream(
+            session_files=[{"filename": "a.py", "content": "x", "id": 1}],
+            user_request=request, conversation_history=[], session_id="s",
+            mode="edit", client_inbox="inbox",
+        )))
+    assert seen == [("loop", "inbox"), ("loop", "inbox"), "edit"]
+
+
+# ── Proposal tools: offered only when usable, no write without approval ──
+
+_OLD = "  const title = 'Old'\n"
+_NEW = "  const title = 'New'\n"
+
+
+def _files(chat):
+    return [{"id": "page", "filename": "Page.jsx", "content": chat.text()}]
+
+
+def test_tools_follow_what_the_chat_has(chat):
+    off = ot._proposal_tool_flags("edit", chat.sid, "u")
+    assert off == {"plans_enabled": False, "diagram_enabled": True,
+                   "resolve_enabled": False, "changes_enabled": False}
+    chat.card(edit("change-one-0001", _OLD, _NEW))
+    assert ot._proposal_tool_flags("edit", chat.sid, "u")["changes_enabled"] is True
+    assert ot._proposal_tool_flags("ask", chat.sid, "u")["changes_enabled"] is False
+    names = {t["function"]["name"] for t in ot.build_local_tools(
+        "ask", repo_enabled=False, local_enabled=False, git_enabled=False,
+        plans_enabled=True, diagram_enabled=True, resolve_enabled=True, changes_enabled=True)}
+    assert {"request_plans", "show_diagram"} <= names
+    assert not names & {"changes_request", "resolve_change"}
+
+
+def test_apply_writes_only_after_approval(chat, monkeypatch):
+    chat.card(edit("change-one-0001", _OLD, _NEW))
+    apply = ("changes_request", {"action": "apply"})
+    for answer, expected in (("reject", PAGE), ("approve", PAGE.replace(_OLD, _NEW))):
+        sent = _script_rounds(monkeypatch, _tool_chunk(apply),
+                              _tool_chunk(("request_file", {"filenames": ["Page.jsx"]})),
+                              _tool_chunk(content="done"))
+        events = _events("edit", session_id=chat.sid, session_files=_files(chat),
+                         inbox=asyncio.Queue(), answer=answer)
+        assert any(e["type"] == "change_approval_needed" for e in events)
+        assert chat.text() == expected
+        # A later read in the same turn sees what is now on disk.
+        assert ("title = 'New'" in sent[2]["messages"][-1]["content"]) == (answer == "approve")
+
+
+def test_apply_without_a_live_connection_writes_nothing(chat, monkeypatch):
+    chat.card(edit("change-one-0001", _OLD, _NEW))
+    _script_rounds(monkeypatch, _tool_chunk(("changes_request", {"action": "apply"})),
+                   _tool_chunk(content="done"))
+    events = _events("edit", session_id=chat.sid, session_files=_files(chat))
+    assert not any(e["type"] == "change_approval_needed" for e in events)
+    assert chat.text() == PAGE

@@ -31,6 +31,9 @@ _QWEN38_SAMPLING = (
     ("repeat_penalty", 1.0),
 )
 
+# Qwen4 35B-A3B card, non-thinking mode: the same values as Qwen3.8.
+_QWEN4_SAMPLING = _QWEN38_SAMPLING
+
 CATALOG = (
     CatalogModel(
         "qwen2.5-coder:7b",
@@ -49,13 +52,27 @@ CATALOG = (
     CatalogModel(
         "qwen3.8:27b",
         "Qwen3.8 27B",
-        "Largest local model here. Reads your files and the open folder and can propose new files. "
+        "Reads your files and the open folder and can propose new files. "
         "Needs a Mac with 32 GB of memory.",
         18.0,
         large=True,
         min_ram_gb=32,
         tools=True,
         sampling=_QWEN38_SAMPLING,
+        supports_think=True,
+    ),
+    # The exact GGUF tag: the plain Qwen4 tag resolves to an MLX build on
+    # Apple Silicon that does not fit a 32 GB Mac.
+    CatalogModel(
+        "qwen4:35b-a3b-q4_K_M",
+        "Qwen4 35B-A3B",
+        "Reads your files and the open folder and can propose changes and new files. "
+        "Needs a Mac with 32 GB of memory.",
+        37.0,
+        large=True,
+        min_ram_gb=32,
+        tools=True,
+        sampling=_QWEN4_SAMPLING,
         supports_think=True,
     ),
 )
@@ -97,11 +114,11 @@ def model_supports_think(model: str) -> bool:
     return "qwen3" in (model or "").lower()
 
 
-_HISTORY_TOOL_TAGS = frozenset({"qwen3.8:27b"})
+_HISTORY_TOOL_TAGS = frozenset({"qwen3.8:27b", "qwen4:35b-a3b-q4_K_M"})
 
 
 def history_tool_supported(model: str) -> bool:
-    # Scoped to one tag for this release; other models keep today's tool set.
+    # Scoped to exact tags; other models keep today's tool set.
     entry = lookup(bare_model_name(model))
     return bool(entry and entry.tools and entry.id in _HISTORY_TOOL_TAGS)
 

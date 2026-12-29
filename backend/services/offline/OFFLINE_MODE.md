@@ -22,11 +22,11 @@ Overflow, community reports) shows these break down at the 7B scale:
    Claude (`_is_claude`), so non-Claude/offline models always fall through to
    single-pass regardless of this feature.
 2. **Tool-calling / function-calling** — only for catalog models with
-   `tools=True` (currently Qwen3.8 27B). The 7B and the uncensored
+   `tools=True` (Qwen3.8 27B and Qwen4 35B-A3B). The 7B and the uncensored
    14B stay on plain chat with no tools. The tool loop uses Ollama's native
    `/api/chat` API, read-only local/git execution, and review cards for
-   `edit_file`, `write_file`, and `write_new_file`. Nothing is written to
-   disk from the loop.
+   `edit_file`, `write_file`, and `write_new_file`. The only writes to disk
+   are `changes_request` apply, save and undo, after the user approves a card.
 3. **SEARCH/REPLACE diff-style edits** — not used. Aider's own leaderboard
    defaults small/local models to whole-file format rather than diffs;
    quantized 7B builds have been observed echoing SEARCH/REPLACE
@@ -51,7 +51,8 @@ the turn back to that cloud.
 
 ## Tool allowlist (models with tools=True)
 
-History lookup (`request_history`) stays limited to `qwen3.8:27b`.
+History lookup (`request_history`) is limited to the exact tags `qwen3.8:27b`
+and `qwen4:35b-a3b-q4_K_M`.
 
 **Offered:** `request_file`, `request_search`; `request_repo` when a folder is
 open; `run_local` (read-only exec/read/list, no `write` action) when a folder is
@@ -70,6 +71,17 @@ tools are enabled in settings. Edit mode also offers:
   result so the model can retry (Qwen Code `edit`).
 - `write_new_file` — brand-new files only (refuses existing names).
 
+Offered only when usable, with the same gates as online:
+
+- `request_plans` — the user has saved plans (Ask and Edit).
+- `show_diagram` — checked Mermaid (Ask and Edit; offline Plan counts as Ask).
+- `changes_request` — Edit, once the chat has proposal cards. Apply, save and
+  undo show an approval card and write only after the user approves.
+- `resolve_change` — Edit, while a QA-blocked proposal is open.
+
+With `changes_request`, Edit prompts also carry the change ledger. Change
+commands and diagram requests skip the whole-file rewrite path.
+
 **Excluded:** unvalidated SEARCH/REPLACE / merge-conflict patch text, edit
 plans, GitHub/web/MCP/AWS/browser/process tools, mutating git, mutating
 shell, and anything that needs network credentials outside the open folder.
@@ -80,11 +92,16 @@ mode inside the offline loop; git subcommands pre-filtered to the seven above
 (no `fetch`, no `gh`). Write/edit tools never write disk from the loop —
 they emit `smart_result` proposals (`changes_by_file` / `new_files`).
 
+**Tool turns:** `presence_penalty` is 0 so exact paths and code are not
+penalised (plain chat keeps the card value). An Ollama error is reported, a
+round after the first is retried once with a note, proposals already made are
+kept, and the same call three times turns tools off.
+
 **Evidence (short):** Ollama library `tools` label means the server accepts a
 `tools` array, not that small models are reliable. BFCL V3 multi-turn function
 calling: Qwen2.5-Coder-7B ~8%, Qwen2.5-Coder-14B ~5%, Qwen3-14B ~37% (keeps 7B
-and custom 14B tool-free). Qwen3.8-27B: vendor-claimed tool/agent support, not
-independently measured on BFCL here. Aider leaderboard: Ollama Qwen2.5-Coder
+and custom 14B tool-free). Qwen3.8-27B and Qwen4-35B-A3B: vendor-claimed tool/agent
+support, not independently measured on BFCL here. Aider leaderboard: Ollama Qwen2.5-Coder
 uses whole-file edits, not SEARCH/REPLACE diffs. Qwen Code documents
 `write_file` + unique-match `edit` with confirmation.
 

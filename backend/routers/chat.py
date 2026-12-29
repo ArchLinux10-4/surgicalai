@@ -2961,6 +2961,9 @@ async def smart_stream(req: dict, request: Request):
             # natural-only so offline's signature is not polluted with HITL fields.
             if _pipeline is not run_natural_pipeline_stream:
                 _pipe_kwargs["mode"] = mode
+                # Offline changes_request shows an approval card and waits on this.
+                _pipe_kwargs["client_inbox"] = getattr(
+                    request.state, "client_inbox", None)
             if _pipeline is run_natural_pipeline_stream:
                 _pipe_kwargs["client_inbox"] = getattr(
                     request.state, "client_inbox", None)

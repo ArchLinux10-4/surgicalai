@@ -687,7 +687,7 @@ async def ollama_pull(body: dict):
         if ram is not None and ram < entry.min_ram_gb - 0.5:
             raise HTTPException(
                 status_code=400,
-                detail=f"Qwen3.8 27B needs a Mac with 32 GB of memory. This Mac has {ram} GB.",
+                detail=f"{entry.label} needs a Mac with {entry.min_ram_gb} GB of memory. This Mac has {ram} GB.",
             )
         free = _host_free_gb()
         need = entry.size_gb + 5
