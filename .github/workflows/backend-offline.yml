@@ -80,7 +80,11 @@ jobs:
             tests/test_llm_call_inventory.py \
             tests/test_pipeline_refactor_verbatim.py \
             tests/test_release_followup.py \
-            tests/test_checks_watch.py
+            tests/test_checks_watch.py \
+            tests/test_chat_compaction_structural_fix.py \
+            tests/test_user_memory.py \
+            tests/test_offline_data_local.py \
+            tests/test_offline_credit_probe.py
   offline-ui:
     runs-on: ubuntu-latest
     timeout-minutes: 5

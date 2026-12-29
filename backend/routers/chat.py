@@ -521,6 +521,19 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
 
                 turns_text_parts.append(f"{role}: {cleaned[:PER_MESSAGE_TRUNCATE_CHARS]}")
 
+            # Offline, history stays on this Mac: the local model summarizes it,
+            # one batch per turn, and there is no cloud fallback.
+            from services.pipeline import _should_use_ollama
+            offline = _should_use_ollama(get_setting("architect_model", "gpt-4.1"))
+            if offline:
+                from services.offline.offline_compaction import (
+                    local_batch, local_limit, summarize_locally,
+                )
+                from services.offline.offline_client import resolve_offline_model
+                _fits = local_batch(turns_text_parts)
+                to_compact = to_compact[:_fits]
+                turns_text_parts = turns_text_parts[:_fits]
+
             turns_text = "\n".join(turns_text_parts)
 
             # Structured checklist prompt (not free-form prose). Modeled on how
@@ -561,7 +574,11 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
             used_model = ""
             from services.usage_context import set_usage_context
             set_usage_context(session_id, user_id, purpose="compaction")
-            if anthropic_key:
+            if offline:
+                new_chunk_summary = await summarize_locally(
+                    compact_prompt, turns_text, SUMMARY_MAX_TOKENS)
+                used_model = resolve_offline_model()
+            elif anthropic_key:
                 from anthropic import AsyncAnthropic as _AsyncAnthropic
                 from services.pipeline import _extract_claude_text
 
@@ -618,7 +635,12 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
             # older summary text is re-compressed — it happens far less often
             # than a normal round, and only on the summary itself (never on raw
             # turn content, which is long gone by then).
-            if len(new_summary) > SUMMARY_META_COMPACT_CHARS:
+            # A local request that is too big loses its instructions, and the reply
+            # would replace the whole summary. Keep the appended one instead.
+            if offline and len(new_summary) > local_limit():
+                _dlog("compact_meta_skipped_over_local_limit", session_id=session_id,
+                      summary_chars=len(new_summary))
+            elif len(new_summary) > SUMMARY_META_COMPACT_CHARS:
                 meta_prompt = (
                     "The text below is an accumulated running summary of a long coding-assistant "
                     "session, made of multiple appended sections. Consolidate it into ONE coherent "
@@ -629,7 +651,10 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
                     f"Under {SUMMARY_META_WORD_CAP} words total."
                 )
                 try:
-                    if anthropic_key:
+                    if offline:
+                        meta_summary = await summarize_locally(
+                            meta_prompt, new_summary, SUMMARY_META_MAX_TOKENS)
+                    elif anthropic_key:
                         from anthropic import AsyncAnthropic as _AsyncAnthropic2
                         from services.pipeline import _extract_claude_text
 
@@ -696,7 +721,7 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
             event_payload = {
                 "summary": new_summary,
                 "compacted_count": len(to_compact),
-                "kept_count": MIN_RECENT_KEEP,
+                "kept_count": len(all_uncompacted) - len(to_compact),
             }
             db.execute(
                 "INSERT INTO chat_messages (id, session_id, role, content, is_compacted) "
@@ -706,7 +731,7 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
             )
             db.commit()
             _dlog("compact_event_persisted", session_id=session_id, event_id=event_id,
-                  compacted_count=len(to_compact), kept_count=MIN_RECENT_KEEP,
+                  compacted_count=len(to_compact), kept_count=len(all_uncompacted) - len(to_compact),
                   summary_len=len(new_summary))
             return new_summary, len(to_compact)
         except Exception as exc:
@@ -2134,6 +2159,11 @@ async def smart_stream(req: dict, request: Request):
 
     typed_message = message  # before the model-only hints added below
 
+    # Read once: switching offline off during a long local reply must not send
+    # that reply to a cloud model afterwards.
+    from services.pipeline import _should_use_ollama as _offline_check
+    _turn_offline = _offline_check(get_setting("architect_model", "gpt-4.1"))
+
     def _load_turn_context():
         """Load this turn off the event loop so a large history cannot stall the next Send."""
         nonlocal message
@@ -2150,6 +2180,10 @@ async def smart_stream(req: dict, request: Request):
                 "INSERT INTO chat_messages (id, session_id, role, content) VALUES (?, ?, ?, ?)",
                 (msg_id, session_id, "user", message)
             )
+            if _turn_offline:
+                # Never set back to 0: the chat now holds offline content.
+                conn.execute(
+                    "UPDATE chat_sessions SET local_only = 1 WHERE id = ?", (session_id,))
             _mark("after_insert")
 
             # Load session_summary
@@ -2196,7 +2230,8 @@ async def smart_stream(req: dict, request: Request):
             project_memory = _load_effective_memory(conn, session_id)
             from services.user_memory import attach_user_memory
             _mark("after_memory")
-            project_memory = attach_user_memory(project_memory, current_user_id, session_id, message)
+            project_memory = attach_user_memory(
+                project_memory, current_user_id, session_id, message, local=_turn_offline)
             _mark("after_user_memory")
 
             conn.commit()
@@ -2720,7 +2755,9 @@ async def smart_stream(req: dict, request: Request):
                         )
                         _mdb.commit()
                         from services.user_memory import schedule_memory_update
-                        schedule_memory_update(current_user_id, session_id, message, _mode_text)
+                        schedule_memory_update(
+                            current_user_id, session_id, message, _mode_text,
+                            local=_turn_offline)
                 except Exception as _se:
                     _dlog("sse_mode_save_error", session_id=session_id,
                           user_id=current_user_id, mode=mode, error=str(_se))
@@ -3167,7 +3204,9 @@ async def smart_stream(req: dict, request: Request):
                                 _saved = True
                                 if chunk_type == "done" and (natural_text or "").strip():
                                     from services.user_memory import schedule_memory_update
-                                    schedule_memory_update(current_user_id, session_id, message, natural_text)
+                                    schedule_memory_update(
+                                        current_user_id, session_id, message, natural_text,
+                                        local=_turn_offline)
                     except Exception as _save_err:
                         print(f"[STREAM] DB save failed: {_save_err}")
                 # Hand-off: swallow pipeline done + plan_handoff; supervisor emits the real done.
@@ -4478,6 +4517,17 @@ async def get_session_credit_pause(session_id: str, request: Request):
     if not view:
         return {"active": False, "pause": None, "credits_ok": None}
 
+    # Offline: opening a chat must not call Anthropic on its own.
+    from services.pipeline import _should_use_ollama
+    if _should_use_ollama(get_setting("architect_model", "gpt-4.1")):
+        return {
+            "active": True,
+            "pause": view,
+            "credits_ok": False,
+            "probe_error": None,
+            "message": anthropic_credit_user_message(),
+        }
+
     anthropic_key = _resolve_chat_key(current_user_id, "anthropic")
     probe = await probe_anthropic_credits(
         anthropic_key, dlog=_dlog,
@@ -4505,6 +4555,15 @@ async def probe_credit_pause(pause_id: str, request: Request):
     if not pause or pause.get("status") != "paused":
         raise HTTPException(status_code=404, detail="No active credit pause found")
     require_credit_pause_access(pause, current_user_id)
+
+    # Offline: the 15-second poll must not call Anthropic.
+    from services.pipeline import _should_use_ollama
+    if _should_use_ollama(get_setting("architect_model", "gpt-4.1")):
+        return {
+            "pause": credit_pause_public_view(pause),
+            "credits_ok": False,
+            "probe_error": None,
+        }
 
     anthropic_key = _resolve_chat_key(current_user_id, "anthropic")
     probe = await probe_anthropic_credits(

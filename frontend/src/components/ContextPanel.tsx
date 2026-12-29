@@ -11,6 +11,7 @@ export function ContextPanel() {
   const [saveDone, setSaveDone] = useState(false)
   const [presets, setPresets] = useState<MemoryPreset[]>([])
   const [userMemory, setUserMemory] = useState('')
+  const [offlineMemory, setOfflineMemory] = useState('')
   const [userMemoryEnabled, setUserMemoryEnabled] = useState(true)
 
   // Global memory + the shared preset library load once — they are team-wide,
@@ -22,6 +23,7 @@ export function ContextPanel() {
     api.context.getMemoryPresets().then(setPresets).catch(() => {})
     api.context.getUserMemory().then((m) => {
       setUserMemory(m.content || '')
+      setOfflineMemory(m.offline_content || '')
       setUserMemoryEnabled(m.enabled !== false)
     }).catch(() => {})
   }, [])
@@ -133,13 +135,19 @@ export function ContextPanel() {
           </label>
           {userMemory.trim() ? (
             <pre className="text-[11px] text-ink whitespace-pre-wrap font-mono leading-relaxed max-h-40 overflow-y-auto">{userMemory}</pre>
-          ) : (
+          ) : !offlineMemory.trim() && (
             <p className="text-[11px] text-muted">Nothing remembered yet.</p>
+          )}
+          {offlineMemory.trim() && (
+            <>
+              <p className="text-[11px] text-muted leading-relaxed">From offline chats. Only local models see this.</p>
+              <pre className="text-[11px] text-ink whitespace-pre-wrap font-mono leading-relaxed max-h-40 overflow-y-auto">{offlineMemory}</pre>
+            </>
           )}
           <button
             type="button"
             onClick={() => {
-              api.context.clearUserMemory().then(() => setUserMemory('')).catch((e: any) => {
+              api.context.clearUserMemory().then(() => { setUserMemory(''); setOfflineMemory('') }).catch((e: any) => {
                 toast.error('Clear failed', e.message)
               })
             }}

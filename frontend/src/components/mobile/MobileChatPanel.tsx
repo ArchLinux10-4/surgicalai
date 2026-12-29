@@ -38,6 +38,7 @@ import {
   writeWebResearch,
   type ChatMode,
 } from './chatMode'
+import { allowCloudRun } from '../../lib/offlineMode'
 import { GitHubBranchChip } from '../GitHubBranchChip'
 import { ProcessesChip } from '../ProcessesChip'
 import { ProcessDock } from '../ProcessDock'
@@ -1752,6 +1753,7 @@ export function MobileChatPanel() {
     if (!resumableRun || isStreaming) return
     if (useAppStore.getState().activeSessions !== resumableRun.sid) { setResumableRun(null); return }
     const { sid, runId, tasks } = resumableRun
+    if (!allowCloudRun(useAppStore.getState().settings, 'Resume run')) return
     setResumableRun(null)
     setError(null)
     setIsStreaming(true)
@@ -1887,9 +1889,12 @@ export function MobileChatPanel() {
   }, [creditPause])
 
   const resumeCreditPause = useCallback(() => {
-    if (!creditPause || isStreaming || !creditPause.creditsOk) return
+    if (!creditPause || isStreaming) return
+    // Offline there is no credit check to wait for; the warning below decides.
+    if (!creditPause.creditsOk && !isOfflineSettings(useAppStore.getState().settings)) return
     const { sid, pauseId } = creditPause
     if (useAppStore.getState().activeSessions !== sid) { setCreditPause(null); return }
+    if (!allowCloudRun(useAppStore.getState().settings, 'Resume')) return
     setError(null)
     setIsStreaming(true)
     streamingSessionIdRef.current = sid
@@ -2124,14 +2129,14 @@ export function MobileChatPanel() {
                       {creditPause.completedEditCount > 0 ? ` · ${creditPause.completedEditCount} edit(s) already done` : ''}
                       {creditPause.heldWriteCount > 0 ? ` · ${creditPause.heldWriteCount} Grok write(s) saved` : ''}
                       . Add credits at console.anthropic.com, then Resume.
-                      {creditPause.probing ? ' Checking balance…' : creditPause.creditsOk ? ' Credits detected — ready to resume.' : ' Waiting for credits…'}
+                      {offline ? ' Offline mode: not checking credits.' : creditPause.probing ? ' Checking balance…' : creditPause.creditsOk ? ' Credits detected — ready to resume.' : ' Waiting for credits…'}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={resumeCreditPause}
-                      disabled={!creditPause.creditsOk || isStreaming}
+                      disabled={(!creditPause.creditsOk && !offline) || isStreaming}
                       className="text-[11px] font-semibold px-2.5 py-1 rounded-lg text-accent bg-accent/10 border border-accent/20 disabled:opacity-40"
                     >
                       Resume

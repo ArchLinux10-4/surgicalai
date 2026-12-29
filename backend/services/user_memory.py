@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import re
 
-from database import _dlog, get_db_ctx
+from database import _dlog, get_db_ctx, get_setting
 
 MAX_BULLETS = 25
 MAX_MEMORY_CHARS = 4000
@@ -73,21 +73,31 @@ def recall_lines(rows: list[dict], current_message: str) -> list[str]:
     return lines
 
 
-def load_user_memory_block(user_id: str, session_id: str, current_message: str) -> str:
+def load_user_memory_block(
+    user_id: str, session_id: str, current_message: str, *, local: bool = False
+) -> str:
+    """Memory for one prompt. ``local`` means a local model will read it, so it
+    may include what local models remembered and chats that had offline turns."""
     if not user_id:
         return ""
     with get_db_ctx() as conn:
         row = conn.execute(
-            "SELECT content, enabled FROM user_memory WHERE user_id = ?",
+            "SELECT content, offline_content, enabled FROM user_memory WHERE user_id = ?",
             (user_id,),
         ).fetchone()
         memory = ""
         if row and int(row["enabled"] or 0) == 1:
             memory = clip_memory_text(row["content"] or "")
+            if local:
+                # Clipped on its own so a full cloud list cannot push it out.
+                offline = clip_memory_text(row["offline_content"] or "")
+                memory = "\n".join(part for part in (memory, offline) if part)
+        cloud_filter = "" if local else "AND COALESCE(local_only, 0) = 0 "
         session_rows = conn.execute(
             "SELECT id, title, session_summary FROM chat_sessions "
             "WHERE user_id = ? AND id != ? "
             "AND session_summary IS NOT NULL AND TRIM(session_summary) != '' "
+            f"{cloud_filter}"
             "ORDER BY updated_at DESC LIMIT ?",
             (user_id, session_id or "", CANDIDATE_CAP),
         ).fetchall()
@@ -109,9 +119,11 @@ def load_user_memory_block(user_id: str, session_id: str, current_message: str) 
     return "\n\n".join(parts)
 
 
-def attach_user_memory(project_memory, user_id: str, session_id: str, current_message: str):
+def attach_user_memory(
+    project_memory, user_id: str, session_id: str, current_message: str, *, local: bool = False
+):
     try:
-        block = load_user_memory_block(user_id, session_id, current_message)
+        block = load_user_memory_block(user_id, session_id, current_message, local=local)
     except Exception as exc:
         _dlog("user_memory_load_failed", user_id=user_id, error=str(exc)[:300])
         return project_memory
@@ -123,7 +135,10 @@ def attach_user_memory(project_memory, user_id: str, session_id: str, current_me
     return base + "\n\n" + block
 
 
-def schedule_memory_update(user_id: str, session_id: str, user_text: str, assistant_text: str) -> None:
+def schedule_memory_update(
+    user_id: str, session_id: str, user_text: str, assistant_text: str, *, local: bool = False
+) -> None:
+    """``local`` is true when the turn started offline."""
     if not user_id or not (user_text or "").strip() or not (assistant_text or "").strip():
         return
     try:
@@ -137,10 +152,26 @@ def schedule_memory_update(user_id: str, session_id: str, user_text: str, assist
     except Exception as exc:
         _dlog("user_memory_extract_failed", user_id=user_id, error=str(exc)[:300])
         return
-    asyncio.create_task(_extract_and_save(user_id, session_id, user_text, assistant_text))
+    # Local if the turn was offline, or offline was switched on while it ran.
+    from services.pipeline import _should_use_ollama
+    local = local or _should_use_ollama(get_setting("architect_model", "gpt-4.1"))
+    asyncio.create_task(
+        _extract_and_save(user_id, session_id, user_text, assistant_text, local=local))
 
 
-async def _extract_and_save(user_id: str, session_id: str, user_text: str, assistant_text: str) -> None:
+async def _extract_locally(turn: str) -> str:
+    """Bullet lines from the local model, or "" when it did not finish cleanly."""
+    from services.offline.offline_compaction import summarize_locally
+
+    text = await summarize_locally(_EXTRACT_SYSTEM, turn, _MEMORY_MAX_TOKENS)
+    return "\n".join(line for line in text.splitlines() if line.strip().startswith("- "))
+
+
+async def _extract_and_save(
+    user_id: str, session_id: str, user_text: str, assistant_text: str, *, local: bool = False
+) -> None:
+    # Two fixed names only; this is interpolated into SQL.
+    column = "offline_content" if local else "content"
     try:
         from services.usage_context import set_usage_context
         set_usage_context(session_id, user_id, purpose="memory")
@@ -148,20 +179,22 @@ async def _extract_and_save(user_id: str, session_id: str, user_text: str, assis
 
         with get_db_ctx() as conn:
             existing = conn.execute(
-                "SELECT content FROM user_memory WHERE user_id = ?",
+                f"SELECT {column} FROM user_memory WHERE user_id = ?",
                 (user_id,),
             ).fetchone()
-        prior = (existing["content"] if existing else "") or ""
+        prior = (existing[column] if existing else "") or ""
         turn = (
             f"Previous memory:\n{prior}\n\n"
             f"User: {(user_text or '')[:_TURN_CAP]}\n\n"
             f"Assistant: {(assistant_text or '')[:_TURN_CAP]}"
         )
-        anthropic_key = _resolve_chat_key(user_id, "anthropic")
-        openai_key = _resolve_chat_key(user_id, "openai")
+        anthropic_key = "" if local else _resolve_chat_key(user_id, "anthropic")
+        openai_key = "" if local else _resolve_chat_key(user_id, "openai")
         from services.model_roles import model_for
         new_text = ""
-        if anthropic_key:
+        if local:
+            new_text = await _extract_locally(turn)
+        elif anthropic_key:
             from anthropic import AsyncAnthropic
             from services.pipeline import _extract_claude_text
 
@@ -201,9 +234,9 @@ async def _extract_and_save(user_id: str, session_id: str, user_text: str, assis
             return
         with get_db_ctx() as conn:
             conn.execute(
-                "INSERT INTO user_memory (user_id, content, enabled, updated_at) "
+                f"INSERT INTO user_memory (user_id, {column}, enabled, updated_at) "
                 "VALUES (?, ?, 1, CURRENT_TIMESTAMP) "
-                "ON CONFLICT(user_id) DO UPDATE SET content = excluded.content, "
+                f"ON CONFLICT(user_id) DO UPDATE SET {column} = excluded.{column}, "
                 "updated_at = CURRENT_TIMESTAMP WHERE user_memory.enabled = 1",
                 (user_id, clipped),
             )
