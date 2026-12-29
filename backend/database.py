@@ -622,6 +622,21 @@ def _init_sqlite():
             cur.execute(f"ALTER TABLE chat_sessions ADD COLUMN {_gh_col} TEXT")
     if "repository_id" not in existing_cols:
         cur.execute("ALTER TABLE chat_sessions ADD COLUMN repository_id TEXT")
+    # local_only marks a chat that had an offline turn: its summary is never
+    # recalled into a cloud model's prompt.
+    if "local_only" not in existing_cols:
+        cur.execute("ALTER TABLE chat_sessions ADD COLUMN local_only INTEGER DEFAULT 0")
+        # Once, when the column is added: mark older chats known to have used a
+        # local model.
+        cur.execute(
+            "UPDATE chat_sessions SET local_only = 1 WHERE id IN ("
+            "SELECT session_id FROM chat_messages WHERE role = 'assistant' AND metadata LIKE ? "
+            "UNION SELECT session_id FROM llm_usage_events WHERE provider = ?)",
+            ('%"model": "ollama:%', "ollama"),
+        )
+    um_cols = [row[1] for row in cur.execute("PRAGMA table_info(user_memory)").fetchall()]
+    if "offline_content" not in um_cols:
+        cur.execute("ALTER TABLE user_memory ADD COLUMN offline_content TEXT NOT NULL DEFAULT ''")
 
     # Migration: add is_compacted to chat_messages if missing
     cm_cols = [row[1] for row in cur.execute("PRAGMA table_info(chat_messages)").fetchall()]
@@ -1134,6 +1149,12 @@ def _init_postgres():
         """)
         conn.execute("""
             ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS repository_id TEXT
+        """)
+        conn.execute("""
+            ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS local_only INTEGER DEFAULT 0
+        """)
+        conn.execute("""
+            ALTER TABLE user_memory ADD COLUMN IF NOT EXISTS offline_content TEXT NOT NULL DEFAULT ''
         """)
         conn.execute("""
             ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS is_compacted INTEGER DEFAULT 0

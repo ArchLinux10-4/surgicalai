@@ -7,6 +7,7 @@ import { canStartBuild } from './planBuildGate'
 import { BUILD_STOP_REQUESTED, buildCoverage } from './buildCoverage'
 import { continueNote, continueTarget } from './planContinueTarget'
 import { useAppStore } from '../stores/appStore'
+import { allowCloudRun } from './offlineMode'
 
 const buildControllers = new Map<string, AbortController>()
 const folderLookups = new Set<string>()
@@ -89,6 +90,7 @@ export function usePlanBuild(sessionId?: string | null) {
       return
     }
     if (!sid) return
+    if (!allowCloudRun(useAppStore.getState().settings, 'Build')) return
     clearPlanBuildError(sid)
     const runId = gate.runId
     const turnStarted = Date.now()

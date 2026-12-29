@@ -1941,7 +1941,7 @@ function OfflineModeHelp() {
               <InfoOutlined sx={{ fontSize: 16 }} />
             </button>
           </div>
-          <div className="mt-0.5 text-xs text-muted">Run fully locally via Ollama — no data leaves your machine</div>
+          <div className="mt-0.5 text-xs text-muted">Chat with a model running on this Mac, via Ollama</div>
         </div>
       </div>
       <div
@@ -1967,6 +1967,18 @@ function OfflineModeHelp() {
         </p>
         <p>
           To use a cloud model again, turn offline mode off and pick that model in the chat picker.
+        </p>
+        <p>
+          <span className="text-ink">What stays on this Mac:</span> your local model writes the replies, summarizes long
+          chats and updates Your memory. Cloud models do not see the memory it writes, or recall a chat that used
+          offline mode when you start another chat. The app does not check Anthropic credits.
+        </p>
+        <p>
+          <span className="text-ink">What can still go out:</span> Build and Resume use a cloud model, after you
+          confirm. Continuing an offline chat on a cloud model sends its history and summaries. Turn off any cloud run
+          already in progress yourself; switching offline on does not stop it. A save that fails can send that
+          file&apos;s code to Claude. Features you open that use an online service, such as GitHub, still do, and the
+          Mac app still checks for updates.
         </p>
         <p>
           <span className="text-ink">Qwen3.8 27B</span> and <span className="text-ink">Qwen4 35B-A3B</span> are optional

@@ -9,6 +9,28 @@ true. That helper is true for an `ollama:` model or when `ollama_enabled` is
 on, including when a cloud API key is also saved. With offline mode off and a
 cloud model selected, the cloud path is the one that runs.
 
+## What stays on the Mac, and what can still go out
+While offline:
+
+- The local model writes replies, summarizes long chats
+  (`offline_compaction.py`, one batch per turn, no cloud fallback) and updates
+  "Your memory" (`user_memory.offline_content`).
+- Cloud models do not see that offline memory. A chat with any offline turn is
+  marked `chat_sessions.local_only` and is never recalled into a cloud model's
+  prompt for another chat.
+- The automatic Anthropic credit check is skipped.
+
+What can still go out:
+
+- Build and Resume run on a cloud model, after a warning.
+- Continuing an offline chat on a cloud model sends its history, including
+  summaries the local model wrote.
+- A cloud run already in progress keeps going if offline is switched on.
+- A failed Save can send that file's code to Claude.
+- Features you open that use an online service (for example GitHub).
+- The Mac app's update check.
+- Facts already in cloud "Your memory" stay visible to cloud models until Clear.
+
 ## Scope (v1)
 - Plain chat (multi-turn, with project memory + session summary)
 - Single-file whole-file rewrite of a session file (edit intent detected by keyword cues). The rewrite streams its explanation, is saved on the session file, and can be undone. It does not write the open folder. Tool models skip it when the request asks for a new file and use the tool loop instead.

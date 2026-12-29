@@ -1661,7 +1661,7 @@ async def run_chat_stream(
                 from services.steering import flush_unapplied as _flush_steer
                 for _uev in _flush_steer(steer_inbox):
                     yield sse(_uev)
-        elif _is_gemini_model(chat_model) and HAS_GOOGLE_GENAI:
+        elif _is_gemini_model(chat_model) and HAS_GOOGLE_GENAI and not _ask_plan_is_ollama:
             # ── Gemini streaming with native thinking blocks ──
             gemini_key = _get_gemini_key(user_id)
             gclient = _google_genai.Client(api_key=gemini_key)
@@ -1697,7 +1697,7 @@ async def run_chat_stream(
                             yield f"data: {json.dumps({'type': 'token', 'content': gpart.text})}\n\n"
             if in_thinking:
                 yield sse({"type": "thinking_end", "content": ""})
-        elif _is_gemini_model(chat_model):
+        elif _is_gemini_model(chat_model) and not _ask_plan_is_ollama:
             # Fallback: Gemini via OpenAI-compat (no native thinking)
             gclient_oai = _get_client_for_model(chat_model, user_id, session_id=session_id)
             stream = _chat_create(gclient_oai, model=chat_model, messages=all_messages,

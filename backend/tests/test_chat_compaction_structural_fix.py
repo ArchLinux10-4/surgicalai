@@ -104,7 +104,7 @@ def _compaction_default_model() -> str:
 def test_claude_sonnet_5_preferred_over_gpt41mini():
     src = _read_src()
     idx = src.index("async def _compact_session")
-    body = src[idx: idx + 8000]
+    body = src[idx: idx + 12000]
     # anthropic branch must be checked first (if anthropic_key: ... elif openai_key:)
     anth_pos = body.index("if anthropic_key:")
     openai_pos = body.index("elif openai_key:")

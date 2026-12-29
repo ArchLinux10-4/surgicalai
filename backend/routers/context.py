@@ -67,12 +67,16 @@ def get_user_memory(request: Request):
     user_id = _memory_user_id(request)
     with get_db_ctx() as conn:
         row = conn.execute(
-            "SELECT content, enabled FROM user_memory WHERE user_id = ?",
+            "SELECT content, offline_content, enabled FROM user_memory WHERE user_id = ?",
             (user_id,),
         ).fetchone()
     if not row:
-        return {"content": "", "enabled": True}
-    return {"content": row["content"] or "", "enabled": bool(row["enabled"])}
+        return {"content": "", "offline_content": "", "enabled": True}
+    return {
+        "content": row["content"] or "",
+        "offline_content": row["offline_content"] or "",
+        "enabled": bool(row["enabled"]),
+    }
 
 
 @router.delete("/memory/user")
@@ -80,7 +84,8 @@ def clear_user_memory(request: Request):
     user_id = _memory_user_id(request)
     with get_db_ctx() as conn:
         conn.execute(
-            "UPDATE user_memory SET content = '', updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+            "UPDATE user_memory SET content = '', offline_content = '', "
+            "updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
             (user_id,),
         )
         conn.commit()
