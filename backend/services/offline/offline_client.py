@@ -165,7 +165,7 @@ _SYSTEM_FLOOR_CHARS = 4000
 _TOOL_RESULT_FLOOR_CHARS = 1200
 
 
-def protect_system_prompt(messages: list, num_ctx: int) -> list:
+def protect_system_prompt(messages: list, num_ctx: int, *, reserve_chars: int = 0) -> list:
     """Keep the opening instructions when a request would overflow num_ctx.
 
     On overflow the Ollama runner drops tokens from the front of the prompt,
@@ -179,6 +179,8 @@ def protect_system_prompt(messages: list, num_ctx: int) -> list:
     3. Cut the tail of the system prompt (attached files, memory) and the
        newest tool result, never below a floor that keeps the instructions.
 
+    ``reserve_chars`` is room taken by something outside the messages (tool schemas).
+
     The current user message (the request) is never changed. Returns copies;
     the caller's list is not mutated.
     """
@@ -188,7 +190,7 @@ def protect_system_prompt(messages: list, num_ctx: int) -> list:
     msgs = [dict(m) for m in messages]
     if ctx <= 0:
         return msgs
-    budget = max(512, int(ctx * 4 * 0.75))
+    budget = max(512, int(ctx * 4 * 0.75) - max(0, reserve_chars))
 
     def size(m: dict) -> int:
         return len(str(m.get("content") or ""))

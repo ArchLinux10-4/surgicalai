@@ -56,8 +56,8 @@ def test_tools_supported_only_for_large_catalog_entry():
     assert tools_supported("hf.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF:Q5_K_M") is False
     assert lookup("qwen3.8:27b") is not None
     assert lookup("qwen3.8:27b").supports_think is True
-    # Only the 27B is tool-capable until an eval earns another row.
-    assert [m.id for m in CATALOG if m.tools] == ["qwen3.8:27b"]
+    # Only the two large models are tool-capable until an eval earns another row.
+    assert [m.id for m in CATALOG if m.tools] == ["qwen3.8:27b", "qwen4:35b-a3b-q4_K_M"]
     assert lookup("qwen3-coder:30b") is None
 
 
@@ -226,3 +226,35 @@ def test_ollama_pull_relay_and_error_line(monkeypatch):
     assert "pulling manifest" in text
     assert "success" in text
     assert "qwen2.5-coder:7b" not in settings_router._PULLS
+
+
+def test_qwen4_matches_qwen38_and_no_model_was_removed():
+    from services.offline.ollama_models import (
+        history_tool_supported, model_supports_think, sampling_options,
+    )
+
+    tag = "qwen4:35b-a3b-q4_K_M"
+    assert [m.id for m in CATALOG][:4] == [
+        "qwen2.5-coder:7b",
+        "hf.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF:Q5_K_M",
+        "qwen3.8:27b",
+        tag,
+    ]
+    for name in (tag, f"ollama:{tag}"):
+        assert tools_supported(name) and history_tool_supported(name)
+        assert model_supports_think(name)
+        assert sampling_options(name) == sampling_options("qwen3.8:27b")
+    assert not tools_supported("qwen4:35b-a3b")
+    assert f"ollama:{tag}" not in [m["id"] for m in offline_model_choices([])]
+    assert f"ollama:{tag}" in [m["id"] for m in offline_model_choices([tag])]
+
+
+@pytest.mark.parametrize("tag,label", [
+    ("qwen3.8:27b", "Qwen3.8 27B"), ("qwen4:35b-a3b-q4_K_M", "Qwen4 35B-A3B"),
+])
+def test_low_memory_error_names_the_model(monkeypatch, tag, label):
+    monkeypatch.setattr(settings_router, "_local_only", lambda: None)
+    monkeypatch.setattr(settings_router, "_host_ram_gb", lambda: 16)
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(settings_router.ollama_pull({"name": tag}))
+    assert err.value.detail == f"{label} needs a Mac with 32 GB of memory. This Mac has 16 GB."

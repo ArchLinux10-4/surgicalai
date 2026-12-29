@@ -100,6 +100,29 @@ def _looks_like_edit_request(user_request: str) -> bool:
     return any(cue in lowered for cue in edit_cues)
 
 
+def _is_not_a_rewrite(user_request: str, session_id: str) -> bool:
+    """A request the tool loop handles even though a file is attached."""
+    from services.diagram_intent import is_diagram_only
+    from services.edit_intent import is_change_command
+    if is_diagram_only(user_request):
+        return True
+    if not is_change_command(user_request):
+        return False
+    try:
+        from services.change_ledger import session_has_cards
+        return session_has_cards(session_id)
+    except Exception:
+        return False
+
+
+def _add_change_ledger(messages: list, session_id: str) -> None:
+    """Give Edit the proposal ids that changes_request and resolve_change take."""
+    from services.change_ledger import ledger_system_block
+    ledger = ledger_system_block(session_id, plan_build=False, agent_task=False)
+    if ledger:
+        messages.insert(1, {"role": "system", "content": ledger.strip()})
+
+
 def _history_turn_content(role: str, content: str) -> str:
     text = _clean_history_content(content or "")
     if role == "assistant":
@@ -234,6 +257,7 @@ async def run_offline_stream(
     session_summary: str = "",
     user_id: str = "",
     mode: str = "edit",
+    client_inbox=None,
 ) -> AsyncIterator[str]:
     """
     Drop-in-shaped generator matching the SSE vocabulary the frontend already
@@ -247,6 +271,10 @@ async def run_offline_stream(
     if offline_mode != "ask" and session_files and _looks_like_edit_request(user_request):
         target_file = _pick_target_file(session_files, user_request)
     if tool_model and asks_for_new_file(user_request):
+        target_file = None
+    # "save the changes" and "draw a diagram of the update flow" contain edit
+    # words but must not rewrite a file.
+    if target_file and tool_model and _is_not_a_rewrite(user_request, session_id):
         target_file = None
 
     try:
@@ -266,6 +294,8 @@ async def run_offline_stream(
                 cfg_model=cfg["model"],
                 files_as_index=True,
             )
+            if loop_mode == "edit":
+                _add_change_ledger(msgs, session_id)
             async for evt in run_local_tool_loop(
                 mode=loop_mode,
                 messages=msgs,
@@ -273,6 +303,7 @@ async def run_offline_stream(
                 session_id=session_id,
                 user_id=user_id,
                 dlog=_dlog,
+                client_inbox=client_inbox,
             ):
                 yield evt
         else:

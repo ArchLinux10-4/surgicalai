@@ -15,13 +15,18 @@ from typing import AsyncIterator, Iterator, Optional
 import httpx
 
 from middleware.file_validator import MAX_TEXT_FILE_BYTES
+from services.cli_approval import approval_wait_s
 from services.grok_agent_tools import (
+    TOOL_CHANGES,
     TOOL_GIT_CLI,
     TOOL_REQUEST_FILE,
     TOOL_REQUEST_HISTORY,
+    TOOL_REQUEST_PLANS,
     TOOL_REQUEST_REPO,
     TOOL_REQUEST_SEARCH,
     TOOL_LOCAL,
+    TOOL_RESOLVE_CHANGE,
+    TOOL_SHOW_DIAGRAM,
     TOOL_WRITE_NEW_FILE,
     StreamedToolCallAccumulator,
     aiter_sync,
@@ -44,12 +49,14 @@ from services.offline.offline_client import (
     ollama_request_options,
     protect_system_prompt,
 )
-from services.offline.ollama_models import sampling_options
+from services.offline.ollama_models import sampling_options, tools_supported
 
 MAX_ROUNDS = 12
 DEADLINE_S = 600
 MAX_NEW_FILES = 10
 CTX_GUARD = 0.75
+# Same call with the same arguments this many times ends tool use for the turn.
+MAX_SAME_CALL = 3
 
 # Shared git/local executors only refuse mutating commands in ask/plan.
 _EXEC_MODE = "ask"
@@ -140,6 +147,10 @@ def build_local_tools(
     local_enabled: bool,
     git_enabled: bool,
     history_enabled: bool = False,
+    plans_enabled: bool = False,
+    diagram_enabled: bool = False,
+    resolve_enabled: bool = False,
+    changes_enabled: bool = False,
 ):
     m = (mode or "ask").strip().lower()
     tool_mode = "edit" if m == "edit" else "ask"
@@ -148,12 +159,28 @@ def build_local_tools(
     if history_enabled:
         allowed = allowed | {TOOL_REQUEST_HISTORY}
         order = (*order, TOOL_REQUEST_HISTORY)
+    extra = []
+    if plans_enabled:
+        extra.append(TOOL_REQUEST_PLANS)
+    if diagram_enabled:
+        extra.append(TOOL_SHOW_DIAGRAM)
+    # Both manage proposals, so Ask never gets them.
+    if resolve_enabled and tool_mode == "edit":
+        extra.append(TOOL_RESOLVE_CHANGE)
+    if changes_enabled and tool_mode == "edit":
+        extra.append(TOOL_CHANGES)
+    allowed = allowed | set(extra)
+    order = (*order, *extra)
     raw = build_grok_agent_tools(
         mode=tool_mode,
         history_enabled=history_enabled,
         repo_enabled=repo_enabled,
         local_enabled=local_enabled,
         git_enabled=git_enabled,
+        plans_enabled=plans_enabled,
+        diagram_enabled=diagram_enabled,
+        resolve_enabled=resolve_enabled,
+        changes_enabled=changes_enabled,
     )
     by_name = {}
     for t in raw:
@@ -283,6 +310,10 @@ def local_tool_instructions(
     git_enabled: bool,
     file_index: str,
     history_enabled: bool = False,
+    plans_enabled: bool = False,
+    diagram_enabled: bool = False,
+    resolve_enabled: bool = False,
+    changes_enabled: bool = False,
 ) -> str:
     m = (mode or "ask").strip().lower()
     if m == "edit":
@@ -334,6 +365,25 @@ def local_tool_instructions(
         offered.append(
             "write_new_file — propose a brand-new file with complete content; "
             "do not use it to overwrite existing files (use write_file instead)."
+        )
+    if plans_enabled:
+        offered.append(
+            "request_plans — search, list or read the user's saved plans. Read only."
+        )
+    if diagram_enabled:
+        offered.append(
+            "show_diagram — show the user a Mermaid diagram. Use it instead of typing "
+            "a mermaid block."
+        )
+    if resolve_enabled and m == "edit":
+        offered.append(
+            "resolve_change — close a QA-blocked proposal that is already in the file, "
+            "using its id from the change ledger."
+        )
+    if changes_enabled and m == "edit":
+        offered.append(
+            "changes_request — list, set aside, include, apply, save or undo proposals "
+            "from the change ledger. Apply, save and undo wait for the user to approve a card."
         )
     lines.append("Tools available: " + " ".join(offered))
     return "\n".join(lines)
@@ -410,6 +460,8 @@ def ollama_stream_chunks(payload: dict, base_url: str, timeout: float = 180) -> 
             json=payload,
             timeout=httpx.Timeout(timeout, connect=10),
         ) as resp:
+            if getattr(resp, "is_error", False):
+                resp.read()  # the error text below needs the body of a streamed reply
             resp.raise_for_status()
             for line in resp.iter_lines():
                 if not line:
@@ -418,6 +470,9 @@ def ollama_stream_chunks(payload: dict, base_url: str, timeout: float = 180) -> 
                     data = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                # Ollama reports a failure mid-stream as an error line with HTTP 200.
+                if data.get("error"):
+                    raise OfflineModelError(f"Ollama error: {str(data['error'])[:300]}")
                 msg = data.get("message") or {}
                 content = msg.get("content") or ""
                 thinking = msg.get("thinking") or ""
@@ -837,12 +892,77 @@ def _history_denial(session_id: str, user_id: str) -> Optional[str]:
     return None
 
 
-def _cap_history(text: str) -> str:
+def _cap_output(text: str, footer: str) -> str:
     from services.limits import OFFLINE_OUTPUT_MAX_CHARS
     if len(text) <= OFFLINE_OUTPUT_MAX_CHARS:
         return text
-    footer = "\n[History truncated. Use query or a narrower comparison.]"
     return text[: OFFLINE_OUTPUT_MAX_CHARS - len(footer)] + footer
+
+
+def _cap_history(text: str) -> str:
+    return _cap_output(text, "\n[History truncated. Use query or a narrower comparison.]")
+
+
+def _cap_plan(text: str) -> str:
+    return _cap_output(
+        text, "\n[Plan truncated. The user can open the full plan from its link.]")
+
+
+def _proposal_tool_flags(mode: str, session_id: str, user_id: str) -> dict:
+    """Offer each added tool only when it can be used. Same gates as online."""
+    flags = {
+        "plans_enabled": False, "diagram_enabled": True,
+        "resolve_enabled": False, "changes_enabled": False,
+    }
+    try:
+        from services.plan_search import user_has_plans
+        flags["plans_enabled"] = user_has_plans(user_id)
+    except Exception:
+        pass
+    if (mode or "").strip().lower() == "edit":
+        try:
+            from services.change_ledger import session_has_cards, session_has_open_flagged
+            flags["changes_enabled"] = session_has_cards(session_id)
+            flags["resolve_enabled"] = (
+                flags["changes_enabled"] and session_has_open_flagged(session_id))
+        except Exception:
+            pass
+    return flags
+
+
+def _reload_session_files(session_files: list, file_content_lookup: dict) -> None:
+    """After an approved card writes files, later reads must see the new text."""
+    from database import get_db_ctx
+    with get_db_ctx() as conn:
+        for sf in session_files or []:
+            name = (sf.get("filename") or "").strip()
+            if not name or not sf.get("id"):
+                continue
+            row = conn.execute(
+                "SELECT content FROM session_files WHERE id = ?", (sf["id"],)).fetchone()
+            if row is not None:
+                file_content_lookup[name] = row["content"] or ""
+
+
+def _prepend_note(messages: list, note: str) -> None:
+    """Add a note to the last message.
+
+    A new user message would become the anchor in ``protect_system_prompt``, which
+    could then drop the real request. Prepended, so trimming cuts the tail instead.
+    """
+    if messages:
+        last = dict(messages[-1])
+        last["content"] = f"[{note}]\n\n{last.get('content') or ''}"
+        messages[-1] = last
+
+
+def _call_signature(call: dict) -> str:
+    raw = (call.get("function") or {}).get("arguments", call.get("arguments", ""))
+    try:
+        raw = json.dumps(json.loads(raw) if isinstance(raw, str) else raw, sort_keys=True)
+    except (TypeError, ValueError):
+        raw = str(raw)
+    return f"{call.get('name')}:{raw}"
 
 
 async def _plain_ollama_answer(
@@ -884,6 +1004,7 @@ async def run_local_tool_loop(
     session_id: str = "",
     user_id: str = "",
     dlog=None,
+    client_inbox=None,
 ) -> AsyncIterator[str]:
     cfg = get_offline_config()
     model = cfg["model"]
@@ -938,6 +1059,7 @@ async def run_local_tool_loop(
         history_enabled = bool(session_files) and history_tool_supported(model)
     except Exception:
         history_enabled = False
+    extra_flags = _proposal_tool_flags(mode, session_id, user_id)
     instr = local_tool_instructions(
         mode,
         repo_enabled=repo_enabled,
@@ -945,6 +1067,7 @@ async def run_local_tool_loop(
         git_enabled=git_enabled,
         file_index="\n".join(file_index_lines),
         history_enabled=history_enabled,
+        **extra_flags,
     )
     if messages and messages[0].get("role") == "system":
         messages[0]["content"] = messages[0]["content"] + "\n\n" + instr
@@ -957,8 +1080,15 @@ async def run_local_tool_loop(
         local_enabled=local_enabled,
         git_enabled=git_enabled,
         history_enabled=history_enabled,
+        **extra_flags,
     )
     tool_name_set = {t["function"]["name"] for t in tools}
+    # Tool schemas use context too, and message trimming cannot see them.
+    reserve_chars = sum(
+        len(json.dumps(t)) for t in tools
+        if t["function"]["name"] in (
+            TOOL_REQUEST_PLANS, TOOL_SHOW_DIAGRAM, TOOL_RESOLVE_CHANGE, TOOL_CHANGES)
+    )
 
     from services.tool_activity import ToolTracker
 
@@ -972,10 +1102,19 @@ async def run_local_tool_loop(
     changes_by_file: dict = {}
     final_text = ""
     fail_soft_used = False
+    retry_used = False
+    seen_calls: dict[str, int] = {}
+    diagrams: list[str] = []
+    wait_at_start = approval_wait_s(client_inbox)
 
     def _log(event: str, **kw):
         if dlog:
             dlog(event, session_id=session_id, user_id=user_id, model=model, **kw)
+
+    def _log_tool(event: str, **kw):
+        # The change tools pass session_id themselves.
+        if dlog:
+            dlog(event, **{"session_id": session_id, "user_id": user_id, **kw})
 
     def _call_args(call: dict) -> dict:
         fn = call.get("function") or {}
@@ -987,13 +1126,20 @@ async def run_local_tool_loop(
         return args if isinstance(args, dict) else {}
 
     try:
-        while tool_round < MAX_ROUNDS and (time.time() - t0) < DEADLINE_S:
+        # Time spent on an approval card does not count against the deadline.
+        while tool_round < MAX_ROUNDS and (
+            time.time() - t0 - (approval_wait_s(client_inbox) - wait_at_start)
+        ) < DEADLINE_S:
             drop_tools = False
             if tool_round > 0:
                 yield _sse({"type": "progress", "content": f"Continuing… round {tool_round + 1}"})
 
-            messages = protect_system_prompt(messages, num_ctx)
+            messages = protect_system_prompt(messages, num_ctx, reserve_chars=reserve_chars)
             sample = {**(sampling_options(model) or QWEN_LOCAL_SAMPLING), "num_predict": 8192}
+            if tools_supported(model):
+                # A presence penalty pushes the model away from repeating exact
+                # file paths and code, which tool calls have to do.
+                sample["presence_penalty"] = 0
             payload = {
                 "model": model,
                 "messages": to_ollama_messages(messages),
@@ -1040,6 +1186,23 @@ async def run_local_tool_loop(
                     async for ev in _plain_ollama_answer(messages, model, base_url):
                         yield ev
                     return
+                if tool_round > 0 and not retry_used:
+                    retry_used = True
+                    # The note also changes the request: resending it unchanged can hang.
+                    _prepend_note(messages, (
+                        f"The last reply failed: {str(round_err)[:200]}. Send a smaller or "
+                        "corrected tool call, or answer with what you have."
+                    ))
+                    yield _sse({"type": "progress", "content": "The local model hit an error. Retrying once…"})
+                    tool_round += 1
+                    continue
+                if mode == "edit" and (new_file_proposals or changes_by_file):
+                    final_text = (
+                        "The local model stopped with an error. These are the proposals "
+                        f"it made before that. ({str(round_err)[:200]})"
+                    )
+                    yield _sse({"type": "token", "content": "\n\n" + final_text})
+                    break
                 raise
 
             if not acc.has_calls():
@@ -1059,7 +1222,7 @@ async def run_local_tool_loop(
                 if fallback:
                     round_text = fallback
                     yield _sse({"type": "token", "content": fallback})
-                elif not round_text.strip():
+                elif not round_text.strip() and not diagrams:
                     yield _sse({
                         "type": "token",
                         "content": "The local model returned no text.",
@@ -1094,6 +1257,9 @@ async def run_local_tool_loop(
                 _rest, dlog=dlog, session_id=session_id, user_id=user_id,
             )
             translated.results_by_id.update(_rejected)
+            for fence in translated.diagram_fences:
+                diagrams.append(fence)
+                yield _sse({"type": "token", "content": "\n\n" + fence + "\n\n"})
             for c in _write_calls:
                 cid = c.get("id") or ""
                 name = c.get("name") or ""
@@ -1168,6 +1334,29 @@ async def run_local_tool_loop(
                     if _local_done.get("counted"):
                         local_calls += 1
                     context_result = _local_done.get("note") or ""
+                elif tag_kind == "resolve_change":
+                    from services.change_resolve import run_tool_call
+                    context_result, _resolved = run_tool_call(session_id or "", body, _log_tool)
+                    if _resolved:
+                        yield _sse({"type": "change_resolved", "change_id": _resolved["change_id"],
+                                    "state": _resolved["state"]})
+                elif tag_kind == "changes_request":
+                    from services.change_tool import resolve_changes_call
+                    _ch_done = {"note": "", "ran": False}
+                    async for _ch_ev in resolve_changes_call(
+                        body, session_id=session_id or "", user_id=user_id or "",
+                        client_inbox=client_inbox, dlog=_log_tool,
+                    ):
+                        if _ch_ev.get("type") == "changes_done":
+                            _ch_done = _ch_ev
+                        else:
+                            _o = _tracker.observe(_ch_ev)
+                            if _o:
+                                yield _sse(_o)
+                            yield _sse(_ch_ev)
+                    context_result = _ch_done.get("note") or ""
+                    if _ch_done.get("ran"):
+                        _reload_session_files(session_files, file_content_lookup)
                 elif tag_kind == "history" and (_denied := _history_denial(session_id, user_id)):
                     context_result = _denied
                 else:
@@ -1187,6 +1376,8 @@ async def run_local_tool_loop(
                     )
                     if tag_kind == "history":
                         context_result = _cap_history(context_result or "")
+                    elif tag_kind == "plans":
+                        context_result = _cap_plan(context_result or "")
                 if _tool_open:
                     _end = _tracker.end(context_result or "")
                     if _end:
@@ -1240,6 +1431,20 @@ async def run_local_tool_loop(
             messages.extend(followup)
             tool_round += 1
 
+            repeated = False
+            for c in calls:
+                sig = _call_signature(c)
+                seen_calls[sig] = seen_calls.get(sig, 0) + 1
+                repeated = repeated or seen_calls[sig] >= MAX_SAME_CALL
+            if repeated and tools:
+                _log("local_tool_repeat_stop", turn=tool_round)
+                tools = []
+                tool_name_set = set()
+                _prepend_note(messages, (
+                    "You made the same tool call three times. Tools are now off. "
+                    "Answer with what you have."
+                ))
+
             if prompt_eval and prompt_eval >= CTX_GUARD * num_ctx:
                 tools = []
                 messages.append({
@@ -1272,7 +1477,7 @@ async def run_local_tool_loop(
                 "skipped_changes": [],
                 "changes_by_file": changes_by_file,
                 "new_files": new_file_proposals,
-                "natural_text": final_text,
+                "natural_text": "\n\n".join([*diagrams, final_text]).strip(),
                 "qa_status": "off",
             }
             yield _sse({

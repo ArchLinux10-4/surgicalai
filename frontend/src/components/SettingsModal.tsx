@@ -1041,7 +1041,7 @@ export function SettingsModal() {
                     <div>
                       <div className="text-sm font-medium text-ink">Enable offline mode (local models via Ollama)</div>
                       <div className="text-xs text-muted mt-0.5">
-                        Local chat and edits (small models: plain chat; optional large model can use read tools). Use the info icon for details.
+                        Local chat and edits. Small models are plain chat; the large models can also read files and propose changes. Use the info icon for details.
                       </div>
                     </div>
                   </label>
@@ -1089,8 +1089,8 @@ export function SettingsModal() {
                             <div className="space-y-2 pt-2 border-t border-border">
                               <div className="text-xs font-medium text-ink">Large models</div>
                               <p className="text-xs text-muted">
-                                Needs a Mac with 32 GB of memory or more. About 18 GB to download. It appears in the
-                                chat model picker only after it is downloaded.
+                                Each needs a Mac with 32 GB of memory or more. About 18 to 37 GB to download. They
+                                appear in the chat model picker only after they are downloaded.
                               </p>
                               {(ollamaCatalog?.models ?? [])
                                 .filter((m) => m.large)
@@ -1969,11 +1969,27 @@ function OfflineModeHelp() {
           To use a cloud model again, turn offline mode off and pick that model in the chat picker.
         </p>
         <p>
-          Qwen3.8 27B is optional. It is the strongest local model here and needs a Mac with 32 GB of memory. It can
-          read your attached files and the open folder and propose new files, which appear as cards you add yourself.
-          If the Mac helper is on and a folder is open, it can also run read-only shell and git commands. It cannot
-          change an existing file by itself, run commands that change things, or search the web. It replies slowly, and
-          stays loaded for 30 minutes after a reply, which keeps about 18 GB in use.
+          <span className="text-ink">Qwen3.8 27B</span> and <span className="text-ink">Qwen4 35B-A3B</span> are optional
+          large models. Each needs a Mac with 32 GB of memory or more (about 18 GB and 37 GB to download). Download
+          them under Large models below; other Qwen4 downloads run as plain chat.
+        </p>
+        <p>
+          Both can read your attached files and the open folder, search it, look up the history of attached files,
+          search your saved plans and draw diagrams.
+        </p>
+        <p>
+          In Edit mode they can propose file changes and new files as cards. You can apply them yourself, or ask the
+          model to apply, save or undo them; it shows a card and waits for your approval.
+        </p>
+        <p>
+          If the Mac helper is on and a folder is open, they can also run read-only shell and git commands. They
+          cannot run commands that change things or search the web.
+        </p>
+        <p>
+          Asking to change an attached file rewrites the chat&apos;s copy, which you can undo. Your folder is not touched.
+        </p>
+        <p>
+          They reply slowly and stay loaded for 30 minutes after a reply, using a large share of your Mac&apos;s memory.
         </p>
         <p>
           Smaller local models stay on plain chat and single-file rewrites. Agent mode and multi-step tasks are not
