@@ -11,6 +11,7 @@ import { clientLog } from '../lib/clientLog'
 import { saveBlob } from '../lib/saveBlob'
 import { debugLogQuery, downloadDebugLog } from '../lib/debugLogExport'
 import { effortOptions } from '../lib/effortOptions'
+import { isOfflineSettings } from '../lib/offlineMode'
 import { missingModelNote } from '../lib/modelAvailability'
 import { etaMinutes, etaText, pushSample, type EtaSample } from '../lib/indexEta'
 import { AwsConnectModal, shortAwsCli } from './AwsConnectModal'
@@ -254,36 +255,9 @@ export function SettingsModal() {
     }
   }
 
-  useEffect(() => {
-    if (settings) {
-      setForm({
-        architect_model: settings.architect_model,
-        surgeon_model: settings.surgeon_model,
-        confidence_threshold: settings.confidence_threshold,
-        temperature_architect: settings.temperature_architect,
-        temperature_surgeon: settings.temperature_surgeon,
-        auto_backup: settings.auto_backup,
-        font_size: settings.font_size,
-        workspace_path: settings.workspace_path,
-        ollama_enabled: (settings as any).ollama_enabled || false,
-        ollama_base_url: (settings as any).ollama_base_url || 'http://localhost:11434',
-        ollama_model: (settings as any).ollama_model || 'qwen2.5-coder:7b',
-        web_search_enabled: (settings as any).web_search_enabled !== false,
-        git_agent_tools: (settings as any).git_agent_tools !== false,
-        local_agent_tools: (settings as any).local_agent_tools !== false,
-        qa_enabled: (settings as any).qa_enabled !== false,
-        qa_auto_fix_rounds: Number((settings as any).qa_auto_fix_rounds ?? 1),
-        qa_diff_first: (settings as any).qa_diff_first !== false,
-        reasoning_effort: (settings as any).reasoning_effort || '',
-      })
-    }
-    api.settings.localAgent().then((s) => {
-      setLocalHelper(!!s.helper)
-      setLocalRules(s.rules || [])
-    }).catch(() => {})
-    refreshModels()
+  // Each of these calls an outside service. Offline they wait for the button.
+  const checkConnections = useCallback(() => {
     try { (api as any).github.status().then((s: any) => setGithubStatus(s)).catch(() => {}) } catch(_) {}
-    try { (api as any).githubApp.config().then((d: { enabled?: boolean }) => setGithubAppEnabled(!!d?.enabled)).catch(() => setGithubAppEnabled(false)) } catch(_) {}
     try { (api as any).vercel.status().then((s: any) => setVercelStatus(s)).catch(() => {}) } catch(_) {}
     try { api.aws.status().then((s) => setAwsStatus(s)).catch(() => {}) } catch(_) {}
     try { (api as any).railway.status().then((s: any) => setRailwayStatus(s)).catch(() => {}) } catch(_) {}
@@ -302,6 +276,38 @@ export function SettingsModal() {
     } catch (_) {
       clientLog('grok_status_threw', {})
     }
+  }, [])
+
+  useEffect(() => {
+    // Wait for settings: until then it is not known whether checks may run.
+    if (!settings) return
+    setForm({
+      architect_model: settings.architect_model,
+      surgeon_model: settings.surgeon_model,
+      confidence_threshold: settings.confidence_threshold,
+      temperature_architect: settings.temperature_architect,
+      temperature_surgeon: settings.temperature_surgeon,
+      auto_backup: settings.auto_backup,
+      font_size: settings.font_size,
+      workspace_path: settings.workspace_path,
+      ollama_enabled: (settings as any).ollama_enabled || false,
+      ollama_base_url: (settings as any).ollama_base_url || 'http://localhost:11434',
+      ollama_model: (settings as any).ollama_model || 'qwen2.5-coder:7b',
+      web_search_enabled: (settings as any).web_search_enabled !== false,
+      git_agent_tools: (settings as any).git_agent_tools !== false,
+      local_agent_tools: (settings as any).local_agent_tools !== false,
+      qa_enabled: (settings as any).qa_enabled !== false,
+      qa_auto_fix_rounds: Number((settings as any).qa_auto_fix_rounds ?? 1),
+      qa_diff_first: (settings as any).qa_diff_first !== false,
+      reasoning_effort: (settings as any).reasoning_effort || '',
+    })
+    api.settings.localAgent().then((s) => {
+      setLocalHelper(!!s.helper)
+      setLocalRules(s.rules || [])
+    }).catch(() => {})
+    refreshModels()
+    try { (api as any).githubApp.config().then((d: { enabled?: boolean }) => setGithubAppEnabled(!!d?.enabled)).catch(() => setGithubAppEnabled(false)) } catch(_) {}
+    if (!isOfflineSettings(settings)) checkConnections()
   }, [settings, settingsOpen])
 
   const handleVerifyGrokKey = async () => {
@@ -653,6 +659,14 @@ export function SettingsModal() {
 
           {/* Tab content */}
           <div className={`flex-1 overflow-y-auto min-w-0 ${tab === 'models' ? 'px-5 py-4 max-sm:px-3' : 'p-6 max-sm:p-4'}`}>
+            {isOfflineSettings(settings) && ['api', 'github', 'vercel', 'aws', 'railway'].includes(tab) && (
+              <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-xs text-muted">
+                <span>Offline mode: connections are not checked until you ask.</span>
+                <button type="button" onClick={checkConnections} className="shrink-0 rounded border border-border px-2 py-1 text-ink hover:bg-overlay">
+                  Check connection
+                </button>
+              </div>
+            )}
             {tab === 'api' && (
               <div className="space-y-4">
                 {/* Anthropic / Claude Key */}

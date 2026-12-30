@@ -188,13 +188,23 @@ from routers import usage as usage_router
 app.include_router(usage_router.router, prefix="/api/usage", tags=["usage"])
 
 
+@app.on_event("shutdown")
+def shutdown_local_models():
+    from services.offline.bundled_ollama import stop
+    stop()
+
+
 @app.on_event("startup")
 async def startup():
     init_db()
     try:
         from database import get_setting as _gs_ollama
-        if (_gs_ollama("ollama_enabled", "false") or "").lower() == "true":
-            from services.offline.bundled_ollama import ensure_started
+        from services.offline.offline_flag import sync_offline_flag
+        from services.offline.bundled_ollama import ensure_started, kill_leftovers
+        sync_offline_flag()
+        kill_leftovers()  # an Ollama an earlier run left inside this app
+        if ((_gs_ollama("ollama_enabled", "false") or "").lower() == "true"
+                or _gs_ollama("architect_model", "").startswith("ollama:")):
             from services.offline.offline_client import ollama_connect_url
             ensure_started(ollama_connect_url(_gs_ollama("ollama_base_url", "http://localhost:11434")), wait_s=2)
     except Exception:

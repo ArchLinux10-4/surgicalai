@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from .local_only import is_cloud_name
+
 
 @dataclass(frozen=True)
 class CatalogModel:
@@ -152,8 +154,8 @@ def offline_model_choices(installed_names):
         raw = str(name).strip()
         if not raw or raw.lower() in seen:
             continue
-        if is_embed_name(raw):
-            continue  # an embedding model cannot chat; it belongs to semantic search
+        if is_embed_name(raw) or is_cloud_name(raw):
+            continue  # embeddings cannot chat; cloud models are not offline
         seen.add(raw.lower())
         models.append({
             "id": f"ollama:{raw}",

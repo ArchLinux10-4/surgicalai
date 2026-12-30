@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
 import {
   app,
   BrowserWindow,
@@ -24,6 +25,8 @@ import {
   shouldClearWebCache,
   snapshotDb,
   versionDecision,
+  skipTimedUpdateCheck,
+  bundledOllamaPattern,
 } from './serverCore.mjs'
 import {
   appendLogLine,
@@ -82,6 +85,7 @@ let loadUi = () => {}
 let logFile = ''
 let stateDir = ''
 let backendHealthy = false
+let backendFailed = false
 let updateScheduler
 
 function uiOrigin() {
@@ -339,6 +343,7 @@ async function bootPackaged() {
   createWindow({ deferLoad: true })
   if (!smokeModeActive()) {
     updateScheduler = createUpdateScheduler({
+      skip: () => skipTimedUpdateCheck(stateDir, backendFailed),
       check: async () => {
         await checkForUpdates({
           manual: false,
@@ -368,6 +373,8 @@ async function bootPackaged() {
 
   const stale = await killStale(stateDir)
   if (!stale.ok) {
+    backendFailed = true
+    updateScheduler?.runNow()
     showDataPage(
       'Port in use',
       `${stale.error}\n\nHelp → Check for Updates can install a fixed version.`,
@@ -412,6 +419,8 @@ async function bootPackaged() {
     await waitForHealth(proc)
   } catch (err) {
     recordBootFailed(stateDir, current, String(err?.message || err))
+    backendFailed = true
+    updateScheduler?.runNow()
     showDataPage(
       'SurgicalAI could not start',
       `${String(err?.message || err)}\n\nLog: ${logFile}\n\nHelp → Check for Updates can install a fixed version.`,
@@ -446,6 +455,16 @@ async function bootPackaged() {
   pruneUpdateWork().catch(() => {})
 }
 
+/** The backend stops its own Ollama; this covers a backend that was force-killed. */
+function stopBundledOllama() {
+  if (!PACKAGED) return
+  try {
+    execFileSync('/usr/bin/pkill', ['-f', bundledOllamaPattern(process.resourcesPath)], { stdio: 'ignore' })
+  } catch {
+    /* nothing was running */
+  }
+}
+
 app.on('before-quit', () => {
   if (PACKAGED && stateDir) {
     try {
@@ -456,6 +475,7 @@ app.on('before-quit', () => {
   }
   stopBackend()
   stopHelper()
+  stopBundledOllama()
 })
 app.on('will-quit', () => {
   if (PACKAGED && stateDir) {
@@ -466,6 +486,7 @@ app.on('will-quit', () => {
     }
   }
   forceKill()
+  stopBundledOllama()
 })
 
 app.whenReady().then(() => {

@@ -6,6 +6,7 @@ export function createUpdateScheduler({
   clearTimer = clearTimeout,
   initialDelayMs = 3000,
   intervalMs = SIX_HOURS_MS,
+  skip = () => false,
 } = {}) {
   let initialHandle = null
   let intervalHandle = null
@@ -14,7 +15,7 @@ export function createUpdateScheduler({
   const deferredLater = new Set()
 
   async function runOnce() {
-    if (inFlight || installing) return
+    if (inFlight || installing || skip()) return
     inFlight = true
     try {
       await check({ deferredLater })
@@ -24,6 +25,7 @@ export function createUpdateScheduler({
   }
 
   return {
+    runNow: runOnce,
     start() {
       initialHandle = setTimer(() => {
         initialHandle = null

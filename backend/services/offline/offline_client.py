@@ -29,6 +29,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from database import get_setting
+from . import local_only
 from .ollama_models import catalog_num_ctx, model_supports_think, sampling_options
 
 # Conservative defaults — override via Settings.
@@ -154,8 +155,21 @@ def effective_num_ctx(model: str) -> int:
     return setting
 
 
+def require_local(model: str, *, ask_server: bool = False) -> None:
+    """Raise before anything is sent to a server or cloud model off this machine."""
+    raw = get_setting("ollama_base_url", DEFAULT_BASE_URL)
+    reason = local_only.refusal(
+        raw, model, call_url=ollama_connect_url(raw), ask_server=ask_server)
+    if reason:
+        raise OfflineModelError(reason)
+
+
 def ollama_request_options(model: str, options: Optional[dict] = None) -> dict:
-    """num_ctx always. think:false only for models that accept it."""
+    """num_ctx always. think:false only for models that accept it.
+
+    Every /api/chat payload is built with this, so it also refuses remote targets.
+    """
+    require_local(model)
     ctx = effective_num_ctx(model)
     return {"options": {**(options or {}), "num_ctx": ctx}, **_request_extras(model)}
 

@@ -6,6 +6,7 @@ import { MarkdownCode, MarkdownPre } from './CodeBlock'
 import { prepareAssistantMarkdown } from '../lib/prepareAssistantMarkdown'
 import { parsePlanLink } from '../lib/planLink'
 import { openPlanById } from '../lib/openPlan'
+import { useOffline } from '../lib/useOffline'
 
 export type AssistantDensity = 'chat' | 'compact'
 
@@ -45,6 +46,19 @@ function useThrottledText(value: string, active: boolean, ms = 80) {
   return shown
 }
 
+/** Offline, a remote image is shown as a link: loading it would send a request. */
+function MarkdownImage({ src, alt, title }: { src?: string; alt?: string; title?: string }) {
+  const offline = useOffline()
+  if (offline && src && !/^(data|blob):/i.test(src)) {
+    return (
+      <a href={src} target="_blank" rel="noopener noreferrer" title={src} className="text-accent underline underline-offset-2">
+        [image: {alt || src}]
+      </a>
+    )
+  }
+  return <img src={src} alt={alt} title={title} />
+}
+
 function markdownComponents(compact: boolean) {
   const body = compact
     ? 'text-[13px] leading-relaxed text-ink'
@@ -52,6 +66,7 @@ function markdownComponents(compact: boolean) {
   return {
     code: MarkdownCode as any,
     pre: MarkdownPre as any,
+    img: MarkdownImage as any,
     h1: ({ children }: any) => (
       <h1 className="text-lg font-bold text-ink mt-5 mb-2">{children}</h1>
     ),

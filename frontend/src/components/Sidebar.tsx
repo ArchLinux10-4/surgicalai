@@ -1,4 +1,5 @@
 import { FolderFileStatus } from './FolderFileStatus'
+import { isOfflineSettings } from '../lib/offlineMode'
 import { FileList, FilePath } from './FileList'
 import { refreshFiles as refreshActiveFiles, saveFolderFiles } from '../lib/folderFiles'
 import React, { useEffect, useId, useMemo, useState, useRef } from 'react'
@@ -1358,7 +1359,7 @@ export function Sidebar() {
   // Offline Mode (local Ollama model) has no internet access to Vercel/Railway's
   // cloud APIs by design — rather than let those panels spin/error against a
   // network that isn't there, disable them proactively with a clear message.
-  const offlineModeActive = !!settings?.ollama_enabled
+  const offlineModeActive = isOfflineSettings(settings)
   useDeployActivity(!offlineModeActive)
   const CLOUD_ONLY_TABS: TabId[] = ['vercel', 'aws', 'railway']
   // Same is_hosted signal that already gates Import Folder (session file

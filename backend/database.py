@@ -1500,6 +1500,9 @@ def set_setting(key: str, value: str):
             (key, value),
         )
         conn.commit()
+    from services.offline.offline_flag import OFFLINE_KEYS, sync_offline_flag
+    if key in OFFLINE_KEYS:
+        sync_offline_flag()
 
 
 def set_user_api_key(user_id: str, key_type: str, encrypted_value: str):

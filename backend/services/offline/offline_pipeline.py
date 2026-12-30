@@ -24,6 +24,7 @@ from .offline_client import (
     ollama_chat_stream,
     OfflineModelError,
     get_offline_config,
+    require_local,
     _strip_think,
 )
 from .offline_prompts import (
@@ -32,6 +33,7 @@ from .offline_prompts import (
     build_edit_user_prompt,
     offline_system,
 )
+from .bundled_ollama import bundled_app_path, ensure_started
 from .ollama_models import tools_supported
 from .offline_tools import asks_for_new_file, run_local_tool_loop
 
@@ -264,8 +266,17 @@ async def run_offline_stream(
     understands: {"type": "chat"|"token", ...}, {"type": "done"}, {"type": "error"}.
     """
     cfg = get_offline_config()
+    if bundled_app_path():  # restart our server if it stopped
+        await asyncio.to_thread(ensure_started, cfg["base_url"])
     tool_model = tools_supported(cfg["model"])
     offline_mode = _normalize_offline_mode(mode)
+    try:
+        await asyncio.to_thread(require_local, cfg["model"], ask_server=True)
+    except OfflineModelError as e:
+        _dlog("offline_pipeline_refused", session_id=session_id, user_id=user_id, error=str(e))
+        yield _sse({"type": "error", "content": str(e)})
+        yield _sse({"type": "done"})
+        return
     target_file = None
     # Ask never takes the whole-file rewrite path (even with edit-sounding wording).
     if offline_mode != "ask" and session_files and _looks_like_edit_request(user_request):

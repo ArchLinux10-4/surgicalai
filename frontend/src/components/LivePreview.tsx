@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useEffect, useRef, Component } from 'react'
+import { useOffline } from '../lib/useOffline'
 import { SandpackProvider, SandpackPreview, useSandpack } from '@codesandbox/sandpack-react'
 import { useThemeStore } from '../stores/themeStore'
 import { Fullscreen, FullscreenExit, Refresh } from '@mui/icons-material'
@@ -147,7 +148,24 @@ const BASE_DEPS: Record<string, string> = {
 }
 
 /* ─── Component ────────────────────────────────────────────────── */
-export function LivePreview({ code, filename, modifiedCode, overrides, sessionId, fileId }: LivePreviewProps) {
+/** A preview loads packages and styles from the web. Offline, ask first. */
+export function LivePreview(props: LivePreviewProps) {
+  const offline = useOffline()
+  const [allowed, setAllowed] = useState(false)
+  if (offline && !allowed) {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-xs text-muted">
+        <span>This preview uses the internet.</span>
+        <button type="button" onClick={() => setAllowed(true)} className="rounded border border-border px-2 py-1 text-ink hover:bg-overlay">
+          Load preview
+        </button>
+      </div>
+    )
+  }
+  return <LivePreviewFrame {...props} />
+}
+
+function LivePreviewFrame({ code, filename, modifiedCode, overrides, sessionId, fileId }: LivePreviewProps) {
   const { theme } = useThemeStore()
   const [expanded, setExpanded] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
