@@ -8,6 +8,7 @@ export type ProcessApprovalEvent = {
   title: string
   summary: string
   cwd: string
+  allowAlways?: boolean
   reply: (resp: { action: string; command?: string; always?: boolean }) => void
 }
 

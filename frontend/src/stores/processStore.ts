@@ -13,6 +13,7 @@ type ApprovalSlot = {
   title: string
   summary: string
   cwd: string
+  allowAlways?: boolean
   reply: (resp: { action: string; command?: string; always?: boolean }) => void
 }
 
@@ -58,6 +59,7 @@ subscribeProcessEvents((ev) => {
       title: ev.title,
       summary: ev.summary,
       cwd: ev.cwd,
+      allowAlways: ev.allowAlways,
       reply: ev.reply,
     })
     return

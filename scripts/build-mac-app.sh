@@ -264,7 +264,7 @@ cp "$TS/LICENSE.txt" "$TS/ThirdPartyNoticeText.txt" "$BUILD/backend/vendor/types
 test -s "$BUILD/backend/vendor/typescript/lib/typescript.js"
 rm -rf "$BUILD/helper"
 mkdir -p "$BUILD/helper"
-cp "$T/repo/scripts/macos-folder-helper.py" "$T/repo/scripts/local_agent_core.py" "$BUILD/helper/"
+cp "$T/repo/scripts/macos-folder-helper.py" "$T/repo/scripts/local_agent_core.py" "$T/repo/scripts/sandbox_profile.py" "$BUILD/helper/"
 rm -rf "$BUILD/frontend-dist"
 cp -R "$T/repo/frontend/dist" "$BUILD/frontend-dist"
 cp "$T/repo/frontend/public/icon-512.png" "$BUILD/icon.png"

@@ -17,6 +17,7 @@ import httpx
 from middleware.file_validator import MAX_TEXT_FILE_BYTES
 from services.cli_approval import approval_wait_s
 from services.grok_agent_tools import (
+    _schema_process,
     TOOL_CHANGES,
     TOOL_GIT_CLI,
     TOOL_REQUEST_FILE,
@@ -41,6 +42,8 @@ TOOL_WRITE_FILE = "write_file"
 TOOL_EDIT_FILE = "edit_file"
 _OFFLINE_WRITE_TOOLS = frozenset({TOOL_WRITE_FILE, TOOL_EDIT_FILE})
 from services.offline import offline_agent_tools as agent_tools
+from services.offline import offline_sandbox
+from services.offline.offline_git import resolve_offline_git
 from services.offline.offline_client import (
     DEFAULT_KEEP_ALIVE,
     OfflineModelError,
@@ -334,6 +337,9 @@ def local_tool_instructions(
     has_files: bool = True,
     agent: bool = False,
     extra_lines: tuple = (),
+    commands: bool = False,
+    processes: bool = False,
+    git_writes: bool = False,
 ) -> str:
     m = (mode or "ask").strip().lower()
     if read_only:
@@ -374,16 +380,36 @@ def local_tool_instructions(
         )
     if repo_enabled:
         offered.append("request_repo — browse and read the open folder.")
-    if local_enabled:
+    if local_enabled and commands and m == "edit":
+        offered.append(
+            "run_local — one action on this Mac: exec a command (tests, builds, linters, "
+            "scripts), or read/list paths. No pipes, redirects, &&, or sudo. Reads run "
+            "at once; anything else waits for the user to approve it. Commands run in a "
+            "sandbox with no internet, so downloads and installs from the network fail. "
+            "Change files with write_file or edit_file."
+        )
+    elif local_enabled:
         offered.append(
             "run_local — one read-only action on this Mac: exec of ls, cat, rg, grep, find, "
             "ps, lsof, pgrep, pwd, or which; or read/list paths. No pipes, redirects, &&, or sudo. "
             "Commands that change files, install software, or use the network are refused."
         )
-    if git_enabled:
+    if git_enabled and git_writes:
+        offered.append(
+            "git_cli — one git command: status, diff, log, show, blame, ls-files, rev-parse, "
+            "or add, commit, branch, stash, switch (the user approves changes). "
+            "Push, fetch and pull are not available offline."
+        )
+    elif git_enabled:
         offered.append(
             "git_cli — one read-only git command: status, diff, log, show, blame, ls-files, "
             "rev-parse. Commits, pushes, and other mutating git actions are refused."
+        )
+    if processes:
+        offered.append(
+            "run_process — long-running commands such as a dev server: start <command>, "
+            "read <n>, input <n> <text>, stop <n>, list. Sandboxed with no internet; "
+            "start and input wait for the user to approve."
         )
     if m == "edit":
         offered.append(
@@ -1131,6 +1157,16 @@ async def run_local_tool_loop(
     request_text = next((
         m.get("content") or "" for m in reversed(messages)
         if m.get("role") == "user" and not m.get("injected")), "")
+    # Commands, processes and git writes: large models in Edit, with a way to ask.
+    runs_commands = agent and mode == "edit" and client_inbox is not None
+    commands = runs_commands and local_enabled
+    processes = git_writes = False
+    if runs_commands and repo_enabled:
+        from services.process_cli import process_agent_tools_enabled
+        # Both run from the backend, so it has to be on macOS itself (not Docker).
+        if not await asyncio.to_thread(offline_sandbox.backend_problem):
+            processes = process_agent_tools_enabled()
+            git_writes = git_enabled
     sheet_writes = mode == "edit"
     added = agent_tools.extra_tools(
         agent=agent,
@@ -1151,6 +1187,9 @@ async def run_local_tool_loop(
         read_only=read_only,
         has_files=bool(session_names) or not read_only,
         agent=agent,
+        commands=commands,
+        processes=processes,
+        git_writes=git_writes,
         extra_lines=tuple(agent_tools.instruction_lines(
             {t["function"]["name"] for t in added})),
         **extra_flags,
@@ -1176,6 +1215,17 @@ async def run_local_tool_loop(
     if read_only and not session_names:
         tools = [t for t in tools if t["function"]["name"]
                  not in (TOOL_REQUEST_FILE, TOOL_REQUEST_SEARCH)]
+    if git_writes:
+        for t in tools:
+            if t["function"]["name"] == TOOL_GIT_CLI:
+                t["function"]["description"] = (
+                    "Run one git command on the open folder: status, diff, log, show, blame, "
+                    "ls-files, rev-parse, add, commit, branch, stash or switch. No remotes.")
+    if processes:
+        schema = _schema_process()
+        schema["function"]["description"] = (
+            "Start, read, stop, list, or send input to a sandboxed terminal process.")
+        tools.append(schema)
     tools += added
     tool_name_set = {t["function"]["name"] for t in tools}
     # Tool schemas use context too, and message trimming cannot see them.
@@ -1508,14 +1558,25 @@ async def run_local_tool_loop(
                 if tag_kind == "git":
                     from services.git_cli import resolve_git_call
                     _git_done = {"note": "", "counted": False}
-                    _refusal = _offline_git_refusal(str(body or "").strip())
+                    _command = str(body or "").strip()
+                    # On a Mac every offline git command is sandboxed, reads included:
+                    # repo config can make "git diff" run a program.
+                    _sandboxed = bool(repo_root) and not await asyncio.to_thread(
+                        offline_sandbox.backend_problem)
+                    _refusal = None if _sandboxed else _offline_git_refusal(_command)
                     if _refusal:
                         context_result = _refusal
                     else:
-                        async for _git_ev in resolve_git_call(
-                            str(body or "").strip(), _EXEC_MODE, git_calls, None,
-                            user_id=user_id, dlog=dlog, session_id=session_id or "",
-                        ):
+                        _git_events = (
+                            resolve_offline_git(
+                                _command, client_inbox, root=repo_root, writes=git_writes,
+                                dlog=dlog, session_id=session_id or "",
+                            ) if _sandboxed else resolve_git_call(
+                                _command, _EXEC_MODE, git_calls, None,
+                                user_id=user_id, dlog=dlog, session_id=session_id or "",
+                            )
+                        )
+                        async for _git_ev in _git_events:
                             if _git_ev.get("type") == "git_done":
                                 _git_done = _git_ev
                             else:
@@ -1530,10 +1591,12 @@ async def run_local_tool_loop(
                     from services.local_exec import resolve_local_call
                     _local_done = {"note": "", "counted": False}
                     async for _local_ev in resolve_local_call(
-                        str(body or ""), _EXEC_MODE, local_calls, None,
+                        str(body or ""), "edit" if commands else _EXEC_MODE, local_calls,
+                        client_inbox if commands else None,
                         user_id=user_id, dlog=dlog, session_id=session_id or "",
                         root=repo_root,
                         force_enabled=True,
+                        offline=True,
                     ):
                         if _local_ev.get("type") == "local_done":
                             _local_done = _local_ev
@@ -1545,6 +1608,19 @@ async def run_local_tool_loop(
                     if _local_done.get("counted"):
                         local_calls += 1
                     context_result = _local_done.get("note") or ""
+                elif tag_kind == "process":
+                    from services.process_cli import resolve_process_call
+                    _proc_done = {"note": ""}
+                    async for _proc_ev in resolve_process_call(
+                        str(body or ""), "edit", 0, client_inbox,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "",
+                        root=repo_root, sandbox=offline_sandbox.wrap_process,
+                    ):
+                        if _proc_ev.get("type") == "process_done":
+                            _proc_done = _proc_ev
+                        else:
+                            yield _sse(_proc_ev)
+                    context_result = _proc_done.get("note") or ""
                 elif tag_kind == "resolve_change":
                     from services.change_resolve import run_tool_call
                     context_result, _resolved = run_tool_call(session_id or "", body, _log_tool)

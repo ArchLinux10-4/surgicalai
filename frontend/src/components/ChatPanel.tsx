@@ -2539,6 +2539,7 @@ export function ChatPanel() {
           target: meta?.target,
           summary: meta?.summary,
           cwd: meta?.cwd,
+          allowAlways: meta?.allowAlways,
         })
       },
       (phase) => { setStreamPhase(phaseRank(phase)) },

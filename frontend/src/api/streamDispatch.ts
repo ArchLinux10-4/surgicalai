@@ -195,6 +195,7 @@ export function dispatchStreamChunk(chunk: StreamEvent, h: StreamHandlers) {
       }, {
         level: chunk.level, title: chunk.title, target: chunk.target,
         summary: chunk.summary, action: chunk.action, path: chunk.path, cwd: chunk.cwd,
+        allowAlways: chunk.allow_always !== false,
       })
       return
     case 'process_update':
@@ -214,6 +215,7 @@ export function dispatchStreamChunk(chunk: StreamEvent, h: StreamHandlers) {
         title: String(chunk.title ?? 'Process'),
         summary: String(chunk.summary ?? ''),
         cwd: String(chunk.cwd ?? ''),
+        allowAlways: chunk.allow_always !== false,
         reply: (resp) => {
           const sender = send()
           if (!sender) return

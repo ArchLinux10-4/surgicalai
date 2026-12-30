@@ -206,10 +206,11 @@ def _drain(pipe, box, ceiling):
             pass
 
 
-def run_exec(argv, cwd="", timeout_s=None):
+def run_exec(argv, cwd="", timeout_s=None, extra_env=None, checked=False):
+    """``checked`` means the caller already applied deny_reason to the unwrapped argv."""
     if not isinstance(argv, list) or not argv or not all(isinstance(part, str) for part in argv):
         return {"error": "argv must be a list of strings", "status": 400}
-    reason = deny_reason(argv)
+    reason = "" if checked else deny_reason(argv)
     if reason:
         return {"error": reason, "status": 403}
     work = cwd or os.getcwd()
@@ -221,7 +222,7 @@ def run_exec(argv, cwd="", timeout_s=None):
         proc = subprocess.Popen(
             argv,
             cwd=work,
-            env=child_env(),
+            env={**child_env(), **(extra_env or {})},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

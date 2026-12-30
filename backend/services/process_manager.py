@@ -447,6 +447,7 @@ def start(
     root: str = "",
     *,
     extra_env: dict[str, str] | None = None,
+    label: str = "",
 ) -> dict:
     """Spawn argv in a PTY. Returns the DB row dict or raises ValueError."""
     if not argv:
@@ -457,7 +458,7 @@ def start(
     if _count_running(session_id) >= MAX_RUNNING_PER_SESSION:
         raise ValueError(f"At most {MAX_RUNNING_PER_SESSION} processes per chat.")
     seq_no = _next_seq_no(session_id)
-    command = " ".join(argv)
+    command = label or " ".join(argv)
     display_name = (name or command).strip()
     if len(display_name) > 120:
         display_name = display_name[:117] + "..."

@@ -688,6 +688,8 @@ def test_loop_runs_git_and_local_read_only(monkeypatch):
     monkeypatch.setattr("services.git_cli.git_agent_tools_enabled", lambda: True)
     monkeypatch.setattr("services.git_cli.resolve_git_call", _fake_git)
     monkeypatch.setattr("services.local_exec.resolve_local_call", _fake_local)
+    monkeypatch.setattr(  # as in Docker: no sandbox in the backend
+        "services.offline.offline_sandbox.backend_problem", lambda: "not macOS")
     monkeypatch.setattr(
         "services.grok_ask_plan_native._dispatch_context_request",
         lambda *a, **k: "skip",

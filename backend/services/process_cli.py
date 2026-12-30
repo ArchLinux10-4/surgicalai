@@ -30,6 +30,8 @@ NO_INBOX_NOTE = (
     "This action needs approval, and this chat has no live connection to ask. "
     "Ask the user to retry from the app."
 )
+SANDBOX_LABEL = "sandboxed: "
+UNSANDBOXED_INPUT_NOTE = "Offline mode can only send input to processes it started."
 HOSTED_OFF_NOTE = "Agent processes are not available on hosted deployments."
 DISABLED_NOTE = "Agent processes are turned off in Settings."
 
@@ -401,7 +403,12 @@ async def resolve_process_call(
     session_id: str = "",
     root: str = "",
     timeout: float | None = None,
+    sandbox=None,
 ) -> AsyncIterator[dict]:
+    """``sandbox(argv, root) -> (argv, extra_env)`` is set by offline replies.
+
+    It also turns off saved "always allow" rules.
+    """
     if not process_agent_tools_enabled():
         yield {
             "type": "process_done",
@@ -411,8 +418,12 @@ async def resolve_process_call(
             "waited_s": 0,
         }
         return
-    rules = load_allowlist(user_id)
+    rules = [] if sandbox else load_allowlist(user_id)
     state = begin_process_call(body, mode, calls_so_far, root, rules)
+    if sandbox and state["action"] == "input" and state["needs_approval"]:
+        target = pm.get_process_by_seq(session_id, int(state["seq"]))
+        if not str((target or {}).get("command") or "").startswith(SANDBOX_LABEL):
+            state.update(needs_approval=False, note=UNSANDBOXED_INPUT_NOTE)
     if state["needs_approval"] and client_inbox is None:
         yield {
             "type": "process_done",
@@ -443,6 +454,7 @@ async def resolve_process_call(
             "title": state.get("title") or "",
             "summary": state.get("summary") or "",
             "cwd": state.get("cwd") or "",
+            **({"allow_always": False} if sandbox else {}),
         }
         started = time.perf_counter()
         state = await _after_decision(state, client_inbox, timeout, root, rules)
@@ -502,16 +514,22 @@ async def resolve_process_call(
         counted = True
     elif action == "start":
         try:
+            argv, spawn = state.get("argv") or [], {}
+            if sandbox:
+                label = SANDBOX_LABEL + (state.get("command") or "")
+                argv, env = await asyncio.to_thread(sandbox, argv, root)
+                spawn = {"extra_env": env, "label": label}
             row = await asyncio.to_thread(
                 pm.start,
                 session_id,
                 user_id,
-                state.get("argv") or [],
+                argv,
                 state.get("cwd") or root,
                 state.get("name") or "",
                 root,
+                **spawn,
             )
-            if state.get("always"):
+            if state.get("always") and not sandbox:
                 _remember_always(state, user_id, rules)
             if state.get("until_exit"):
                 limit = float(state.get("timeout_s") or UNTIL_EXIT_DEFAULT_S)

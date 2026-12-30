@@ -112,7 +112,7 @@ export type SmartStreamHandlers = {
   onLocalApproval?: (
     command: string,
     reply: (resp: { action: 'approve' | 'reject' | 'edit'; command?: string; always?: boolean }) => boolean,
-    meta?: { level?: string; title?: string; target?: string; summary?: string; action?: string; path?: string; cwd?: string },
+    meta?: { level?: string; title?: string; target?: string; summary?: string; action?: string; path?: string; cwd?: string; allowAlways?: boolean },
   ) => void
   onPhase?: (phase: string) => void
   onQaNote?: (note: any) => void
