@@ -84,7 +84,24 @@ jobs:
             tests/test_chat_compaction_structural_fix.py \
             tests/test_user_memory.py \
             tests/test_offline_data_local.py \
-            tests/test_offline_credit_probe.py
+            tests/test_offline_credit_probe.py \
+            tests/test_offline_egress.py \
+            tests/test_offline_parallel_tools.py \
+            tests/test_offline_read_tools.py \
+            tests/test_offline_agent_tools.py \
+            tests/test_offline_commands.py \
+            tests/test_sandbox_profile.py \
+            tests/test_online_unchanged.py \
+            tests/test_bundled_ollama.py \
+            tests/test_browser_agent_actions.py \
+            tests/test_browser_agent_format.py \
+            tests/test_browser_agent_grammar.py \
+            tests/test_browser_agent_policy.py \
+            tests/test_browser_agent_runner.py \
+            tests/test_browser_agent_snapshot.py \
+            tests/test_browser_agent_spec.py \
+            tests/test_browser_agent_wiring.py \
+            tests/test_app_capture.py
   offline-ui:
     runs-on: ubuntu-latest
     timeout-minutes: 5
