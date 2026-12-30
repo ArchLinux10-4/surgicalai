@@ -37,7 +37,7 @@ from .offline_prompts import (
 )
 from .bundled_ollama import bundled_app_path, ensure_started
 from .ollama_models import tools_supported
-from .offline_tools import asks_for_new_file, run_local_tool_loop
+from .offline_tools import run_local_tool_loop
 
 try:
     from services.pipeline import _dlog
@@ -102,21 +102,6 @@ def _looks_like_edit_request(user_request: str) -> bool:
     )
     lowered = user_request.lower()
     return any(cue in lowered for cue in edit_cues)
-
-
-def _is_not_a_rewrite(user_request: str, session_id: str) -> bool:
-    """A request the tool loop handles even though a file is attached."""
-    from services.diagram_intent import is_diagram_only
-    from services.edit_intent import is_change_command
-    if is_diagram_only(user_request):
-        return True
-    if not is_change_command(user_request):
-        return False
-    try:
-        from services.change_ledger import session_has_cards
-        return session_has_cards(session_id)
-    except Exception:
-        return False
 
 
 def _add_change_ledger(messages: list, session_id: str) -> None:
@@ -283,14 +268,11 @@ async def run_offline_stream(
         return
     target_file = None
     # Ask never takes the whole-file rewrite path (even with edit-sounding wording).
-    if offline_mode != "ask" and session_files and _looks_like_edit_request(user_request):
+    # Models with write tools always use the tool loop, so changes arrive as
+    # proposals to review. The rewrite path below saves without review.
+    if (offline_mode != "ask" and not tool_model and session_files
+            and _looks_like_edit_request(user_request)):
         target_file = _pick_target_file(session_files, user_request)
-    if tool_model and asks_for_new_file(user_request):
-        target_file = None
-    # "save the changes" and "draw a diagram of the update flow" contain edit
-    # words but must not rewrite a file.
-    if target_file and tool_model and _is_not_a_rewrite(user_request, session_id):
-        target_file = None
 
     try:
         if target_file:

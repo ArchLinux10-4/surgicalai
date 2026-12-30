@@ -46,15 +46,27 @@ from services.offline.offline_client import (
     effective_num_ctx,
     get_offline_config,
     is_thinking,
+    request_timeout_s,
     offline_think_level,
     ollama_connect_url,
     ollama_request_options,
     protect_system_prompt,
 )
-from services.offline.ollama_models import sampling_options, tools_supported
+from services.offline.ollama_models import (
+    bare_model_name,
+    lookup,
+    sampling_options,
+    tools_supported,
+)
 
 MAX_ROUNDS = 12
 DEADLINE_S = 600
+# Agent work on the large local models takes more rounds, each one slow.
+LARGE_MAX_ROUNDS = 30
+LARGE_DEADLINE_S = 1800
+NO_ANSWER_TEXT = (
+    "The local model returned no answer text. Try again, or lower the Thinking setting."
+)
 MAX_NEW_FILES = 10
 CTX_GUARD = 0.75
 # Same call with the same arguments this many times ends tool use for the turn.
@@ -413,6 +425,14 @@ def merge_system_messages(messages: list) -> list:
     return merged + rest
 
 
+def _replayed(entry: dict, m: dict) -> dict:
+    """Keep what the model needs on the next round: its reasoning and images."""
+    for key in ("thinking", "images"):
+        if m.get(key):
+            entry[key] = m[key]
+    return entry
+
+
 def to_ollama_messages(messages: list) -> list:
     id_to_name: dict[str, str] = {}
     out = []
@@ -439,7 +459,7 @@ def to_ollama_messages(messages: list) -> list:
                 ocalls.append({"function": {"name": name, "arguments": args_obj}})
             if ocalls:
                 entry["tool_calls"] = ocalls
-            out.append(entry)
+            out.append(_replayed(entry, m))
             continue
         if role == "tool":
             cid = m.get("tool_call_id") or ""
@@ -450,7 +470,7 @@ def to_ollama_messages(messages: list) -> list:
             })
             continue
         if role in ("system", "user", "assistant"):
-            out.append({"role": role, "content": m.get("content") or ""})
+            out.append(_replayed({"role": role, "content": m.get("content") or ""}, m))
     return out
 
 
@@ -465,6 +485,8 @@ def ollama_stream_chunks(payload: dict, base_url: str, timeout: float = 180) -> 
             if getattr(resp, "is_error", False):
                 resp.read()  # the error text below needs the body of a streamed reply
             resp.raise_for_status()
+            call_count = 0
+            stream_id = uuid.uuid4().hex[:8]
             for line in resp.iter_lines():
                 if not line:
                     continue
@@ -479,13 +501,14 @@ def ollama_stream_chunks(payload: dict, base_url: str, timeout: float = 180) -> 
                 content = msg.get("content") or ""
                 thinking = msg.get("thinking") or ""
                 tool_calls = []
-                for n, tc in enumerate(msg.get("tool_calls") or []):
+                for tc in msg.get("tool_calls") or []:
                     fn = tc.get("function") or {}
                     args = fn.get("arguments") or {}
+                    index, call_count = call_count, call_count + 1
                     tool_calls.append(
                         ns(
-                            index=n,
-                            id=f"call_{n}",
+                            index=index,
+                            id=tc.get("id") or f"call_{stream_id}_{index}",
                             function=ns(
                                 name=fn.get("name", ""),
                                 arguments=json.dumps(args),
@@ -528,6 +551,12 @@ def _answer_if_content_empty(content: str, thinking: str) -> str:
     if (content or "").strip():
         return ""
     return (thinking or "").strip()
+
+
+def _thinking_may_be_the_answer(model: str) -> bool:
+    """Only for models without thinking levels: their empty replies misroute the
+    answer into thinking. A model that thinks on purpose would show its notes."""
+    return offline_think_level(model) is None
 
 
 def _tool_text_nudge(text: str, tool_names: set[str]) -> bool:
@@ -989,7 +1018,9 @@ async def _plain_ollama_answer(
     }
     round_text = ""
     thinking_text = ""
-    async for chunk in aiter_sync(ollama_stream_chunks(payload, base_url)):
+    async for chunk in aiter_sync(ollama_stream_chunks(
+        payload, base_url, timeout=request_timeout_s(model),
+    )):
         delta = chunk.choices[0].delta
         rc = getattr(delta, "reasoning_content", None)
         if rc:
@@ -998,11 +1029,11 @@ async def _plain_ollama_answer(
             round_text += delta.content
             yield _sse({"type": "token", "content": delta.content})
     if not round_text.strip():
-        fallback = _answer_if_content_empty(round_text, thinking_text)
-        yield _sse({
-            "type": "token",
-            "content": fallback or "The local model returned no text.",
-        })
+        if _thinking_may_be_the_answer(model):
+            fallback = _answer_if_content_empty(round_text, thinking_text)
+            yield _sse({"type": "token", "content": fallback or "The local model returned no text."})
+        else:
+            yield _sse({"type": "token", "content": NO_ANSWER_TEXT})
 
 
 async def run_local_tool_loop(
@@ -1093,11 +1124,12 @@ async def run_local_tool_loop(
     )
     tool_name_set = {t["function"]["name"] for t in tools}
     # Tool schemas use context too, and message trimming cannot see them.
-    reserve_chars = sum(
-        len(json.dumps(t)) for t in tools
-        if t["function"]["name"] in (
-            TOOL_REQUEST_PLANS, TOOL_SHOW_DIAGRAM, TOOL_RESOLVE_CHANGE, TOOL_CHANGES)
-    )
+    reserve_chars = sum(len(json.dumps(t)) for t in tools)
+    entry = lookup(bare_model_name(model))
+    large = bool(entry and entry.large)
+    max_rounds = LARGE_MAX_ROUNDS if large else MAX_ROUNDS
+    deadline_s = LARGE_DEADLINE_S if large else DEADLINE_S
+    timeout_s = request_timeout_s(model)
 
     from services.tool_activity import ToolTracker
 
@@ -1136,9 +1168,10 @@ async def run_local_tool_loop(
 
     try:
         # Time spent on an approval card does not count against the deadline.
-        while tool_round < MAX_ROUNDS and (
+        said_something = False
+        while tool_round < max_rounds and (
             time.time() - t0 - (approval_wait_s(client_inbox) - wait_at_start)
-        ) < DEADLINE_S:
+        ) < deadline_s:
             drop_tools = False
             if tool_round > 0:
                 yield _sse({"type": "progress", "content": f"Continuing… round {tool_round + 1}"})
@@ -1166,7 +1199,9 @@ async def run_local_tool_loop(
             last_chunk = None
 
             try:
-                async for chunk in aiter_sync(ollama_stream_chunks(payload, base_url)):
+                async for chunk in aiter_sync(ollama_stream_chunks(
+                    payload, base_url, timeout=timeout_s,
+                )):
                     last_chunk = chunk
                     if getattr(chunk, "prompt_eval_count", None) is not None:
                         prompt_eval = int(chunk.prompt_eval_count or 0)
@@ -1177,7 +1212,11 @@ async def run_local_tool_loop(
                         thinking_text += rc
                         yield _sse({"type": "thinking", "content": rc})
                     if getattr(delta, "content", None):
+                        if not round_text and said_something:
+                            # Notes between tool calls stay separate paragraphs.
+                            yield _sse({"type": "token", "content": "\n\n"})
                         round_text += delta.content
+                        said_something = True
                         yield _sse({"type": "token", "content": delta.content})
                     tc_delta = getattr(delta, "tool_calls", None)
                     if tc_delta:
@@ -1223,18 +1262,23 @@ async def run_local_tool_loop(
                     messages.append({"role": "assistant", "content": round_text})
                     messages.append({
                         "role": "user",
+                        "injected": True,
                         "content": "Call the tool through the tool interface. Do not write it as text.",
                     })
                     tool_round += 1
                     continue
-                fallback = _answer_if_content_empty(round_text, thinking_text)
+                may_use_thinking = _thinking_may_be_the_answer(model)
+                fallback = (
+                    _answer_if_content_empty(round_text, thinking_text) if may_use_thinking else "")
                 if fallback:
                     round_text = fallback
                     yield _sse({"type": "token", "content": fallback})
                 elif not round_text.strip() and not diagrams:
                     yield _sse({
                         "type": "token",
-                        "content": "The local model returned no text.",
+                        "content": (
+                            "The local model returned no text." if may_use_thinking
+                            else NO_ANSWER_TEXT),
                     })
                 final_text = round_text.strip()
                 break
@@ -1255,50 +1299,71 @@ async def run_local_tool_loop(
                     turn=tool_round,
                     tool_names=[c.get("name") for c in calls if c["id"] in _rejected],
                 )
-            # Offline write/edit tools are handled here (not in cloud translate).
-            _write_calls = [
-                c for c in _offered if c.get("name") in _OFFLINE_WRITE_TOOLS
-            ]
-            _rest = [
-                c for c in _offered if c.get("name") not in _OFFLINE_WRITE_TOOLS
-            ]
-            translated = translate_tool_calls(
-                _rest, dlog=dlog, session_id=session_id, user_id=user_id,
-            )
-            translated.results_by_id.update(_rejected)
-            for fence in translated.diagram_fences:
-                diagrams.append(fence)
-                yield _sse({"type": "token", "content": "\n\n" + fence + "\n\n"})
-            for c in _write_calls:
+            results_by_id = dict(_rejected)
+            # One call at a time, in the order the model made them: the shared
+            # translator only dispatches the first read request of a batch.
+            for c in _offered:
                 cid = c.get("id") or ""
                 name = c.get("name") or ""
-                args = _call_args(c)
-                if name == TOOL_WRITE_FILE:
-                    msg = _handle_write_file_call(
-                        args,
-                        mode=mode,
-                        file_content_lookup=file_content_lookup,
-                        session_files=session_files or [],
-                        session_names=session_names,
-                        repo_root=repo_root,
-                        new_file_proposals=new_file_proposals,
-                        changes_by_file=changes_by_file,
-                    )
-                else:
-                    msg = _handle_edit_file_call(
-                        args,
-                        mode=mode,
-                        file_content_lookup=file_content_lookup,
-                        session_files=session_files or [],
-                        repo_root=repo_root,
-                        changes_by_file=changes_by_file,
-                    )
-                if cid:
-                    translated.results_by_id[cid] = msg
+                if name in _OFFLINE_WRITE_TOOLS:
+                    args = _call_args(c)
+                    if name == TOOL_WRITE_FILE:
+                        msg = _handle_write_file_call(
+                            args,
+                            mode=mode,
+                            file_content_lookup=file_content_lookup,
+                            session_files=session_files or [],
+                            session_names=session_names,
+                            repo_root=repo_root,
+                            new_file_proposals=new_file_proposals,
+                            changes_by_file=changes_by_file,
+                        )
+                    else:
+                        msg = _handle_edit_file_call(
+                            args,
+                            mode=mode,
+                            file_content_lookup=file_content_lookup,
+                            session_files=session_files or [],
+                            repo_root=repo_root,
+                            changes_by_file=changes_by_file,
+                        )
+                    results_by_id[cid] = msg
+                    continue
 
-            context_result = None
-            _tool_open = None
-            if translated.context_request is not None:
+                translated = translate_tool_calls(
+                    [c], dlog=dlog, session_id=session_id, user_id=user_id,
+                )
+                results_by_id.update(translated.results_by_id)
+                for fence in translated.diagram_fences:
+                    diagrams.append(fence)
+                    yield _sse({"type": "token", "content": "\n\n" + fence + "\n\n"})
+
+                for raw_nf in translated.new_file_json_strings:
+                    try:
+                        args = json.loads(raw_nf)
+                    except json.JSONDecodeError:
+                        args = {}
+                    err = _validate_new_file(
+                        args,
+                        session_filenames=session_names,
+                        proposals=new_file_proposals,
+                        mode=mode,
+                    )
+                    if err:
+                        results_by_id[cid] = err
+                        continue
+                    fname = (args.get("filename") or "").strip()
+                    session_names.add(fname.lower())
+                    new_file_proposals.append({
+                        "filename": fname,
+                        "language": _lang_for_filename(fname),
+                        "summary": (args.get("summary") or "").strip(),
+                        "content": args.get("content") or "",
+                    })
+
+                if translated.context_request is None:
+                    continue
+                context_result = None
                 tag_kind, body = translated.context_request
                 _tool_open = _tracker.start(tag_kind, body, turn=tool_round)
                 if _tool_open:
@@ -1391,31 +1456,7 @@ async def run_local_tool_loop(
                     _end = _tracker.end(context_result or "")
                     if _end:
                         yield _sse(_end)
-
-            for raw_nf in translated.new_file_json_strings:
-                try:
-                    args = json.loads(raw_nf)
-                except json.JSONDecodeError:
-                    args = {}
-                err = _validate_new_file(
-                    args,
-                    session_filenames=session_names,
-                    proposals=new_file_proposals,
-                    mode=mode,
-                )
-                if err:
-                    for c in calls:
-                        if c.get("name") == TOOL_WRITE_NEW_FILE:
-                            translated.results_by_id[c["id"]] = err
-                    continue
-                fname = (args.get("filename") or "").strip()
-                session_names.add(fname.lower())
-                new_file_proposals.append({
-                    "filename": fname,
-                    "language": _lang_for_filename(fname),
-                    "summary": (args.get("summary") or "").strip(),
-                    "content": args.get("content") or "",
-                })
+                results_by_id[cid] = context_result or ""
 
             _log(
                 "local_tool_round_done",
@@ -1430,13 +1471,13 @@ async def run_local_tool_loop(
             followup = build_native_followup_messages(
                 round_text,
                 calls,
-                translated.results_by_id,
-                context_call_id=translated.context_call_id,
-                context_result=context_result,
+                results_by_id,
                 dlog=dlog,
                 session_id=session_id,
                 user_id=user_id,
             )
+            if thinking_text:
+                followup[0]["thinking"] = thinking_text
             messages.extend(followup)
             tool_round += 1
 
@@ -1458,6 +1499,7 @@ async def run_local_tool_loop(
                 tools = []
                 messages.append({
                     "role": "user",
+                    "injected": True,
                     "content": "The conversation is almost out of room. Answer now with what you have read.",
                 })
 

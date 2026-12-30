@@ -50,6 +50,7 @@ DEFAULT_NUM_CTX = 16384          # explicit — never rely on Ollama's 2048 defa
 DEFAULT_KEEP_ALIVE = "30m"
 CONNECT_TIMEOUT_S = 10
 REQUEST_TIMEOUT_S = 180          # hard ceiling; Ollama has no server-side timeout
+LARGE_REQUEST_TIMEOUT_S = 600
 MAX_RETRIES = 1                  # one retry on hang/timeout, then surface an error
 
 # Leaked chat-template / instruction-echo artifacts seen in quantized builds.
@@ -258,6 +259,8 @@ def ollama_request_options(
 
 
 _TRUNC_NOTE = "\n... [truncated to fit context]"
+# Rough context cost of one attached image, in characters (about 1,500 tokens).
+_IMAGE_CHARS = 6000
 _SYSTEM_FLOOR_CHARS = 4000
 _TOOL_RESULT_FLOOR_CHARS = 1200
 
@@ -290,7 +293,13 @@ def protect_system_prompt(messages: list, num_ctx: int, *, reserve_chars: int = 
     budget = max(512, int(ctx * 4 * 0.75) - max(0, reserve_chars))
 
     def size(m: dict) -> int:
-        return len(str(m.get("content") or ""))
+        calls = m.get("tool_calls")
+        return (
+            len(str(m.get("content") or ""))
+            + len(str(m.get("thinking") or ""))
+            + (len(str(calls)) if calls else 0)
+            + _IMAGE_CHARS * len(m.get("images") or [])
+        )
 
     def total() -> int:
         return sum(size(m) for m in msgs)
@@ -299,18 +308,33 @@ def protect_system_prompt(messages: list, num_ctx: int, *, reserve_chars: int = 
         return msgs
 
     has_system = msgs[0].get("role") == "system"
+    def is_request(m: dict) -> bool:
+        # Notes and images this app adds use the user role but are not the request.
+        return m.get("role") == "user" and not m.get("injected")
+
     anchor = max(
-        (i for i, m in enumerate(msgs) if m.get("role") == "user"),
+        (i for i, m in enumerate(msgs) if is_request(m)),
         default=len(msgs) - 1,
     )
 
     start = 1 if has_system else 0
     while total() > budget and start < anchor:
         end = start + 1
-        while end < anchor and msgs[end].get("role") != "user":
+        while end < anchor and not is_request(msgs[end]):
             end += 1
         del msgs[start:end]
         anchor -= end - start
+
+    # Earlier reasoning and images go before any result of this turn is cut.
+    for i in range(len(msgs) - 2):
+        if total() <= budget:
+            return msgs
+        msgs[i].pop("thinking", None)
+    for i in [n for n, m in enumerate(msgs) if m.get("images") and n != anchor][:-1]:
+        if total() <= budget:
+            return msgs
+        msgs[i].pop("images", None)
+        msgs[i]["content"] = f"{msgs[i].get('content') or ''}\n[Image removed to fit context.]"
 
     tool_idx = [i for i in range(anchor + 1, len(msgs)) if msgs[i].get("role") == "tool"]
     for i in tool_idx[:-1]:
@@ -420,6 +444,12 @@ def _size_aware_num_predict(input_chars: int) -> int:
     return min(est_tokens + 1024, 8192)
 
 
+def request_timeout_s(model: str) -> int:
+    """Seconds to wait for output. Large models load and read slowly."""
+    entry = lookup(bare_model_name(model))
+    return LARGE_REQUEST_TIMEOUT_S if entry and entry.large else REQUEST_TIMEOUT_S
+
+
 def _background_options(model: str, temperature: float, num_predict: int) -> dict:
     """Rewrite, plain chat and summary calls keep temperature-only sampling:
     the catalog recipe has a presence penalty that would hurt code fidelity.
@@ -461,7 +491,7 @@ async def ollama_chat_once(
         t0 = time.time()
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(REQUEST_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
+                timeout=httpx.Timeout(request_timeout_s(cfg["model"]), connect=CONNECT_TIMEOUT_S)
             ) as client:
                 resp = await client.post(f"{cfg['base_url']}/api/chat", json=payload)
                 resp.raise_for_status()
@@ -526,7 +556,7 @@ async def ollama_chat_stream(
 
     try:
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(REQUEST_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
+            timeout=httpx.Timeout(request_timeout_s(cfg["model"]), connect=CONNECT_TIMEOUT_S)
         ) as client:
             async with client.stream("POST", f"{cfg['base_url']}/api/chat", json=payload) as resp:
                 resp.raise_for_status()
@@ -585,7 +615,7 @@ async def iter_ollama_chat_chunks(messages: list, model: str) -> AsyncIterator[d
 
     try:
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(REQUEST_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
+            timeout=httpx.Timeout(request_timeout_s(model), connect=CONNECT_TIMEOUT_S)
         ) as client:
             async with client.stream("POST", f"{base_url}/api/chat", json=payload) as resp:
                 resp.raise_for_status()
