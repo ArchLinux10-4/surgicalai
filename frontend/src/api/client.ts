@@ -449,6 +449,10 @@ export const api = {
           tools: boolean
           size_gb: number
           installed: boolean
+          aliases?: string[]
+          max_ctx?: number
+          ctx_min?: number
+          ctx_safe_max?: number
         }[]
       }>(`/settings/ollama/catalog?base_url=${encodeURIComponent(baseUrl)}`),
     ollamaPull: async (

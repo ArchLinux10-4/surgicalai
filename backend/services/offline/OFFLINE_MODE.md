@@ -69,6 +69,36 @@ Settings → Models tab. Offline is on when `ollama_enabled` is on or the
 selected model id starts with `ollama:`. A saved cloud key does not switch
 the turn back to that cloud.
 
+## Context window (large models)
+This picker is for the native Mac app and a local checkout. Hosted
+Railway + Vercel deployments do not run Ollama and reject the setting.
+
+Muse Glimmer 1.5 supports up to 1,048,576 tokens. Settings → Models shows a
+Context window picker for that model. Leaving the setting unset keeps the
+32,768-token catalog default used for agent work. A chosen value is clamped
+to 32,768–1,048,576.
+
+The comfort cap is a RAM heuristic, not a hard memory limit (measured on an
+M5 Max 48 GB, oMLX 0.8.9, 4-bit, drafter off: 21 tok/s / 17.1 GB at 32k,
+19.9 tok/s / 18.0 GB at 64k, 18.6 tok/s / 19.6 GB at 128k):
+
+| This Mac | Comfort cap |
+|---|---|
+| 32 GB or less | 65,536 |
+| 48 GB or less | 262,144 |
+| 64 GB or less | 524,288 |
+| more, or RAM unknown | 1,048,576 |
+
+A value above the comfort cap needs the "Use anyway" confirmation in Settings
+and `offline_context_window_confirmed` on save. The choice is stored as
+`offline_context_window` (0 means the default) and applies only to models with a
+documented ceiling, so it never enlarges another model's window. Qwen3.8 27B and Qwen4 35B-A3B keep
+the fixed 32,768 default until their ceilings are documented the same way.
+
+DFlash-2 speculative decoding needs no setting. The Ollama tag
+`muse-glimmer-1.5:30b-q4_K` already bundles Meta's DFlash-2 draft model, and
+Ollama runs it automatically.
+
 ## Tool levels
 
 | Level | Models | Tools |

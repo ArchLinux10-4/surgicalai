@@ -35,6 +35,7 @@ from .ollama_models import (
     always_samples,
     bare_model_name,
     catalog_num_ctx,
+    ctx_bounds,
     host_ram_gb,
     lookup,
     model_supports_think,
@@ -182,9 +183,24 @@ def effective_num_ctx(model: str) -> int:
     pinned = catalog_num_ctx(model)
     ctx = pinned if pinned and setting == DEFAULT_NUM_CTX else setting
     ram = host_ram_gb()
+    # The Settings picker has its own key so a large window chosen for one
+    # model never reaches a model without a documented ceiling.
+    bounds = ctx_bounds(model, ram)
+    picked = _picked_context_window() if bounds else 0
+    if picked:
+        lo, _safe, hard = bounds
+        return max(lo, min(picked, hard))
     if ram is not None and ram <= _SMALL_RAM_GB:
         return min(ctx, _SMALL_RAM_MAX_CTX)
     return ctx
+
+
+def _picked_context_window() -> int:
+    """Tokens chosen in Settings, or 0 for the default."""
+    try:
+        return max(0, int(get_setting("offline_context_window", "0") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def require_local(model: str, *, ask_server: bool = False) -> None:

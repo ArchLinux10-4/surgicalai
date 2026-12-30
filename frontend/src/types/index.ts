@@ -269,6 +269,7 @@ export interface AppSettings {
   is_hosted?: boolean
   reasoning_effort?: string
   offline_thinking?: string
+  offline_context_window?: number
   context_budgets?: Record<string, number>
 }
 
