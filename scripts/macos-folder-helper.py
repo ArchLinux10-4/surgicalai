@@ -11,6 +11,7 @@ Keep the AppleScript in sync with backend/services/folder_picker.py.
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import os
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -92,6 +94,40 @@ def run_sandboxed(body):
             extra_env=sandbox_profile.sandbox_env({}, temp), checked=True)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
+
+
+# A helper keeps running for days, so an update or git pull would otherwise leave
+# old code serving requests. It restarts itself when its own files change.
+_SOURCES = [os.path.join(_HERE, n) for n in (
+    "macos-folder-helper.py", "local_agent_core.py", "sandbox_profile.py")]
+_busy_lock = threading.Lock()
+_busy = 0
+
+
+def source_stamp():
+    """Hash of the helper's files, or "" while any is missing or half written."""
+    digest = hashlib.sha256()
+    try:
+        for path in _SOURCES:
+            with open(path, "rb") as handle:
+                data = handle.read()
+            compile(data, path, "exec")
+            digest.update(data)
+    except (OSError, SyntaxError, ValueError):
+        return ""
+    return digest.hexdigest()
+
+
+def _restart_if_changed(started_with, interval):
+    while True:
+        time.sleep(interval)
+        now = source_stamp()
+        if not now or now == started_with:
+            continue
+        with _busy_lock:  # never in the middle of a command or dialog
+            if _busy == 0:
+                print("SurgicalAI folder helper changed on disk, restarting", flush=True)
+                os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
 def token_path():
@@ -243,6 +279,16 @@ class PickerHandler(BaseHTTPRequestHandler):
         self._send(200, payload)
 
     def do_POST(self):
+        global _busy
+        with _busy_lock:
+            _busy += 1
+        try:
+            self._route_post()
+        finally:
+            with _busy_lock:
+                _busy -= 1
+
+    def _route_post(self):
         path = self.path.split("?", 1)[0]
         if path == "/pick":
             self._post_pick()
@@ -327,6 +373,11 @@ def serve(port=None):
     chosen = int(port if port is not None else os.environ.get("SURGICALAI_PICKER_PORT", PICKER_PORT))
     server = ThreadingHTTPServer(("127.0.0.1", chosen), PickerHandler)
     print("SurgicalAI folder helper listening on 127.0.0.1:%s" % server.server_address[1], flush=True)
+    threading.Thread(
+        target=_restart_if_changed,
+        args=(source_stamp(), float(os.environ.get("SURGICALAI_HELPER_WATCH_S") or 5)),
+        daemon=True,
+    ).start()
     server.serve_forever()
 
 
