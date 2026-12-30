@@ -1,4 +1,4 @@
-# Offline Mode (Qwen2.5-Coder:7b via Ollama)
+# Offline Mode (local models via Ollama)
 
 ## Why this is a separate codebase
 This package (`backend/services/offline/`) does not change Claude, GPT, Grok,
@@ -28,7 +28,10 @@ What can still go out:
 - A cloud run already in progress keeps going if offline is switched on.
 - A failed Save can send that file's code to Claude.
 - Features you open that use an online service (for example GitHub).
-- The Mac app's update check.
+- The Mac app's update check, only from Help → Check for Updates while offline.
+
+The Mac app runs its own headless Ollama on loopback with cloud models off.
+Remote Ollama addresses are refused, and remote images in replies are not loaded.
 - Facts already in cloud "Your memory" stay visible to cloud models until Clear.
 
 ## Scope (v1)
@@ -43,12 +46,7 @@ Overflow, community reports) shows these break down at the 7B scale:
    structurally gated: the task-planning branch in `chat.py` only fires for
    Claude (`_is_claude`), so non-Claude/offline models always fall through to
    single-pass regardless of this feature.
-2. **Tool-calling / function-calling** — only for catalog models with
-   `tools=True` (Qwen3.8 27B and Qwen4 35B-A3B). The 7B and the uncensored
-   14B stay on plain chat with no tools. The tool loop uses Ollama's native
-   `/api/chat` API, read-only local/git execution, and review cards for
-   `edit_file`, `write_file`, and `write_new_file`. The only writes to disk
-   are `changes_request` apply, save and undo, after the user approves a card.
+2. **Tool-calling** — see the tool levels below.
 3. **SEARCH/REPLACE diff-style edits** — not used. Aider's own leaderboard
    defaults small/local models to whole-file format rather than diffs;
    quantized 7B builds have been observed echoing SEARCH/REPLACE
@@ -71,48 +69,52 @@ Settings → Models tab. Offline is on when `ollama_enabled` is on or the
 selected model id starts with `ollama:`. A saved cloud key does not switch
 the turn back to that cloud.
 
-## Tool allowlist (models with tools=True)
+## Tool levels
 
-History lookup (`request_history`) is limited to the exact tags `qwen3.8:27b`
-and `qwen4:35b-a3b-q4_K_M`.
+| Level | Models | Tools |
+|---|---|---|
+| Large | Qwen3.8 27B, Muse Glimmer 1.5 30B, Qwen4 35B-A3B | Everything below; several reading calls per reply |
+| Read only | Qwen2.5-Coder 7B, Qwen3 14B Uncensored | `request_file`, `request_search`, `request_repo`, `request_history`, `request_plans`, `request_sheet` |
 
-**Offered:** `request_file`, `request_search`; `request_repo` when a folder is
-open; `run_local` (read-only exec/read/list, no `write` action) when a folder is
-open **and** the Mac local helper is running — **on by default for offline**
-(independent of Settings → `local_agent_tools`, which defaults on and
-only governs Claude/Grok/GPT). Offline results over 20,000 characters are
-refused rather than cut, and Ask mode allows 8 reads per message; `git_cli` limited to
-`status`, `diff`, `log`, `show`, `blame`, `ls-files`, `rev-parse` when git
-tools are enabled in settings. Edit mode also offers:
+The 7B and 14B keep the whole-file rewrite path for edit requests.
 
-- `write_file` — whole-file create or overwrite (session attachment or
-  open-folder path); user reviews before save (Aider `whole` /
-  Qwen Code `write_file`).
-- `edit_file` — exact `old_string` → `new_string` with unique-match
-  enforcement (or `replace_all`); failure text is returned as a tool
-  result so the model can retry (Qwen Code `edit`).
-- `write_new_file` — brand-new files only (refuses existing names).
+**Large, Ask and Edit:** file, search, folder, history, plans and diagrams;
+`request_sheet` (read only in Ask); `find_callers`, `find_usages`, `get_lines`;
+images; `screenshot_app` (approval card); `report_blocked`; `read_browser` (only
+with Settings → Browser agent tools on); `run_local` reads; `git_cli` reads.
 
-Offered only when usable, with the same gates as online:
+**Large, Edit only:** `write_file`, `edit_file`, `write_new_file` (review cards);
+`changes_request`, `resolve_change`; `use_browser`; `run_local` commands,
+`run_process`, and `git add/commit/branch/stash/switch`, each approved on a card.
+There is no "always allow" offline.
 
-- `request_plans` — the user has saved plans (Ask and Edit).
-- `show_diagram` — checked Mermaid (Ask and Edit; offline Plan counts as Ask).
-- `changes_request` — Edit, once the chat has proposal cards. Apply, save and
-  undo show an approval card and write only after the user approves.
-- `resolve_change` — Edit, while a QA-blocked proposal is open.
+**Never offered:** GitHub, web search, AWS, deploy watching, MCP, preview,
+push, fetch and pull.
 
-With `changes_request`, Edit prompts also carry the change ledger. Change
-commands and diagram requests skip the whole-file rewrite path.
+## Command sandbox
 
-**Excluded:** unvalidated SEARCH/REPLACE / merge-conflict patch text, edit
-plans, GitHub/web/MCP/AWS/browser/process tools, mutating git, mutating
-shell, and anything that needs network credentials outside the open folder.
+`scripts/sandbox_profile.py` wraps every offline command, process and git call
+on macOS. A sandboxed command reaches only this computer, not the helper,
+backend or Ollama ports; cannot read SurgicalAI's data, SSH, AWS, GPG, Ollama
+keys or Keychains; writes only to the project and temp folders, never
+`.git/hooks` or `.git/config`; and cannot start programs through `launchctl`,
+`open` or AppleScript. The profile is tested on the Mac before first use, and
+nothing runs if the test fails.
 
-**Enforcement:** schema filter in `build_local_tools`; reject tool names not
-in the offered set before dispatch; git/local always run in ask-level read-only
-mode inside the offline loop; git subcommands pre-filtered to the seven above
-(no `fetch`, no `gh`). Write/edit tools never write disk from the loop —
-they emit `smart_result` proposals (`changes_by_file` / `new_files`).
+Limits: `run_local` needs the current Mac helper (an older one already on port
+18765 is reused and runs nothing offline). Processes and git changes need the
+backend on macOS, not Docker. A server you already run on another local port
+that forwards to the internet is reachable.
+
+## Offline browser
+
+A separate Electron window with its own session: a dead proxy for everything
+except this computer, no non-proxied WebRTC, no downloads or permissions, and
+the three service ports blocked.
+
+**Enforcement:** schema filter in `build_local_tools` plus the added tools;
+names not offered are rejected before dispatch. Write/edit tools never write
+disk from the loop; they emit `smart_result` proposals.
 
 **Tool turns:** `presence_penalty` is 0 so exact paths and code are not
 penalised (plain chat keeps the card value). An Ollama error is reported, a
@@ -127,6 +129,5 @@ support, not independently measured on BFCL here. Aider leaderboard: Ollama Qwen
 uses whole-file edits, not SEARCH/REPLACE diffs. Qwen Code documents
 `write_file` + unique-match `edit` with confirmation.
 
-**Helper caveat:** The packaged Mac app does not start the local helper
-(`scripts/install-folder-helper.sh`). Without it, `run_local` is simply not
-offered; other offline tools still work.
+**Helper:** the Mac app starts its own helper; a checkout uses
+`scripts/install-folder-helper.sh`. Without it, `run_local` is not offered; other offline tools still work.
