@@ -165,6 +165,7 @@ export function SettingsModal() {
     qa_auto_fix_rounds: 1,
     qa_diff_first: true,
     reasoning_effort: '',
+    offline_thinking: '',
   })
   const [localRules, setLocalRules] = useState<string[]>([])
   const [localHelper, setLocalHelper] = useState<boolean | null>(null)
@@ -300,6 +301,7 @@ export function SettingsModal() {
       qa_auto_fix_rounds: Number((settings as any).qa_auto_fix_rounds ?? 1),
       qa_diff_first: (settings as any).qa_diff_first !== false,
       reasoning_effort: (settings as any).reasoning_effort || '',
+      offline_thinking: settings.offline_thinking || '',
     })
     api.settings.localAgent().then((s) => {
       setLocalHelper(!!s.helper)
@@ -1072,6 +1074,18 @@ export function SettingsModal() {
                           placeholder="qwen2.5-coder:7b"
                           className="w-full bg-overlay border border-border rounded-lg px-3 py-2 text-sm text-ink" />
                       </Field>
+                      <Field label="Thinking (large local models)">
+                        <Select id="settings-offline-thinking" value={form.offline_thinking} onChange={upd('offline_thinking')}
+                          options={[
+                            { value: '', label: 'Default (on)' },
+                            { value: 'off', label: 'Off' },
+                            { value: 'low', label: 'Low' },
+                            { value: 'medium', label: 'Medium' },
+                            { value: 'high', label: 'High' },
+                            { value: 'xhigh', label: 'Maximum' },
+                          ]} />
+                        <p className="mt-1.5 text-xs text-muted">Thinking makes replies slower. Muse cannot turn it off. A level a model lacks is rounded to the nearest one.</p>
+                      </Field>
                       {!settings?.is_hosted && (
                         <div className="space-y-3">
                           <div className="text-xs font-medium text-ink">Local models</div>
@@ -1676,6 +1690,7 @@ function OllamaCatalogCard({
     min_ram_gb: number
     size_gb: number
     installed: boolean
+    warning?: string
   }
   pulling?: { pct: number; status: string }
   ollamaSettingsDirty: boolean
@@ -1706,6 +1721,7 @@ function OllamaCatalogCard({
           </div>
           <div className="text-xs text-muted mt-0.5">{m.description}</div>
           <div className="text-xs text-faint mt-0.5">~{m.size_gb} GB</div>
+          {m.warning && <div className="text-xs text-red-500 mt-1">{m.warning}</div>}
           {ramTooLow && (
             <div className="text-xs text-red-500 mt-1">
               This Mac has {systemRamGb} GB. This model needs {m.min_ram_gb} GB.
@@ -1722,6 +1738,7 @@ function OllamaCatalogCard({
               type="button"
               disabled={ollamaSettingsDirty || ramTooLow}
               onClick={onDownload}
+              title={m.warning || undefined}
               className="btn-primary px-3 py-1 text-xs disabled:opacity-50"
             >
               Download

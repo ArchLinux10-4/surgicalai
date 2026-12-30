@@ -25,6 +25,8 @@ from .offline_client import (
     OfflineModelError,
     get_offline_config,
     require_local,
+    require_recent_ollama,
+    unload_other_large_models,
     _strip_think,
 )
 from .offline_prompts import (
@@ -272,6 +274,8 @@ async def run_offline_stream(
     offline_mode = _normalize_offline_mode(mode)
     try:
         await asyncio.to_thread(require_local, cfg["model"], ask_server=True)
+        await asyncio.to_thread(require_recent_ollama, cfg["model"])
+        await asyncio.to_thread(unload_other_large_models, cfg["model"])
     except OfflineModelError as e:
         _dlog("offline_pipeline_refused", session_id=session_id, user_id=user_id, error=str(e))
         yield _sse({"type": "error", "content": str(e)})

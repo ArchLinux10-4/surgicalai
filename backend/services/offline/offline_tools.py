@@ -45,6 +45,8 @@ from services.offline.offline_client import (
     OfflineModelError,
     effective_num_ctx,
     get_offline_config,
+    is_thinking,
+    offline_think_level,
     ollama_connect_url,
     ollama_request_options,
     protect_system_prompt,
@@ -965,12 +967,19 @@ def _call_signature(call: dict) -> str:
     return f"{call.get('name')}:{raw}"
 
 
+def _chat_sampling(model: str) -> dict:
+    thinking = is_thinking(offline_think_level(model))
+    sample = sampling_options(model, thinking=thinking) or QWEN_LOCAL_SAMPLING
+    # Thinking counts against the reply limit.
+    return {**sample, "num_predict": 16384 if thinking else 8192}
+
+
 async def _plain_ollama_answer(
     messages: list,
     model: str,
     base_url: str,
 ) -> AsyncIterator[str]:
-    sample = {**(sampling_options(model) or QWEN_LOCAL_SAMPLING), "num_predict": 8192}
+    sample = _chat_sampling(model)
     payload = {
         "model": model,
         "messages": to_ollama_messages(protect_system_prompt(messages, effective_num_ctx(model))),
@@ -1135,7 +1144,7 @@ async def run_local_tool_loop(
                 yield _sse({"type": "progress", "content": f"Continuing… round {tool_round + 1}"})
 
             messages = protect_system_prompt(messages, num_ctx, reserve_chars=reserve_chars)
-            sample = {**(sampling_options(model) or QWEN_LOCAL_SAMPLING), "num_predict": 8192}
+            sample = _chat_sampling(model)
             if tools_supported(model):
                 # A presence penalty pushes the model away from repeating exact
                 # file paths and code, which tool calls have to do.

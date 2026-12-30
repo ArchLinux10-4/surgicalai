@@ -29,8 +29,19 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from database import get_setting
+from services.semantic_models import is_embed_name
 from . import local_only
-from .ollama_models import catalog_num_ctx, model_supports_think, sampling_options
+from .ollama_models import (
+    always_samples,
+    bare_model_name,
+    catalog_num_ctx,
+    host_ram_gb,
+    lookup,
+    model_supports_think,
+    outdated_ollama,
+    sampling_options,
+    think_level,
+)
 
 # Conservative defaults — override via Settings.
 DEFAULT_MODEL = "qwen2.5-coder:7b"
@@ -142,7 +153,25 @@ def get_offline_config() -> dict:
     }
 
 
-def _request_extras(model: str) -> dict:
+# 64K context is the most a Mac with 32 GB or less holds without heavy swapping.
+_SMALL_RAM_GB = 32.5
+_SMALL_RAM_MAX_CTX = 65536
+_THINKING_REPLY_ROOM = 2048
+
+
+def offline_think_level(model: str, *, background: bool = False):
+    """The Thinking setting applied to this model. None: it has no levels."""
+    return think_level(model, get_setting("offline_thinking", ""), background=background)
+
+
+def is_thinking(level) -> bool:
+    return level not in (None, "off")
+
+
+def _request_extras(model: str, background: bool) -> dict:
+    level = offline_think_level(model, background=background)
+    if level is not None:
+        return {"think": False if level == "off" else level}
     return {"think": False} if model_supports_think(model) else {}
 
 
@@ -150,9 +179,11 @@ def effective_num_ctx(model: str) -> int:
     """Catalog context when the user has not changed ollama_num_ctx, else the setting."""
     setting = int(get_setting("ollama_num_ctx", str(DEFAULT_NUM_CTX)) or DEFAULT_NUM_CTX)
     pinned = catalog_num_ctx(model)
-    if pinned and setting == DEFAULT_NUM_CTX:
-        return pinned
-    return setting
+    ctx = pinned if pinned and setting == DEFAULT_NUM_CTX else setting
+    ram = host_ram_gb()
+    if ram is not None and ram <= _SMALL_RAM_GB:
+        return min(ctx, _SMALL_RAM_MAX_CTX)
+    return ctx
 
 
 def require_local(model: str, *, ask_server: bool = False) -> None:
@@ -164,14 +195,66 @@ def require_local(model: str, *, ask_server: bool = False) -> None:
         raise OfflineModelError(reason)
 
 
-def ollama_request_options(model: str, options: Optional[dict] = None) -> dict:
-    """num_ctx always. think:false only for models that accept it.
+def require_recent_ollama(model: str) -> None:
+    """Stop early with a clear message when this Ollama is too old for the model."""
+    if not lookup(bare_model_name(model)):
+        return
+    base = ollama_connect_url(get_setting("ollama_base_url", DEFAULT_BASE_URL))
+    reason = outdated_ollama(model, ollama_version(base))
+    if reason:
+        raise OfflineModelError(reason)
+
+
+def ollama_version(base_url: str) -> str:
+    try:
+        with httpx.Client(timeout=5, trust_env=False) as client:
+            r = client.get(f"{base_url.rstrip('/')}/api/version")
+            r.raise_for_status()
+            return str(r.json().get("version") or "")
+    except Exception:
+        return ""  # not answering: the chat call reports that itself
+
+
+_LARGE_BYTES = 15_000_000_000
+
+
+def unload_other_large_models(model: str) -> list:
+    """Two large models do not fit a 32 GB Mac. Unload any other before this one loads."""
+    mine = lookup(bare_model_name(model))
+    if not mine or not mine.large:
+        return []
+    base = ollama_connect_url(get_setting("ollama_base_url", DEFAULT_BASE_URL))
+    unloaded = []
+    try:
+        with httpx.Client(timeout=10, trust_env=False) as client:
+            running = client.get(f"{base}/api/ps").json().get("models", [])
+            for row in running:
+                name = str(row.get("name", ""))
+                other = lookup(name)
+                if not name or other is mine or is_embed_name(name):
+                    continue
+                if not (other and other.large) and int(row.get("size") or 0) < _LARGE_BYTES:
+                    continue
+                client.post(f"{base}/api/generate", json={"model": name, "keep_alive": 0})
+                unloaded.append(name)
+    except Exception:
+        pass  # memory hygiene only: the chat call still runs
+    return unloaded
+
+
+def ollama_request_options(
+    model: str, options: Optional[dict] = None, *, background: bool = False,
+) -> dict:
+    """num_ctx always. ``think`` only for models that accept it.
 
     Every /api/chat payload is built with this, so it also refuses remote targets.
     """
     require_local(model)
     ctx = effective_num_ctx(model)
-    return {"options": {**(options or {}), "num_ctx": ctx}, **_request_extras(model)}
+    return {
+        "options": {**(options or {}), "num_ctx": ctx},
+        **_request_extras(model, background),
+    }
 
 
 _TRUNC_NOTE = "\n... [truncated to fit context]"
@@ -337,6 +420,17 @@ def _size_aware_num_predict(input_chars: int) -> int:
     return min(est_tokens + 1024, 8192)
 
 
+def _background_options(model: str, temperature: float, num_predict: int) -> dict:
+    """Rewrite, plain chat and summary calls keep temperature-only sampling:
+    the catalog recipe has a presence penalty that would hurt code fidelity.
+    A model that always thinks uses its own values and gets room to think."""
+    opts = {"temperature": temperature, "num_predict": num_predict}
+    if always_samples(model):
+        opts.update(sampling_options(model))
+        opts["num_predict"] = num_predict + _THINKING_REPLY_ROOM
+    return opts
+
+
 async def ollama_chat_once(
     messages: list,
     *,
@@ -349,10 +443,9 @@ async def ollama_chat_once(
     or raises OfflineModelError after retries are exhausted.
     """
     cfg = get_offline_config()
-    predict_budget = num_predict or _size_aware_num_predict(input_chars_for_sizing)
-    # Rewrite and chat calls keep the sampling they always had (temperature only).
-    # Catalog sampling includes a presence penalty that would hurt code fidelity.
-    opts = {"temperature": temperature, "num_predict": predict_budget}
+    opts = _background_options(
+        cfg["model"], temperature,
+        num_predict or _size_aware_num_predict(input_chars_for_sizing))
     safe = protect_system_prompt(messages, effective_num_ctx(cfg["model"]))
 
     payload = {
@@ -360,7 +453,7 @@ async def ollama_chat_once(
         "messages": safe,
         "stream": False,
         "keep_alive": DEFAULT_KEEP_ALIVE,
-        **ollama_request_options(cfg["model"], opts),
+        **ollama_request_options(cfg["model"], opts, background=True),
     }
 
     last_err = None
@@ -416,8 +509,9 @@ async def ollama_chat_stream(
     token-by-token UI streaming should treat individual deltas as best-effort).
     """
     cfg = get_offline_config()
-    predict_budget = num_predict or _size_aware_num_predict(input_chars_for_sizing)
-    opts = {"temperature": temperature, "num_predict": predict_budget}
+    opts = _background_options(
+        cfg["model"], temperature,
+        num_predict or _size_aware_num_predict(input_chars_for_sizing))
     safe = protect_system_prompt(messages, effective_num_ctx(cfg["model"]))
 
     payload = {
@@ -425,7 +519,7 @@ async def ollama_chat_stream(
         "messages": safe,
         "stream": True,
         "keep_alive": DEFAULT_KEEP_ALIVE,
-        **ollama_request_options(cfg["model"], opts),
+        **ollama_request_options(cfg["model"], opts, background=True),
     }
 
     import json as _json
@@ -479,7 +573,7 @@ async def iter_ollama_chat_chunks(messages: list, model: str) -> AsyncIterator[d
     base_url = ollama_connect_url(get_setting("ollama_base_url", DEFAULT_BASE_URL))
     ctx = effective_num_ctx(model)
     safe = protect_system_prompt(messages, ctx)
-    sample = sampling_options(model)
+    sample = sampling_options(model, thinking=is_thinking(offline_think_level(model)))
     payload = {
         "model": model,
         "messages": safe,

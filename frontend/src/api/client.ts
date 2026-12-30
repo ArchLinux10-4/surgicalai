@@ -439,6 +439,7 @@ export const api = {
         detail?: string
         system_ram_gb: number | null
         models: {
+          warning?: string
           id: string
           label: string
           description: string

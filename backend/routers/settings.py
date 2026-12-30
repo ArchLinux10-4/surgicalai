@@ -192,6 +192,7 @@ def get_settings(request: Request):
         qa_diff_first=str(s.get("qa_diff_first", "1")).strip().lower() in ("1", "true", "yes", "on"),
         is_hosted=USE_POSTGRES,
         reasoning_effort=_saved_effort(s.get("reasoning_effort", "")),
+        offline_thinking=s.get("offline_thinking", ""),
         context_budgets={
             model: budget for model in sorted(_context_picker_ids())
             if (budget := saved_context_budget(model, user_id, settings=s)) is not None
@@ -630,7 +631,7 @@ def _ollama_call_base(raw) -> str:
 @router.get("/ollama/catalog")
 def ollama_catalog(base_url: str = ""):
     _local_only()
-    from services.offline.ollama_models import CATALOG
+    from services.offline.ollama_models import CATALOG, installed_tag, slow_warning
     from services.offline.local_only import is_cloud_name, is_remote_entry
 
     saved = _ollama_base(base_url)
@@ -674,7 +675,8 @@ def ollama_catalog(base_url: str = ""):
                 "min_ram_gb": m.min_ram_gb,
                 "tools": m.tools,
                 "size_gb": m.size_gb,
-                "installed": m.id.lower() in installed,
+                "installed": bool(installed_tag(m, installed)),
+                "warning": slow_warning(m.id, _host_ram_gb()),
             }
             for m in CATALOG
         ],
@@ -718,6 +720,11 @@ async def ollama_pull(body: dict):
     import asyncio as _asyncio
 
     await _asyncio.to_thread(ensure_started, base)
+
+    from services.offline.offline_client import ollama_version
+    from services.offline.ollama_models import outdated_ollama
+    if too_old := outdated_ollama(entry.id, await _asyncio.to_thread(ollama_version, base)):
+        raise HTTPException(status_code=400, detail=too_old)
 
     async def relay():
         _PULLS.add(entry.id)

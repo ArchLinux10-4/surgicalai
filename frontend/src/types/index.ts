@@ -268,6 +268,7 @@ export interface AppSettings {
   workspace_path: string
   is_hosted?: boolean
   reasoning_effort?: string
+  offline_thinking?: string
   context_budgets?: Record<string, number>
 }
 

@@ -265,6 +265,7 @@ def test_tool_loop_payload_think_false_and_instruct_sampling(monkeypatch):
         ollama_model="qwen3.8:27b",
         ollama_base_url=base,
         ollama_num_ctx="16384",
+        offline_thinking="off",
     )
     monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
     monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
@@ -282,6 +283,25 @@ def test_tool_loop_payload_think_false_and_instruct_sampling(monkeypatch):
     opts = payload["options"]
     for key, val in QWEN_LOCAL_SAMPLING.items():
         assert opts[key] == (0 if key == "presence_penalty" else val)
+
+
+def test_tool_loop_payload_with_thinking_on(monkeypatch):
+    srv, base = _start_fake_ollama([
+        [{"message": {"content": "ok"}, "done": True, "done_reason": "stop"}],
+    ])
+    _settings(monkeypatch, architect_model="ollama:qwen3.8:27b", ollama_base_url=base)
+    monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
+    monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
+    asyncio.run(_collect(run_local_tool_loop(
+        mode="ask", messages=[{"role": "user", "content": "hi"}],
+        session_files=[], session_id="s1", user_id="u1",
+    )))
+    payload = srv.last_payload
+    srv.shutdown()
+    assert payload["think"] == "medium"
+    opts = payload["options"]
+    assert (opts["temperature"], opts["top_p"], opts["top_k"]) == (1.0, 0.95, 20)
+    assert opts["num_predict"] == 16384
 
 
 def test_tool_loop_empty_content_uses_thinking(monkeypatch):
@@ -327,6 +347,7 @@ def test_plain_ollama_empty_content_uses_thinking(monkeypatch):
         ollama_model="qwen3.8:27b",
         ollama_base_url=base,
         ollama_num_ctx="16384",
+        offline_thinking="off",
     )
     lines = asyncio.run(_collect(_plain_ollama_answer(
         [{"role": "user", "content": "hi"}],
