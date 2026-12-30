@@ -11,6 +11,7 @@ _BACKEND = Path(__file__).resolve().parents[1]
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from auth_test_utils import fake_request
 from routers import settings as settings_router
 from services.offline import offline_client
 from services.offline.offline_client import ollama_connect_url, resolve_ollama_base_url
@@ -114,6 +115,12 @@ def test_ollama_catalog_installed_and_unreachable(monkeypatch):
     assert large["large"] is True
     assert large["min_ram_gb"] == 32
     assert large["tools"] is True
+    assert large["max_ctx"] == 0
+    assert large["ctx_min"] == 0
+    muse = by_id["muse-glimmer-1.5:30b-q4_K"]
+    assert muse["max_ctx"] == 1_048_576
+    assert muse["ctx_min"] == 32768
+    assert muse["ctx_safe_max"] == 65536
 
     def fail_get(url, timeout=3):
         raise httpx.ConnectError("nope", request=httpx.Request("GET", url))
@@ -289,3 +296,101 @@ def test_qwen4_warns_below_48_gb():
     assert "very slow" in slow_warning("qwen4:35b-a3b-q4_K_M", 32.0)
     assert slow_warning("qwen4:35b-a3b-q4_K_M", 64.0) == ""
     assert slow_warning("qwen3.8:27b", 32.0) == ""
+
+
+@pytest.mark.parametrize("ram,safe", [
+    (16.0, 65536),
+    (32.0, 65536),
+    (32.5, 65536),
+    (48.0, 262144),
+    (64.0, 524288),
+    (128.0, 1_048_576),
+    (None, 1_048_576),
+])
+def test_muse_ctx_bounds_follow_the_ram_ladder(ram, safe):
+    from services.offline.ollama_models import ctx_bounds
+
+    assert ctx_bounds("muse-glimmer-1.5:30b-q4_K", ram) == (32768, safe, 1_048_576)
+    assert ctx_bounds("muse-glimmer-1.5:latest", ram) == (32768, safe, 1_048_576)
+    assert ctx_bounds("qwen3.8:27b", ram) is None
+    assert ctx_bounds("qwen2.5-coder:7b", ram) is None
+
+
+@pytest.fixture
+def settings_db(tmp_path, monkeypatch):
+    import database
+
+    monkeypatch.setenv("SURGICALAI_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(database, "USE_POSTGRES", False)
+    monkeypatch.setattr(database, "DB_DIR", tmp_path)
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "surgicalai.db")
+    database.init_db()
+    return tmp_path
+
+
+def _save_ctx(monkeypatch, tokens, *, confirmed=None, ram=48.0, **fields):
+    from auth_test_utils import fake_request
+    from models.schemas import SettingsUpdate
+
+    monkeypatch.setattr(settings_router, "_host_ram_gb", lambda: ram)
+    payload = {
+        "ollama_model": "muse-glimmer-1.5:30b-q4_K",
+        "offline_context_window": tokens,
+        **fields,
+    }
+    if confirmed is not None:
+        payload["offline_context_window_confirmed"] = confirmed
+    return settings_router.update_settings(SettingsUpdate(**payload), fake_request("pat"))
+
+
+def _saved_ctx():
+    from auth_test_utils import fake_request
+
+    return settings_router.get_settings(fake_request("pat")).offline_context_window
+
+
+def test_muse_context_save_rejects_out_of_range(settings_db, monkeypatch):
+    with pytest.raises(HTTPException) as too_small:
+        _save_ctx(monkeypatch, 8192)
+    assert too_small.value.status_code == 422
+    assert "32,768" in too_small.value.detail
+    with pytest.raises(HTTPException) as too_big:
+        _save_ctx(monkeypatch, 2_000_000)
+    assert too_big.value.status_code == 422
+    assert "1,048,576" in too_big.value.detail
+    assert _saved_ctx() == 0
+
+
+def test_muse_context_above_comfort_cap_needs_confirmation(settings_db, monkeypatch):
+    with pytest.raises(HTTPException) as missing:
+        _save_ctx(monkeypatch, 524288)
+    assert missing.value.status_code == 422
+    assert "Confirm" in missing.value.detail
+    assert _saved_ctx() == 0
+
+    _save_ctx(monkeypatch, 524288, confirmed=True)
+    assert _saved_ctx() == 524288
+    # Resending the saved value must not fail a save of something else.
+    _save_ctx(monkeypatch, 524288, ollama_keep_alive="10m")
+    assert _saved_ctx() == 524288
+
+
+def test_muse_context_within_comfort_cap_saves_and_resets(settings_db, monkeypatch):
+    _save_ctx(monkeypatch, 131072)
+    assert _saved_ctx() == 131072
+    _save_ctx(monkeypatch, 0)
+    assert _saved_ctx() == 0
+
+
+def test_context_window_is_not_saved_for_a_model_without_a_ceiling(settings_db, monkeypatch):
+    _save_ctx(monkeypatch, 524288, ollama_model="qwen3.8:27b")
+    assert _saved_ctx() == 0
+
+
+def test_hosted_save_ignores_the_context_window(settings_db, monkeypatch):
+    monkeypatch.setattr(settings_router, "USE_POSTGRES", True)
+    result = _save_ctx(monkeypatch, 131072)
+    assert result["ok"] is True
+    assert "offline_context_window" not in result["updated"]
+    assert _saved_ctx() == 0

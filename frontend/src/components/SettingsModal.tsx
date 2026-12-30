@@ -12,6 +12,7 @@ import { saveBlob } from '../lib/saveBlob'
 import { debugLogQuery, downloadDebugLog } from '../lib/debugLogExport'
 import { effortOptions } from '../lib/effortOptions'
 import { isOfflineSettings } from '../lib/offlineMode'
+import { contextNeedsConfirm, contextOptions, contextPickerModel, shownContext } from '../lib/offlineContext'
 import { missingModelNote } from '../lib/modelAvailability'
 import { etaMinutes, etaText, pushSample, type EtaSample } from '../lib/indexEta'
 import { AwsConnectModal, shortAwsCli } from './AwsConnectModal'
@@ -127,6 +128,10 @@ export function SettingsModal() {
       tools: boolean
       size_gb: number
       installed: boolean
+      aliases?: string[]
+      max_ctx?: number
+      ctx_min?: number
+      ctx_safe_max?: number
     }[]
   } | null>(null)
   const [pulls, setPulls] = useState<Record<string, { pct: number; status: string }>>({})
@@ -166,7 +171,15 @@ export function SettingsModal() {
     qa_diff_first: true,
     reasoning_effort: '',
     offline_thinking: '',
+    offline_context_window: 0,
   })
+  const [ctxConfirmed, setCtxConfirmed] = useState(false)
+  const [ctxError, setCtxError] = useState('')
+  // The context picker exists only while offline mode shows a model that has one.
+  const ctxModel = form.ollama_enabled ? contextPickerModel(ollamaCatalog?.models, form) : undefined
+  const savedCtx = settings?.offline_context_window ?? 0
+  const ctxChanged = !!ctxModel && form.offline_context_window !== savedCtx
+  const ctxNeedsConfirm = contextNeedsConfirm(form.offline_context_window, savedCtx, ctxModel)
   const [localRules, setLocalRules] = useState<string[]>([])
   const [localHelper, setLocalHelper] = useState<boolean | null>(null)
 
@@ -302,7 +315,10 @@ export function SettingsModal() {
       qa_diff_first: (settings as any).qa_diff_first !== false,
       reasoning_effort: (settings as any).reasoning_effort || '',
       offline_thinking: settings.offline_thinking || '',
+      offline_context_window: settings.offline_context_window ?? 0,
     })
+    setCtxError('')
+    setCtxConfirmed(false)
     api.settings.localAgent().then((s) => {
       setLocalHelper(!!s.helper)
       setLocalRules(s.rules || [])
@@ -497,6 +513,12 @@ export function SettingsModal() {
 
   const handleSave = async () => {
     setBudgetError('')
+    setCtxError('')
+    if (ctxNeedsConfirm && !ctxConfirmed) {
+      setTab('models')
+      setCtxError('Confirm the larger context window before saving.')
+      return
+    }
     const budgetUpdates: Record<string, number | null> = {}
     for (const [id, text] of Object.entries(budgetDrafts)) {
       const value = text === '' ? null : Number(text)
@@ -539,9 +561,12 @@ export function SettingsModal() {
           return
         }
       }
-      await api.settings.update(Object.keys(budgetUpdates).length
+      const payload: Record<string, unknown> = Object.keys(budgetUpdates).length
         ? { ...form, context_budget_updates: budgetUpdates }
-        : form)
+        : { ...form }
+      if (!ctxChanged) delete payload.offline_context_window
+      if (ctxNeedsConfirm) payload.offline_context_window_confirmed = true
+      await api.settings.update(payload)
       const updated = await api.settings.get()
       setSettings(updated)
       if (apiKey.trim() || anthropicKey.trim()) {
@@ -554,6 +579,10 @@ export function SettingsModal() {
       if (Object.keys(budgetUpdates).length) {
         setTab('models')
         setBudgetError(e?.message || 'Please try saving your settings again.')
+      }
+      if (ctxChanged) {
+        setTab('models')
+        setCtxError(e?.message || 'Please try saving your settings again.')
       }
       toast.error('Save failed', e.message)
     }
@@ -1086,6 +1115,44 @@ export function SettingsModal() {
                           ]} />
                         <p className="mt-1.5 text-xs text-muted">Thinking makes replies slower. Muse cannot turn it off. A level a model lacks is rounded to the nearest one.</p>
                       </Field>
+                      {ctxModel && (
+                        <Field label="Context window">
+                          <Select
+                            id="settings-offline-ctx"
+                            value={String(shownContext(form.offline_context_window, ctxModel))}
+                            onChange={(next) => {
+                              const tokens = Number(next)
+                              upd('offline_context_window')(tokens === ctxModel.ctx_min ? 0 : tokens)
+                              setCtxConfirmed(false)
+                              setCtxError('')
+                            }}
+                            options={contextOptions(ctxModel, shownContext(form.offline_context_window, ctxModel))}
+                          />
+                          <p className="mt-1.5 text-xs text-muted">
+                            {ctxModel.label} supports up to {(ctxModel.max_ctx ?? 0).toLocaleString()} tokens.
+                            This Mac is comfortable up to {(ctxModel.ctx_safe_max ?? 0).toLocaleString()}.
+                            A larger window uses more memory and is slower.
+                          </p>
+                          {ctxNeedsConfirm && (
+                            <label className="mt-2 flex items-start gap-2 text-xs text-ink">
+                              <input
+                                type="checkbox"
+                                className="mt-0.5"
+                                checked={ctxConfirmed}
+                                onChange={(e) => {
+                                  setCtxConfirmed(e.target.checked)
+                                  setCtxError('')
+                                }}
+                              />
+                              <span>
+                                Use {shownContext(form.offline_context_window, ctxModel).toLocaleString()} tokens anyway. This is above the comfort cap for this Mac
+                                {ollamaCatalog?.system_ram_gb != null ? ` (${ollamaCatalog.system_ram_gb} GB)` : ''}.
+                              </span>
+                            </label>
+                          )}
+                          {ctxError && <p className="mt-1.5 text-xs text-danger" role="alert">{ctxError}</p>}
+                        </Field>
+                      )}
                       {!settings?.is_hosted && (
                         <div className="space-y-3">
                           <div className="text-xs font-medium text-ink">Local models</div>
@@ -1529,7 +1596,15 @@ export function SettingsModal() {
         {/* Footer */}
         <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-border flex-shrink-0">
           <button onClick={() => setSettingsOpen(false)} className="btn-ghost border border-border px-5 py-2 text-sm">Cancel</button>
-          {tab !== 'users' && tab !== 'security' && tab !== 'debug' && tab !== 'mcp' && <button onClick={handleSave} className="btn-primary px-6">Save Settings</button>}
+          {tab !== 'users' && tab !== 'security' && tab !== 'debug' && tab !== 'mcp' && (
+            <button
+              onClick={handleSave}
+              disabled={ctxNeedsConfirm && !ctxConfirmed}
+              className="btn-primary px-6 disabled:opacity-50"
+            >
+              Save Settings
+            </button>
+          )}
         </div>
       </div>
     </div>

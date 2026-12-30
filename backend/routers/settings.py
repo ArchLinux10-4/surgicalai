@@ -107,6 +107,21 @@ def _saved_effort(raw) -> str:
     return text if is_valid_effort(text) else ""
 
 
+def _saved_context_window(raw) -> int:
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _offline_model_for_ctx(updates: dict) -> str:
+    """The local model a context-window save applies to."""
+    architect = str(updates.get("architect_model") or get_setting("architect_model", "") or "")
+    if architect.startswith("ollama:"):
+        return architect[len("ollama:"):].strip()
+    return str(updates.get("ollama_model") or get_setting("ollama_model", "qwen2.5-coder:7b") or "")
+
+
 def _context_picker_ids() -> set[str]:
     return {row["id"] for row in CLAUDE_MODELS + OPENAI_MODELS + GROK_MODELS}
 
@@ -193,6 +208,7 @@ def get_settings(request: Request):
         is_hosted=USE_POSTGRES,
         reasoning_effort=_saved_effort(s.get("reasoning_effort", "")),
         offline_thinking=s.get("offline_thinking", ""),
+        offline_context_window=_saved_context_window(s.get("offline_context_window")),
         context_budgets={
             model: budget for model in sorted(_context_picker_ids())
             if (budget := saved_context_budget(model, user_id, settings=s)) is not None
@@ -204,6 +220,7 @@ def get_settings(request: Request):
 def update_settings(req: SettingsUpdate, request: Request):
     updates = req.model_dump(exclude_none=True)
     budget_updates = updates.pop("context_budget_updates", {})
+    ctx_confirmed = bool(updates.pop("offline_context_window_confirmed", False))
     user_id = _get_user_id(request)
     is_admin = getattr(request.state, "is_admin", False)
 
@@ -236,6 +253,33 @@ def update_settings(req: SettingsUpdate, request: Request):
             raise HTTPException(status_code=422, detail="Context budget is not available for the selected model.")
         if budget is not None and not bounds[0] <= budget <= bounds[1]:
             raise HTTPException(status_code=422, detail=f"{model} context budget must be between {bounds[0]:,} and {bounds[1]:,} tokens.")
+
+    if "offline_context_window" in updates:
+        from services.offline.ollama_models import ctx_bounds, lookup, bare_model_name
+        ctx_val = int(updates["offline_context_window"])
+        model = _offline_model_for_ctx(updates)
+        bounds = ctx_bounds(model, _host_ram_gb())
+        unchanged = ctx_val == _saved_context_window(get_setting("offline_context_window", ""))
+        # Hosted has no Ollama, and an unchanged value was checked when it was
+        # saved. Neither may fail the rest of the settings save.
+        if USE_POSTGRES or unchanged or (ctx_val and bounds is None):
+            del updates["offline_context_window"]
+        elif ctx_val:
+            lo, safe, hard = bounds
+            label = lookup(bare_model_name(model)).label
+            if not lo <= ctx_val <= hard:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"{label} context must be between {lo:,} and {hard:,} tokens.",
+                )
+            if ctx_val > safe and not ctx_confirmed:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"{label} context of {ctx_val:,} tokens is above the "
+                        f"{safe:,}-token comfort cap for this Mac. Confirm to use it anyway."
+                    ),
+                )
 
     from services.model_capabilities import resolve_legacy_picker_id
     for _k in ("architect_model", "surgeon_model"):
@@ -631,7 +675,7 @@ def _ollama_call_base(raw) -> str:
 @router.get("/ollama/catalog")
 def ollama_catalog(base_url: str = ""):
     _local_only()
-    from services.offline.ollama_models import CATALOG, installed_tag, slow_warning
+    from services.offline.ollama_models import CATALOG, ctx_bounds, installed_tag, slow_warning
     from services.offline.local_only import is_cloud_name, is_remote_entry
 
     saved = _ollama_base(base_url)
@@ -660,26 +704,32 @@ def ollama_catalog(base_url: str = ""):
             except Exception:
                 reachable = False
     from services.offline.offline_client import OLLAMA_UNREACHABLE_DETAIL
+    ram = _host_ram_gb()
+    models = []
+    for m in CATALOG:
+        bounds = ctx_bounds(m.id, ram)
+        models.append({
+            "id": m.id,
+            "label": m.label,
+            "description": m.description,
+            "uncensored": m.uncensored,
+            "large": m.large,
+            "min_ram_gb": m.min_ram_gb,
+            "tools": m.tools,
+            "size_gb": m.size_gb,
+            "installed": bool(installed_tag(m, installed)),
+            "warning": slow_warning(m.id, ram),
+            "aliases": list(m.aliases),
+            "max_ctx": m.max_ctx,
+            "ctx_min": bounds[0] if bounds else 0,
+            "ctx_safe_max": bounds[1] if bounds else 0,
+        })
     return {
         "reachable": reachable,
         "base_url": saved,
         "detail": "" if reachable else OLLAMA_UNREACHABLE_DETAIL,
-        "system_ram_gb": _host_ram_gb(),
-        "models": [
-            {
-                "id": m.id,
-                "label": m.label,
-                "description": m.description,
-                "uncensored": m.uncensored,
-                "large": m.large,
-                "min_ram_gb": m.min_ram_gb,
-                "tools": m.tools,
-                "size_gb": m.size_gb,
-                "installed": bool(installed_tag(m, installed)),
-                "warning": slow_warning(m.id, _host_ram_gb()),
-            }
-            for m in CATALOG
-        ],
+        "system_ram_gb": ram,
+        "models": models,
     }
 
 

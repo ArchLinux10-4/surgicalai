@@ -34,6 +34,10 @@ class SettingsUpdate(BaseModel):
     reasoning_effort: Optional[str] = None
     # Local models only. "" is each model's default (thinking on).
     offline_thinking: Optional[Literal["", "off", "low", "medium", "high", "xhigh"]] = None
+    # Context window for local models with a documented ceiling. 0 is the default.
+    offline_context_window: Optional[int] = None
+    # Required when the new window is above this Mac's comfort cap.
+    offline_context_window_confirmed: Optional[bool] = None
     # Patch only models the user edited; null resets one model to its maximum.
     context_budget_updates: dict[str, StrictInt | None] | None = None
 
@@ -75,6 +79,7 @@ class SettingsResponse(BaseModel):
     qa_diff_first: bool = True
     reasoning_effort: str = ""
     offline_thinking: str = ""
+    offline_context_window: int = 0
     context_budgets: dict[str, int] = Field(default_factory=dict)
 
 

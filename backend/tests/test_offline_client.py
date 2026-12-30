@@ -221,6 +221,35 @@ def test_context_is_capped_on_small_macs(monkeypatch, ram, expected):
     assert oc.effective_num_ctx("qwen3.8:27b") == expected
 
 
+def test_muse_unset_context_stays_at_the_catalog_default(monkeypatch):
+    _settings(monkeypatch, ollama_num_ctx="16384", offline_context_window="0")
+    monkeypatch.setattr(oc, "host_ram_gb", lambda: 48.0)
+    assert oc.effective_num_ctx("muse-glimmer-1.5:30b-q4_K") == 32768
+
+
+@pytest.mark.parametrize("ram,chosen,expected", [
+    (48.0, "131072", 131072),
+    (48.0, "1048576", 1048576),
+    (32.0, "131072", 131072),
+    (48.0, "8192", 32768),
+    (48.0, "2000000", 1048576),
+    (None, "524288", 524288),
+])
+def test_muse_context_clamps_to_the_model_ceiling(monkeypatch, ram, chosen, expected):
+    _settings(monkeypatch, ollama_num_ctx="16384", offline_context_window=chosen)
+    monkeypatch.setattr(oc, "host_ram_gb", lambda: ram)
+    assert oc.effective_num_ctx("muse-glimmer-1.5:30b-q4_K") == expected
+
+
+@pytest.mark.parametrize("model", ["qwen3.8:27b", "qwen4:35b-a3b-q4_K_M", UNCENSORED])
+def test_picked_context_window_never_reaches_other_models(monkeypatch, model):
+    monkeypatch.setattr(oc, "host_ram_gb", lambda: 48.0)
+    _settings(monkeypatch, ollama_num_ctx="16384")
+    default = oc.effective_num_ctx(model)
+    _settings(monkeypatch, ollama_num_ctx="16384", offline_context_window="524288")
+    assert oc.effective_num_ctx(model) == default
+
+
 @pytest.mark.parametrize("model,chosen,chat,background", [
     ("qwen3.8:27b", "", "medium", False),
     ("qwen3.8:27b", "off", False, False),

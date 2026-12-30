@@ -35,6 +35,8 @@ class CatalogModel:
     slow_below_gb: int = 0
     # May read files and plans but never write or run anything.
     read_tools: bool = False
+    # Documented context ceiling. 0 means no picker; the catalog pin stays.
+    max_ctx: int = 0
 
 
 # Qwen3.8 instruct (think-off) recipe. Ollama keeps thinking-mode defaults
@@ -130,6 +132,7 @@ CATALOG = (
         num_ctx=_LARGE_NUM_CTX,
         aliases=("muse-glimmer-1.5:30b", "muse-glimmer-1.5:latest", "muse-glimmer-1.5"),
         min_ollama="0.40.26",
+        max_ctx=1_048_576,
     ),
 )
 _UNCENSORED_REPO = "hf.co/rootmonster/qwen3-14b-abliterated-gguf"
@@ -244,6 +247,43 @@ def installed_tag(entry: CatalogModel, installed) -> str:
 def catalog_num_ctx(model: str) -> int:
     entry = lookup(bare_model_name(model))
     return int(entry.num_ctx) if entry and entry.num_ctx else 0
+
+
+# Picker floor: the large-model catalog pin, which is also the default.
+_CTX_MIN = 32768
+
+# Comfort caps for Muse Glimmer 1.5, not a hard memory limit. Measured on an
+# M5 Max 48 GB (oMLX 0.8.9, 4-bit, drafter off): 21.0 tok/s / 17.1 GB at 32k,
+# 19.9 tok/s / 18.0 GB at 64k, 18.6 tok/s / 19.6 GB at 128k. KV cache stays
+# small because 39 of 52 layers keep a 2048-token sliding window.
+_SAFE_CTX_LADDER = (
+    (32.5, 65536),
+    (48.0, 262144),
+    (64.0, 524288),
+)
+
+
+def ctx_bounds(model: str, ram_gb):
+    """(min, safe_max, hard_max) for a model with a known ceiling, else None.
+
+    ``safe_max`` is the RAM-tiered comfort cap. Values above it still fit
+    under ``hard_max`` and need an explicit confirmation before they are saved.
+    Unknown RAM (Docker) leaves ``safe_max`` at ``hard_max``.
+    """
+    entry = lookup(bare_model_name(model))
+    if not entry or not entry.max_ctx:
+        return None
+    hard_max = int(entry.max_ctx)
+    lo = min(_CTX_MIN, hard_max)
+    if ram_gb is None:
+        safe = hard_max
+    else:
+        safe = hard_max
+        for cap_ram, cap_ctx in _SAFE_CTX_LADDER:
+            if ram_gb <= cap_ram:
+                safe = min(cap_ctx, hard_max)
+                break
+    return (lo, safe, hard_max)
 
 
 def model_supports_think(model: str) -> bool:
