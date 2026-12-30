@@ -1,10 +1,13 @@
 """Chat-history summaries on the local model, for offline turns. No cloud fallback."""
 from __future__ import annotations
 
+import asyncio
+
 from .offline_client import (
     _strip_template_leaks,
     effective_num_ctx,
     ollama_chat_stream,
+    require_local,
     resolve_offline_model,
 )
 
@@ -15,6 +18,7 @@ async def summarize_locally(system: str, text: str, max_tokens: int) -> str:
     # broken stream leaves it missing.
     status: dict = {}
     parts = []
+    await asyncio.to_thread(require_local, resolve_offline_model(), ask_server=True)
     async for delta in ollama_chat_stream(
         [{"role": "system", "content": system}, {"role": "user", "content": text}],
         num_predict=max_tokens,

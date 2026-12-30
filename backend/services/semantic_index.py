@@ -18,6 +18,7 @@ from services import semantic_store as store
 from services.ast_parser import ASTParser, detect_language
 from services.limits import REPO_SEARCH_MAX_CHARS
 from services.offline.bundled_ollama import ensure_started
+from services.offline.local_only import is_local_url
 from services.offline.offline_client import ollama_connect_url
 from services.semantic_chunks import CHUNK_VERSION, chunk_file
 from services.semantic_models import DEFAULT_EMBED_MODEL, embed_model, is_installed
@@ -52,6 +53,8 @@ class EmbedError(Exception):
 
 def _embed_call(texts, model):
     """List of float vectors, one per text. Raises EmbedError. The single seam tests replace."""
+    if not is_local_url(get_setting("ollama_base_url", "http://localhost:11434")):
+        raise EmbedError("remote_ollama_url")  # code must not leave this machine
     base = ollama_base()
     try:
         r = httpx.post(f"{base}/api/embed",

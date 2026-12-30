@@ -192,6 +192,7 @@ def get_settings(request: Request):
         qa_diff_first=str(s.get("qa_diff_first", "1")).strip().lower() in ("1", "true", "yes", "on"),
         is_hosted=USE_POSTGRES,
         reasoning_effort=_saved_effort(s.get("reasoning_effort", "")),
+        offline_thinking=s.get("offline_thinking", ""),
         context_budgets={
             model: budget for model in sorted(_context_picker_ids())
             if (budget := saved_context_budget(model, user_id, settings=s)) is not None
@@ -394,22 +395,28 @@ def get_available_models(request: Request):
 
     # Offline mode — return ONLY Ollama models, hide cloud models entirely
     s = get_all_settings()
-    if s.get("ollama_enabled", "false").lower() == "true":
+    toggled = s.get("ollama_enabled", "false").lower() == "true"
+    # An `ollama:` model is offline too. The toggle is off then, so the cloud
+    # list stays available: it is the way out.
+    if toggled or s.get("architect_model", "").startswith("ollama:"):
         base_url = s.get("ollama_base_url", "http://localhost:11434")
         from services.offline.offline_client import ollama_connect_url
         call_url = ollama_connect_url(base_url)
         from services.offline.ollama_models import offline_model_choices
+        from services.offline.local_only import local_model_names
         installed_names = None
         try:
             resp = httpx.get(f"{call_url}/api/tags", timeout=3)
             resp.raise_for_status()
-            installed_names = [m.get("name", "") for m in resp.json().get("models", [])]
+            installed_names = local_model_names(resp.json().get("models", []))
         except Exception:
             installed_names = None
         ollama_models = offline_model_choices(installed_names)
         if installed_names is None:
             for model in ollama_models:
                 model["description"] = "Ollama is not answering. Open the Ollama app on this Mac. " + model["description"]
+        if not toggled:
+            ollama_models = ollama_models + _with_effort(claude_models + openai_models + grok_models)
         return {
             "models": ollama_models,
             "pipeline_modes": [
@@ -624,7 +631,8 @@ def _ollama_call_base(raw) -> str:
 @router.get("/ollama/catalog")
 def ollama_catalog(base_url: str = ""):
     _local_only()
-    from services.offline.ollama_models import CATALOG
+    from services.offline.ollama_models import CATALOG, installed_tag, slow_warning
+    from services.offline.local_only import is_cloud_name, is_remote_entry
 
     saved = _ollama_base(base_url)
     base = _ollama_call_base(base_url)
@@ -637,6 +645,8 @@ def ollama_catalog(base_url: str = ""):
         reachable = True
         installed = {}
         for m in r.json().get("models", []):
+            if is_remote_entry(m) or is_cloud_name(str(m.get("name", ""))):
+                continue
             installed[str(m.get("name", "")).lower()] = round(m.get("size", 0) / 1e9, 1)
         return True
 
@@ -665,7 +675,8 @@ def ollama_catalog(base_url: str = ""):
                 "min_ram_gb": m.min_ram_gb,
                 "tools": m.tools,
                 "size_gb": m.size_gb,
-                "installed": m.id.lower() in installed,
+                "installed": bool(installed_tag(m, installed)),
+                "warning": slow_warning(m.id, _host_ram_gb()),
             }
             for m in CATALOG
         ],
@@ -698,6 +709,9 @@ async def ollama_pull(body: dict):
             )
     saved = _ollama_base((body or {}).get("base_url"))
     base = _ollama_call_base((body or {}).get("base_url"))
+    from services.offline.local_only import refusal
+    if refused := refusal(saved):
+        raise HTTPException(status_code=400, detail=refused)
     if entry.id in _PULLS:
         raise HTTPException(status_code=409, detail="That model is already downloading.")
     # Start the bundled Ollama app when its server is down (the catalog route does this too).
@@ -706,6 +720,11 @@ async def ollama_pull(body: dict):
     import asyncio as _asyncio
 
     await _asyncio.to_thread(ensure_started, base)
+
+    from services.offline.offline_client import ollama_version
+    from services.offline.ollama_models import outdated_ollama
+    if too_old := outdated_ollama(entry.id, await _asyncio.to_thread(ollama_version, base)):
+        raise HTTPException(status_code=400, detail=too_old)
 
     async def relay():
         _PULLS.add(entry.id)

@@ -11,6 +11,7 @@ import { clientLog } from '../lib/clientLog'
 import { saveBlob } from '../lib/saveBlob'
 import { debugLogQuery, downloadDebugLog } from '../lib/debugLogExport'
 import { effortOptions } from '../lib/effortOptions'
+import { isOfflineSettings } from '../lib/offlineMode'
 import { missingModelNote } from '../lib/modelAvailability'
 import { etaMinutes, etaText, pushSample, type EtaSample } from '../lib/indexEta'
 import { AwsConnectModal, shortAwsCli } from './AwsConnectModal'
@@ -164,6 +165,7 @@ export function SettingsModal() {
     qa_auto_fix_rounds: 1,
     qa_diff_first: true,
     reasoning_effort: '',
+    offline_thinking: '',
   })
   const [localRules, setLocalRules] = useState<string[]>([])
   const [localHelper, setLocalHelper] = useState<boolean | null>(null)
@@ -254,36 +256,9 @@ export function SettingsModal() {
     }
   }
 
-  useEffect(() => {
-    if (settings) {
-      setForm({
-        architect_model: settings.architect_model,
-        surgeon_model: settings.surgeon_model,
-        confidence_threshold: settings.confidence_threshold,
-        temperature_architect: settings.temperature_architect,
-        temperature_surgeon: settings.temperature_surgeon,
-        auto_backup: settings.auto_backup,
-        font_size: settings.font_size,
-        workspace_path: settings.workspace_path,
-        ollama_enabled: (settings as any).ollama_enabled || false,
-        ollama_base_url: (settings as any).ollama_base_url || 'http://localhost:11434',
-        ollama_model: (settings as any).ollama_model || 'qwen2.5-coder:7b',
-        web_search_enabled: (settings as any).web_search_enabled !== false,
-        git_agent_tools: (settings as any).git_agent_tools !== false,
-        local_agent_tools: (settings as any).local_agent_tools !== false,
-        qa_enabled: (settings as any).qa_enabled !== false,
-        qa_auto_fix_rounds: Number((settings as any).qa_auto_fix_rounds ?? 1),
-        qa_diff_first: (settings as any).qa_diff_first !== false,
-        reasoning_effort: (settings as any).reasoning_effort || '',
-      })
-    }
-    api.settings.localAgent().then((s) => {
-      setLocalHelper(!!s.helper)
-      setLocalRules(s.rules || [])
-    }).catch(() => {})
-    refreshModels()
+  // Each of these calls an outside service. Offline they wait for the button.
+  const checkConnections = useCallback(() => {
     try { (api as any).github.status().then((s: any) => setGithubStatus(s)).catch(() => {}) } catch(_) {}
-    try { (api as any).githubApp.config().then((d: { enabled?: boolean }) => setGithubAppEnabled(!!d?.enabled)).catch(() => setGithubAppEnabled(false)) } catch(_) {}
     try { (api as any).vercel.status().then((s: any) => setVercelStatus(s)).catch(() => {}) } catch(_) {}
     try { api.aws.status().then((s) => setAwsStatus(s)).catch(() => {}) } catch(_) {}
     try { (api as any).railway.status().then((s: any) => setRailwayStatus(s)).catch(() => {}) } catch(_) {}
@@ -302,6 +277,39 @@ export function SettingsModal() {
     } catch (_) {
       clientLog('grok_status_threw', {})
     }
+  }, [])
+
+  useEffect(() => {
+    // Wait for settings: until then it is not known whether checks may run.
+    if (!settings) return
+    setForm({
+      architect_model: settings.architect_model,
+      surgeon_model: settings.surgeon_model,
+      confidence_threshold: settings.confidence_threshold,
+      temperature_architect: settings.temperature_architect,
+      temperature_surgeon: settings.temperature_surgeon,
+      auto_backup: settings.auto_backup,
+      font_size: settings.font_size,
+      workspace_path: settings.workspace_path,
+      ollama_enabled: (settings as any).ollama_enabled || false,
+      ollama_base_url: (settings as any).ollama_base_url || 'http://localhost:11434',
+      ollama_model: (settings as any).ollama_model || 'qwen2.5-coder:7b',
+      web_search_enabled: (settings as any).web_search_enabled !== false,
+      git_agent_tools: (settings as any).git_agent_tools !== false,
+      local_agent_tools: (settings as any).local_agent_tools !== false,
+      qa_enabled: (settings as any).qa_enabled !== false,
+      qa_auto_fix_rounds: Number((settings as any).qa_auto_fix_rounds ?? 1),
+      qa_diff_first: (settings as any).qa_diff_first !== false,
+      reasoning_effort: (settings as any).reasoning_effort || '',
+      offline_thinking: settings.offline_thinking || '',
+    })
+    api.settings.localAgent().then((s) => {
+      setLocalHelper(!!s.helper)
+      setLocalRules(s.rules || [])
+    }).catch(() => {})
+    refreshModels()
+    try { (api as any).githubApp.config().then((d: { enabled?: boolean }) => setGithubAppEnabled(!!d?.enabled)).catch(() => setGithubAppEnabled(false)) } catch(_) {}
+    if (!isOfflineSettings(settings)) checkConnections()
   }, [settings, settingsOpen])
 
   const handleVerifyGrokKey = async () => {
@@ -653,6 +661,14 @@ export function SettingsModal() {
 
           {/* Tab content */}
           <div className={`flex-1 overflow-y-auto min-w-0 ${tab === 'models' ? 'px-5 py-4 max-sm:px-3' : 'p-6 max-sm:p-4'}`}>
+            {isOfflineSettings(settings) && ['api', 'github', 'vercel', 'aws', 'railway'].includes(tab) && (
+              <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-xs text-muted">
+                <span>Offline mode: connections are not checked until you ask.</span>
+                <button type="button" onClick={checkConnections} className="shrink-0 rounded border border-border px-2 py-1 text-ink hover:bg-overlay">
+                  Check connection
+                </button>
+              </div>
+            )}
             {tab === 'api' && (
               <div className="space-y-4">
                 {/* Anthropic / Claude Key */}
@@ -1057,6 +1073,18 @@ export function SettingsModal() {
                         <input type="text" value={form.ollama_model} onChange={(e) => upd('ollama_model')(e.target.value)}
                           placeholder="qwen2.5-coder:7b"
                           className="w-full bg-overlay border border-border rounded-lg px-3 py-2 text-sm text-ink" />
+                      </Field>
+                      <Field label="Thinking (large local models)">
+                        <Select id="settings-offline-thinking" value={form.offline_thinking} onChange={upd('offline_thinking')}
+                          options={[
+                            { value: '', label: 'Default (on)' },
+                            { value: 'off', label: 'Off' },
+                            { value: 'low', label: 'Low' },
+                            { value: 'medium', label: 'Medium' },
+                            { value: 'high', label: 'High' },
+                            { value: 'xhigh', label: 'Maximum' },
+                          ]} />
+                        <p className="mt-1.5 text-xs text-muted">Thinking makes replies slower. Muse cannot turn it off. A level a model lacks is rounded to the nearest one.</p>
                       </Field>
                       {!settings?.is_hosted && (
                         <div className="space-y-3">
@@ -1662,6 +1690,7 @@ function OllamaCatalogCard({
     min_ram_gb: number
     size_gb: number
     installed: boolean
+    warning?: string
   }
   pulling?: { pct: number; status: string }
   ollamaSettingsDirty: boolean
@@ -1692,6 +1721,7 @@ function OllamaCatalogCard({
           </div>
           <div className="text-xs text-muted mt-0.5">{m.description}</div>
           <div className="text-xs text-faint mt-0.5">~{m.size_gb} GB</div>
+          {m.warning && <div className="text-xs text-red-500 mt-1">{m.warning}</div>}
           {ramTooLow && (
             <div className="text-xs text-red-500 mt-1">
               This Mac has {systemRamGb} GB. This model needs {m.min_ram_gb} GB.
@@ -1708,6 +1738,7 @@ function OllamaCatalogCard({
               type="button"
               disabled={ollamaSettingsDirty || ramTooLow}
               onClick={onDownload}
+              title={m.warning || undefined}
               className="btn-primary px-3 py-1 text-xs disabled:opacity-50"
             >
               Download
@@ -1977,35 +2008,42 @@ function OfflineModeHelp() {
           <span className="text-ink">What can still go out:</span> Build and Resume use a cloud model, after you
           confirm. Continuing an offline chat on a cloud model sends its history and summaries. Turn off any cloud run
           already in progress yourself; switching offline on does not stop it. A save that fails can send that
-          file&apos;s code to Claude. Features you open that use an online service, such as GitHub, still do, and the
-          Mac app still checks for updates.
+          file&apos;s code to Claude. Features you open that use an online service, such as GitHub, still do. While
+          offline mode is on, the Mac app checks for updates only when you choose Help, Check for Updates.
         </p>
         <p>
-          <span className="text-ink">Qwen3.8 27B</span> and <span className="text-ink">Qwen4 35B-A3B</span> are optional
-          large models. Each needs a Mac with 32 GB of memory or more (about 18 GB and 37 GB to download). Download
-          them under Large models below; other Qwen4 downloads run as plain chat.
+          <span className="text-ink">Qwen3.8 27B</span>, <span className="text-ink">Muse Glimmer 1.5 30B</span> and
+          {' '}<span className="text-ink">Qwen4 35B-A3B</span> are optional large models for Macs with 32 GB of memory or
+          more (about 18, 19 and 37 GB to download). Qwen4 is very slow on a 32 GB Mac. Download them under Large
+          models below; other Qwen4 downloads run as plain chat.
         </p>
         <p>
-          Both can read your attached files and the open folder, search it, look up the history of attached files,
-          search your saved plans and draw diagrams.
+          All three can read your attached files, images and the open folder, work with spreadsheets, search file
+          history and saved plans, draw diagrams, and ask to take a screenshot of SurgicalAI.
         </p>
         <p>
-          In Edit mode they can propose file changes and new files as cards. You can apply them yourself, or ask the
-          model to apply, save or undo them; it shows a card and waits for your approval.
+          In Edit mode they can propose file changes, and after you approve a card they can run commands, start
+          processes such as a dev server, and use git add, commit, branch, stash and switch. Commands run in a sandbox
+          with no internet. They cannot push, fetch or install from the network. Processes and git changes need the
+          app running on macOS, not Docker.
         </p>
         <p>
-          If the Mac helper is on and a folder is open, they can also run read-only shell and git commands. They
-          cannot run commands that change things or search the web.
+          If Browser agent tools are on in Settings, they can use a separate browser window that only opens pages
+          served by this Mac.
+        </p>
+        <p>
+          Qwen2.5-Coder 7B and Qwen3 14B Uncensored can only read: attached files, the open folder, history and saved
+          plans. They cannot run commands or change anything.
         </p>
         <p>
           Asking to change an attached file rewrites the chat&apos;s copy, which you can undo. Your folder is not touched.
         </p>
         <p>
-          They reply slowly and stay loaded for 30 minutes after a reply, using a large share of your Mac&apos;s memory.
+          Large models reply slowly and stay loaded for 30 minutes after a reply, using a large share of your Mac&apos;s
+          memory.
         </p>
         <p>
-          Smaller local models stay on plain chat and single-file rewrites. Agent mode and multi-step tasks are not
-          available offline. Closing Settings pauses a download; press Download again to resume.
+          Agent mode and multi-step tasks are not available offline. Closing Settings pauses a download; press Download again to resume.
         </p>
       </div>
     </div>

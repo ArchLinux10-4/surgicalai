@@ -6,8 +6,8 @@ import time
 from . import actions, policy
 from .constants import (ACTION_TIMEOUT_S, APPROVAL_TIMEOUT_S, ASK_PLAN_MAX_CALLS, MAX_CALLS_PER_TURN,
                         MAX_SCREENSHOTS_PER_TURN, RESPONSE_TYPE, SETTLE_TIMEOUT_S)
-from .driver import DriverError, get_driver
-from .gate import browser_agent_available
+from .driver import DriverError, get_driver, get_local_driver
+from .gate import browser_agent_available, offline_browser_available
 from services.cli_approval import inbox_closed, poll_client_message
 
 REJECT_NOTE = "REJECTED: the user rejected this browser action. Do not retry it unless they ask."
@@ -67,7 +67,8 @@ async def wait_browser_decision(client_inbox, timeout: float | None = APPROVAL_T
 
 
 async def run_browser_call(data, mode, calls_so_far, client_inbox, *,
-                           user_id="", dlog=None, session_id="", timeout=APPROVAL_TIMEOUT_S):
+                           user_id="", dlog=None, session_id="", timeout=APPROVAL_TIMEOUT_S,
+                           offline=False):
     """Yield client events, then exactly one browser_done dict. Never raises."""
     waited = 0.0
     mode_l = (mode or "").strip().lower()
@@ -84,7 +85,7 @@ async def run_browser_call(data, mode, calls_so_far, client_inbox, *,
     if calls_so_far == 0:
         _STOPPED.discard(session_id)
         _SHOTS.pop(session_id, None)
-    if not browser_agent_available(user_id):
+    if not (offline_browser_available() if offline else browser_agent_available(user_id)):
         yield done("The browser tool is off.")
         return
     call = data if isinstance(data, dict) else {"_invalid": "BAD_CALL: send one JSON object."}
@@ -102,7 +103,7 @@ async def run_browser_call(data, mode, calls_so_far, client_inbox, *,
         return
 
     try:
-        driver = get_driver()
+        driver = get_local_driver() if offline else get_driver()
     except Exception as exc:
         yield done(NOT_RUNNING_NOTE.format(str(exc)[:200]))
         return
@@ -124,7 +125,7 @@ async def run_browser_call(data, mode, calls_so_far, client_inbox, *,
                 return
         decision, reason = policy.classify(
             call, mode=mode_l, target_url=target, allowed_hosts=load_allowed_hosts(user_id),
-            is_app_page=pre["app"], is_password=pre["password"])
+            is_app_page=pre["app"], is_password=pre["password"], local_only=offline)
         if decision == "deny":
             yield shown(call, False, pre["url"])
             yield done(reason)

@@ -160,9 +160,9 @@ def test_ollama_chat_once_payload_think_false_for_qwen3(monkeypatch):
 
 
 def test_ollama_request_options_qwen3(monkeypatch):
-    _settings(monkeypatch, ollama_num_ctx="16384")
+    _settings(monkeypatch, ollama_num_ctx="16384", offline_thinking="off")
     out = ollama_request_options("qwen3.8:27b")
-    assert out == {"options": {"num_ctx": 16384}, "think": False}
+    assert out == {"options": {"num_ctx": 32768}, "think": False}
     out7 = ollama_request_options("qwen2.5-coder:7b")
     assert "think" not in out7
     merged = ollama_request_options("qwen2.5-coder:7b", {"temperature": 0.3})
@@ -205,13 +205,46 @@ def test_catalog_entry_can_pin_context_and_skip_think(monkeypatch):
     assert custom["options"]["num_ctx"] == 8192
 
 
-def test_shipped_catalog_does_not_pin_context(monkeypatch):
+def test_only_the_large_models_pin_context(monkeypatch):
     import services.offline.ollama_models as om
 
-    assert all(m.num_ctx == 0 for m in om.CATALOG)
+    assert {m.id for m in om.CATALOG if m.num_ctx} == {m.id for m in om.CATALOG if m.large}
     _settings(monkeypatch, ollama_num_ctx="16384")
-    assert ollama_request_options("qwen3.8:27b")["options"]["num_ctx"] == 16384
+    assert ollama_request_options("qwen3.8:27b")["options"]["num_ctx"] == 32768
     assert ollama_request_options(UNCENSORED)["options"]["num_ctx"] == 16384
+
+
+@pytest.mark.parametrize("ram,expected", [(16.0, 65536), (32.0, 65536), (64.0, 131072), (None, 131072)])
+def test_context_is_capped_on_small_macs(monkeypatch, ram, expected):
+    _settings(monkeypatch, ollama_num_ctx="131072")
+    monkeypatch.setattr(oc, "host_ram_gb", lambda: ram)
+    assert oc.effective_num_ctx("qwen3.8:27b") == expected
+
+
+@pytest.mark.parametrize("model,chosen,chat,background", [
+    ("qwen3.8:27b", "", "medium", False),
+    ("qwen3.8:27b", "off", False, False),
+    ("qwen3.8:27b", "high", "medium", False),
+    ("qwen4:35b-a3b-q4_K_M", "", "low", False),
+    ("qwen4:35b-a3b-q4_K_M", "medium", "low", False),
+    ("muse-glimmer-1.5:30b-q4_K", "", "medium", "low"),
+    ("muse-glimmer-1.5:latest", "off", "low", "low"),
+    ("muse-glimmer-1.5:30b", "xhigh", "xhigh", "low"),
+])
+def test_thinking_level_per_model(monkeypatch, model, chosen, chat, background):
+    _settings(monkeypatch, offline_thinking=chosen)
+    assert ollama_request_options(model)["think"] == chat
+    assert ollama_request_options(model, background=True)["think"] == background
+
+
+def test_muse_rewrites_use_its_own_sampling_and_get_room_to_think(monkeypatch):
+    _settings(monkeypatch, architect_model="ollama:muse-glimmer-1.5:30b-q4_K")
+    monkeypatch.setattr(oc.httpx, "AsyncClient", _RecordingClient)
+    asyncio.run(oc.ollama_chat_once([{"role": "user", "content": "hi"}], num_predict=500))
+    opts = _RecordingClient.last_payload["options"]
+    assert (opts["temperature"], opts["top_p"], opts["top_k"]) == (1.0, 0.95, 64)
+    assert opts["num_predict"] == 500 + 2048
+    assert _RecordingClient.last_payload["think"] == "low"
 
 
 def test_unknown_qwen3_name_still_sends_think_false(monkeypatch):

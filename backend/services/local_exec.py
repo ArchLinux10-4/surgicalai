@@ -707,8 +707,28 @@ def format_local_result(out: dict, cap: int = _OUTPUT_CAP) -> str:
     return "\n".join([head, "stdout:", stdout, "stderr:", stderr]).strip()
 
 
+OFFLINE_NO_WRITE = "run_local cannot write files offline. Use write_file or edit_file."
+NO_SANDBOX_NOTE = (
+    "Nothing ran: offline commands need the sandboxed Mac helper, and the running helper "
+    "does not have it or failed its test. Restart the app or reinstall the folder helper."
+)
+
+
 def _perform(state: dict) -> dict:
     action = state.get("action")
+    if action == "exec" and state.get("sandbox_root") is not None:
+        from services.offline.offline_sandbox import blocked_ports, protected_dirs
+        root = state["sandbox_root"]
+        return _call_helper("/exec-sandboxed", {
+            "argv": state.get("argv") or [],
+            "root": root,
+            "cwd": state.get("cwd") or root,
+            # A command that ran without a card is a read and cannot write.
+            "writable": state.get("level") != "read",
+            "ports": blocked_ports(),
+            "protect": protected_dirs(),
+            "timeout_s": 120,
+        }, timeout=130)
     if action == "exec":
         return _call_helper("/exec", {
             "argv": state.get("argv") or [],
@@ -858,8 +878,12 @@ async def resolve_local_call(
     root: str = "",
     timeout: float | None = None,
     force_enabled: bool = False,
+    offline: bool = False,
 ):
-    """Yield SSE payloads, then one local_done dict."""
+    """Yield SSE payloads, then one local_done dict.
+
+    ``offline`` sandboxes every command and ignores saved "always allow" rules.
+    """
     try:
         from database import USE_POSTGRES
         hosted = bool(USE_POSTGRES)
@@ -877,8 +901,18 @@ async def resolve_local_call(
             "target": "",
         }
         return
-    rules = load_allowlist(user_id)
+    rules = [] if offline else load_allowlist(user_id)
     state = begin_local_call(body, mode, calls_so_far, root, rules)
+    if offline and (state["run"] or state["needs_approval"]):
+        refused = ""
+        if state["action"] == "write":
+            refused = OFFLINE_NO_WRITE
+        elif state["action"] == "exec":
+            from services.offline.offline_sandbox import helper_ready
+            if not await asyncio.to_thread(helper_ready):
+                refused = NO_SANDBOX_NOTE
+        if refused:
+            state.update(run=False, needs_approval=False, note=refused)
     if state["needs_approval"] and client_inbox is None:
         yield {
             "type": "local_done",
@@ -918,6 +952,7 @@ async def resolve_local_call(
             "target": state.get("target") or "",
             "summary": state.get("summary") or "",
             "cwd": state.get("cwd") or "",
+            **({"allow_always": False} if offline else {}),
         }
         started_wait = time.perf_counter()
         state = await _after_decision(state, client_inbox, timeout, root, rules)
@@ -957,6 +992,8 @@ async def resolve_local_call(
         return
     yield {"type": "progress", "content": f"Running {_running_label(state)}..."}
     started = time.perf_counter()
+    if offline:
+        state["sandbox_root"] = root
     out = await asyncio.to_thread(_perform, state)
     if (
         state.get("action") == "write"
@@ -971,7 +1008,7 @@ async def resolve_local_call(
             )
         except Exception:
             pass
-    if state.get("always"):
+    if state.get("always") and not offline:
         _remember_always(state, user_id, rules)
     cap = OFFLINE_OUTPUT_MAX_CHARS if force_enabled else _OUTPUT_CAP
     text = format_local_result(out, cap=cap)

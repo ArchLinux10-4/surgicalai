@@ -21,19 +21,21 @@ export function LocalLevelPill({ level }: { level?: string }) {
 }
 
 export function LocalApprovalCard({
-  command, level, title, summary, cwd, onDecide,
+  command, level, title, summary, cwd, allowAlwaysOffered = true, onDecide,
 }: {
   command: string
   level?: string
   title?: string
   summary?: string
   cwd?: string
+  /** False for offline replies, which never save an "always allow" rule. */
+  allowAlwaysOffered?: boolean
   onDecide: (action: 'approve' | 'reject' | 'edit', command: string, always?: boolean) => void
 }) {
   const [draft, setDraft] = useState(command)
   useEffect(() => { setDraft(command) }, [command])
   const changed = draft.trim() !== command.trim()
-  const allowAlways = canAlwaysAllowLocal(level, command) && !changed
+  const allowAlways = allowAlwaysOffered && canAlwaysAllowLocal(level, command) && !changed
   return (
     <ApprovalFrame source="This Mac" danger={level === 'delete' || level === 'protected'}>
     <div className="flex flex-wrap items-center gap-2">

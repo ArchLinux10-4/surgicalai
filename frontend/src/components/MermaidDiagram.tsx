@@ -1,4 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { blockRemoteLoads } from '../lib/offlineMode'
+import { useOffline } from '../lib/useOffline'
 import ContentCopy from '@mui/icons-material/ContentCopy'
 import Check from '@mui/icons-material/Check'
 import OpenInFull from '@mui/icons-material/OpenInFull'
@@ -69,6 +71,7 @@ function queueRender<T>(fn: () => Promise<T>): Promise<T> {
 
 export function MermaidDiagram({ code }: { code: string }) {
   const theme = useThemeStore((s) => s.theme)
+  const offline = useOffline()
   const rawId = useId().replace(/:/g, '')
   const hostRef = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string | null>(null)
@@ -81,7 +84,8 @@ export function MermaidDiagram({ code }: { code: string }) {
   useEffect(() => {
     if (!source || showSource) return
     let cancelled = false
-    const cacheKey = `${theme}:${hashCode(source)}`
+    const drawn = offline ? blockRemoteLoads(source) : source
+    const cacheKey = `${theme}:${hashCode(drawn)}`
 
     const run = async () => {
       const cached = svgCache.get(cacheKey)
@@ -93,8 +97,8 @@ export function MermaidDiagram({ code }: { code: string }) {
       await queueRender(async () => {
         if (cancelled) return
         const mermaid = await getMermaid(theme)
-        const id = `mmd-${rawId}-${hashCode(source)}`
-        const { svg } = await mermaid.render(id, source)
+        const id = `mmd-${rawId}-${hashCode(drawn)}`
+        const { svg } = await mermaid.render(id, drawn)
         if (cancelled || !hostRef.current) return
         hostRef.current.innerHTML = svg
         svgCache.set(cacheKey, svg)
@@ -110,7 +114,7 @@ export function MermaidDiagram({ code }: { code: string }) {
     return () => {
       cancelled = true
     }
-  }, [source, theme, rawId, showSource])
+  }, [source, theme, rawId, showSource, offline])
 
   const handleCopy = () => {
     void navigator.clipboard.writeText(source)

@@ -196,6 +196,7 @@ interface AppState {
     target?: string
     summary?: string
     cwd?: string
+    allowAlways?: boolean
     reply: (resp: { action: 'approve' | 'reject' | 'edit'; command?: string; always?: boolean }) => boolean
   } | null
   setLocalApproval: (value: AppState['localApproval']) => void

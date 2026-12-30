@@ -265,6 +265,7 @@ def test_tool_loop_payload_think_false_and_instruct_sampling(monkeypatch):
         ollama_model="qwen3.8:27b",
         ollama_base_url=base,
         ollama_num_ctx="16384",
+        offline_thinking="off",
     )
     monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
     monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
@@ -284,7 +285,26 @@ def test_tool_loop_payload_think_false_and_instruct_sampling(monkeypatch):
         assert opts[key] == (0 if key == "presence_penalty" else val)
 
 
-def test_tool_loop_empty_content_uses_thinking(monkeypatch):
+def test_tool_loop_payload_with_thinking_on(monkeypatch):
+    srv, base = _start_fake_ollama([
+        [{"message": {"content": "ok"}, "done": True, "done_reason": "stop"}],
+    ])
+    _settings(monkeypatch, architect_model="ollama:qwen3.8:27b", ollama_base_url=base)
+    monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
+    monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
+    asyncio.run(_collect(run_local_tool_loop(
+        mode="ask", messages=[{"role": "user", "content": "hi"}],
+        session_files=[], session_id="s1", user_id="u1",
+    )))
+    payload = srv.last_payload
+    srv.shutdown()
+    assert payload["think"] == "medium"
+    opts = payload["options"]
+    assert (opts["temperature"], opts["top_p"], opts["top_k"]) == (1.0, 0.95, 20)
+    assert opts["num_predict"] == 16384
+
+
+def test_tool_loop_does_not_show_thinking_as_the_answer(monkeypatch):
     srv, base = _start_fake_ollama([
         [{
             "message": {"content": "", "thinking": "The sky is blue."},
@@ -310,10 +330,11 @@ def test_tool_loop_empty_content_uses_thinking(monkeypatch):
     )))
     srv.shutdown()
     token_lines = [ln for ln in lines if '"type": "token"' in ln]
-    assert any("The sky is blue." in ln for ln in token_lines)
+    assert not any("The sky is blue." in ln for ln in token_lines)
+    assert any("returned no answer text" in ln for ln in token_lines)
 
 
-def test_plain_ollama_empty_content_uses_thinking(monkeypatch):
+def test_plain_ollama_does_not_show_thinking_as_the_answer(monkeypatch):
     srv, base = _start_fake_ollama([
         [{
             "message": {"content": "", "thinking": "Answer in thinking."},
@@ -327,6 +348,7 @@ def test_plain_ollama_empty_content_uses_thinking(monkeypatch):
         ollama_model="qwen3.8:27b",
         ollama_base_url=base,
         ollama_num_ctx="16384",
+        offline_thinking="off",
     )
     lines = asyncio.run(_collect(_plain_ollama_answer(
         [{"role": "user", "content": "hi"}],
@@ -336,7 +358,19 @@ def test_plain_ollama_empty_content_uses_thinking(monkeypatch):
     # Plain chat keeps the model card's penalty; only tool turns send 0.
     assert srv.last_payload["options"]["presence_penalty"] == 1.5
     srv.shutdown()
-    assert any("Answer in thinking." in ln and '"type": "token"' in ln for ln in lines)
+    assert not any("Answer in thinking." in ln and '"type": "token"' in ln for ln in lines)
+    assert any("returned no answer text" in ln for ln in lines)
+
+
+def test_plain_ollama_keeps_the_fallback_for_models_without_levels(monkeypatch):
+    srv, base = _start_fake_ollama([
+        [{"message": {"content": "", "thinking": "Routed answer."}, "done": True, "done_reason": "stop"}],
+    ])
+    model = "hf.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF:Q5_K_M"
+    _settings(monkeypatch, architect_model=f"ollama:{model}", ollama_base_url=base)
+    lines = asyncio.run(_collect(_plain_ollama_answer([{"role": "user", "content": "hi"}], model, base)))
+    srv.shutdown()
+    assert any("Routed answer." in ln for ln in lines)
 
 
 def test_run_local_tool_loop_fail_soft_round_one(monkeypatch):
@@ -425,7 +459,7 @@ def test_offline_routing_new_file_vs_rewrite(monkeypatch):
     monkeypatch.setattr(op, "_run_offline_edit", _edit)
     monkeypatch.setattr(op, "run_local_tool_loop", _loop)
     monkeypatch.setattr(op, "_run_offline_chat", _chat)
-    monkeypatch.setattr(op, "tools_supported", lambda _m: True)
+    monkeypatch.setattr(op, "tools_supported", lambda _m: False)
     monkeypatch.setattr(
         op,
         "get_offline_config",
@@ -446,14 +480,14 @@ def test_offline_routing_new_file_vs_rewrite(monkeypatch):
     )))
     assert calls == {"edit": 1, "loop": 0, "chat": 0}
 
-    asyncio.run(_drain(op.run_offline_stream(
-        session_files=files,
-        user_request="add a new file for tests",
-        conversation_history=[],
-        session_id="s",
-        mode="edit",
-    )))
-    assert calls["loop"] == 1
+    # A model with write tools proposes the change instead of saving a rewrite.
+    monkeypatch.setattr(op, "tools_supported", lambda _m: True)
+    for request in ("fix the bug", "add a new file for tests"):
+        asyncio.run(_drain(op.run_offline_stream(
+            session_files=files, user_request=request, conversation_history=[],
+            session_id="s", mode="edit",
+        )))
+    assert calls == {"edit": 1, "loop": 2, "chat": 0}
 
 
 def test_asks_for_new_file():
@@ -654,6 +688,8 @@ def test_loop_runs_git_and_local_read_only(monkeypatch):
     monkeypatch.setattr("services.git_cli.git_agent_tools_enabled", lambda: True)
     monkeypatch.setattr("services.git_cli.resolve_git_call", _fake_git)
     monkeypatch.setattr("services.local_exec.resolve_local_call", _fake_local)
+    monkeypatch.setattr(  # as in Docker: no sandbox in the backend
+        "services.offline.offline_sandbox.backend_problem", lambda: "not macOS")
     monkeypatch.setattr(
         "services.grok_ask_plan_native._dispatch_context_request",
         lambda *a, **k: "skip",
@@ -781,7 +817,7 @@ def test_supported_model_offers_request_history(monkeypatch):
 
 def test_unsupported_model_hides_request_history(monkeypatch):
     lines, payloads = _history_round(
-        monkeypatch, "qwen2.5-coder:7b",
+        monkeypatch, "llama3:8b",
         [{"filename": "a.py", "content": "x = 1"}],
         "request_file", {"filename": "a.py"},
         lambda *a, **k: "file",
@@ -962,7 +998,7 @@ def test_plan_output_is_capped_and_schemas_reserve_context():
     assert len(protect_system_prompt(msgs, 16384, reserve_chars=4000)[0]["content"]) < 46000
 
 
-def test_change_commands_and_diagrams_skip_the_rewrite(monkeypatch):
+def test_models_with_write_tools_never_take_the_rewrite_path(monkeypatch):
     from services.offline import offline_pipeline as op
 
     seen = []
@@ -987,7 +1023,7 @@ def test_change_commands_and_diagrams_skip_the_rewrite(monkeypatch):
             user_request=request, conversation_history=[], session_id="s",
             mode="edit", client_inbox="inbox",
         )))
-    assert seen == [("loop", "inbox"), ("loop", "inbox"), "edit"]
+    assert seen == [("loop", "inbox")] * 3
 
 
 # ── Proposal tools: offered only when usable, no write without approval ──

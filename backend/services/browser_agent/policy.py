@@ -26,8 +26,37 @@ def site_of(url: str) -> str:
     return split_host(url)[0]
 
 
+OFFLINE_NOTE = "BLOCKED: the offline browser only opens pages on this computer (localhost)."
+_THIS_COMPUTER = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def blocked_local_ports() -> set:
+    """Ports of the services that could reach the internet for a page: helper, backend, Ollama."""
+    import os
+
+    ports = {HELPER_PORT, 11434}
+    for name in ("PORT", "SURGICALAI_PORT"):
+        if os.environ.get(name, "").isdigit():
+            ports.add(int(os.environ[name]))
+    ports.add(47321)
+    try:
+        from services.offline.offline_client import get_offline_config
+        ports.add(urlsplit(get_offline_config()["base_url"]).port or 11434)
+    except Exception:
+        pass
+    return ports
+
+
+def is_this_computer(url: str) -> bool:
+    """An http(s) address on this computer that is not one of the blocked services."""
+    host, port, scheme = split_host(url)
+    if scheme not in ("http", "https") or host not in _THIS_COMPUTER:
+        return False
+    return (port or (443 if scheme == "https" else 80)) not in blocked_local_ports()
+
+
 def classify(call: dict, *, mode: str, target_url: str, allowed_hosts=(),
-             is_app_page: bool = False, is_password: bool = False):
+             is_app_page: bool = False, is_password: bool = False, local_only: bool = False):
     """Return (decision, reason). decision is read, auto, ask or deny."""
     action = call["action"]
     if action in READ_ACTIONS:
@@ -36,6 +65,11 @@ def classify(call: dict, *, mode: str, target_url: str, allowed_hosts=(),
         return "deny", ASK_PLAN_NOTE
     if action in EDIT_READ_ACTIONS:
         return "read", ""
+    if local_only:
+        if action.startswith("tab_"):
+            return "deny", "BAD_CALL: the offline browser has one tab. Use navigate."
+        if action == "navigate" and not is_this_computer(target_url):
+            return "deny", OFFLINE_NOTE
     host, port, scheme = split_host(target_url)
     if scheme not in ("http", "https", "about", ""):
         return "deny", "BAD_CALL: only http and https pages can be opened."

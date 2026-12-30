@@ -15,6 +15,7 @@ export function ProcessDock() {
       title={slot.title || 'Process'}
       summary={slot.summary}
       cwd={slot.cwd}
+      allowAlwaysOffered={slot.allowAlways}
       onDecide={(action, command, always) => {
         slot.reply({ action, command, always })
         setApproval(null)

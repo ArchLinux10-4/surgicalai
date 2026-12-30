@@ -56,8 +56,9 @@ def test_tools_supported_only_for_large_catalog_entry():
     assert tools_supported("hf.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF:Q5_K_M") is False
     assert lookup("qwen3.8:27b") is not None
     assert lookup("qwen3.8:27b").supports_think is True
-    # Only the two large models are tool-capable until an eval earns another row.
-    assert [m.id for m in CATALOG if m.tools] == ["qwen3.8:27b", "qwen4:35b-a3b-q4_K_M"]
+    # Only the large models get the full tool set.
+    assert [m.id for m in CATALOG if m.tools] == [
+        "qwen3.8:27b", "qwen4:35b-a3b-q4_K_M", "muse-glimmer-1.5:30b-q4_K"]
     assert lookup("qwen3-coder:30b") is None
 
 
@@ -258,3 +259,33 @@ def test_low_memory_error_names_the_model(monkeypatch, tag, label):
     with pytest.raises(HTTPException) as err:
         asyncio.run(settings_router.ollama_pull({"name": tag}))
     assert err.value.detail == f"{label} needs a Mac with 32 GB of memory. This Mac has 16 GB."
+
+
+def test_muse_tag_aliases_are_the_same_model():
+    for tag in ("muse-glimmer-1.5:30b-q4_K", "muse-glimmer-1.5:30b", "muse-glimmer-1.5:latest"):
+        assert tools_supported(tag) and tools_supported(f"ollama:{tag}")
+
+
+def test_muse_downloaded_under_an_alias_is_offered_under_that_tag():
+    from services.offline.ollama_models import offline_model_choices
+
+    rows = offline_model_choices(["muse-glimmer-1.5:latest"])
+    muse = [r for r in rows if "muse" in r["id"]]
+    assert [(r["id"], r["installed"]) for r in muse] == [("ollama:muse-glimmer-1.5:latest", True)]
+
+
+@pytest.mark.parametrize("version,ok", [
+    ("0.40.26", True), ("0.41.0", True), ("0.40.25", False), ("0.40.21", False), ("", True), ("0.0.0", True),
+])
+def test_muse_needs_a_recent_ollama(version, ok):
+    from services.offline.ollama_models import outdated_ollama
+
+    assert (outdated_ollama("muse-glimmer-1.5:30b-q4_K", version) == "") is ok
+
+
+def test_qwen4_warns_below_48_gb():
+    from services.offline.ollama_models import slow_warning
+
+    assert "very slow" in slow_warning("qwen4:35b-a3b-q4_K_M", 32.0)
+    assert slow_warning("qwen4:35b-a3b-q4_K_M", 64.0) == ""
+    assert slow_warning("qwen3.8:27b", 32.0) == ""

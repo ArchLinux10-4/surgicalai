@@ -28,3 +28,9 @@ export function allowCloudRun(
     `Offline mode is on, but ${label} does not run on your local model. It sends ${what}, your files and chat history to a cloud provider. ${label} anyway?`,
   )
 }
+
+/** Offline, a diagram must not fetch anything: image shapes and CSS url() would. */
+export function blockRemoteLoads(source: string): string {
+  if (!/img\s*:|<img|<image|url\s*\(|themeCSS|!\[/i.test(source)) return source
+  return source.replace(/(https?:)?\/\//gi, 'blocked:')
+}

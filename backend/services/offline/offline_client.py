@@ -29,7 +29,19 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from database import get_setting
-from .ollama_models import catalog_num_ctx, model_supports_think, sampling_options
+from services.semantic_models import is_embed_name
+from . import local_only
+from .ollama_models import (
+    always_samples,
+    bare_model_name,
+    catalog_num_ctx,
+    host_ram_gb,
+    lookup,
+    model_supports_think,
+    outdated_ollama,
+    sampling_options,
+    think_level,
+)
 
 # Conservative defaults — override via Settings.
 DEFAULT_MODEL = "qwen2.5-coder:7b"
@@ -38,6 +50,7 @@ DEFAULT_NUM_CTX = 16384          # explicit — never rely on Ollama's 2048 defa
 DEFAULT_KEEP_ALIVE = "30m"
 CONNECT_TIMEOUT_S = 10
 REQUEST_TIMEOUT_S = 180          # hard ceiling; Ollama has no server-side timeout
+LARGE_REQUEST_TIMEOUT_S = 600
 MAX_RETRIES = 1                  # one retry on hang/timeout, then surface an error
 
 # Leaked chat-template / instruction-echo artifacts seen in quantized builds.
@@ -141,7 +154,25 @@ def get_offline_config() -> dict:
     }
 
 
-def _request_extras(model: str) -> dict:
+# 64K context is the most a Mac with 32 GB or less holds without heavy swapping.
+_SMALL_RAM_GB = 32.5
+_SMALL_RAM_MAX_CTX = 65536
+_THINKING_REPLY_ROOM = 2048
+
+
+def offline_think_level(model: str, *, background: bool = False):
+    """The Thinking setting applied to this model. None: it has no levels."""
+    return think_level(model, get_setting("offline_thinking", ""), background=background)
+
+
+def is_thinking(level) -> bool:
+    return level not in (None, "off")
+
+
+def _request_extras(model: str, background: bool) -> dict:
+    level = offline_think_level(model, background=background)
+    if level is not None:
+        return {"think": False if level == "off" else level}
     return {"think": False} if model_supports_think(model) else {}
 
 
@@ -149,18 +180,87 @@ def effective_num_ctx(model: str) -> int:
     """Catalog context when the user has not changed ollama_num_ctx, else the setting."""
     setting = int(get_setting("ollama_num_ctx", str(DEFAULT_NUM_CTX)) or DEFAULT_NUM_CTX)
     pinned = catalog_num_ctx(model)
-    if pinned and setting == DEFAULT_NUM_CTX:
-        return pinned
-    return setting
+    ctx = pinned if pinned and setting == DEFAULT_NUM_CTX else setting
+    ram = host_ram_gb()
+    if ram is not None and ram <= _SMALL_RAM_GB:
+        return min(ctx, _SMALL_RAM_MAX_CTX)
+    return ctx
 
 
-def ollama_request_options(model: str, options: Optional[dict] = None) -> dict:
-    """num_ctx always. think:false only for models that accept it."""
+def require_local(model: str, *, ask_server: bool = False) -> None:
+    """Raise before anything is sent to a server or cloud model off this machine."""
+    raw = get_setting("ollama_base_url", DEFAULT_BASE_URL)
+    reason = local_only.refusal(
+        raw, model, call_url=ollama_connect_url(raw), ask_server=ask_server)
+    if reason:
+        raise OfflineModelError(reason)
+
+
+def require_recent_ollama(model: str) -> None:
+    """Stop early with a clear message when this Ollama is too old for the model."""
+    if not lookup(bare_model_name(model)):
+        return
+    base = ollama_connect_url(get_setting("ollama_base_url", DEFAULT_BASE_URL))
+    reason = outdated_ollama(model, ollama_version(base))
+    if reason:
+        raise OfflineModelError(reason)
+
+
+def ollama_version(base_url: str) -> str:
+    try:
+        with httpx.Client(timeout=5, trust_env=False) as client:
+            r = client.get(f"{base_url.rstrip('/')}/api/version")
+            r.raise_for_status()
+            return str(r.json().get("version") or "")
+    except Exception:
+        return ""  # not answering: the chat call reports that itself
+
+
+_LARGE_BYTES = 15_000_000_000
+
+
+def unload_other_large_models(model: str) -> list:
+    """Two large models do not fit a 32 GB Mac. Unload any other before this one loads."""
+    mine = lookup(bare_model_name(model))
+    if not mine or not mine.large:
+        return []
+    base = ollama_connect_url(get_setting("ollama_base_url", DEFAULT_BASE_URL))
+    unloaded = []
+    try:
+        with httpx.Client(timeout=10, trust_env=False) as client:
+            running = client.get(f"{base}/api/ps").json().get("models", [])
+            for row in running:
+                name = str(row.get("name", ""))
+                other = lookup(name)
+                if not name or other is mine or is_embed_name(name):
+                    continue
+                if not (other and other.large) and int(row.get("size") or 0) < _LARGE_BYTES:
+                    continue
+                client.post(f"{base}/api/generate", json={"model": name, "keep_alive": 0})
+                unloaded.append(name)
+    except Exception:
+        pass  # memory hygiene only: the chat call still runs
+    return unloaded
+
+
+def ollama_request_options(
+    model: str, options: Optional[dict] = None, *, background: bool = False,
+) -> dict:
+    """num_ctx always. ``think`` only for models that accept it.
+
+    Every /api/chat payload is built with this, so it also refuses remote targets.
+    """
+    require_local(model)
     ctx = effective_num_ctx(model)
-    return {"options": {**(options or {}), "num_ctx": ctx}, **_request_extras(model)}
+    return {
+        "options": {**(options or {}), "num_ctx": ctx},
+        **_request_extras(model, background),
+    }
 
 
 _TRUNC_NOTE = "\n... [truncated to fit context]"
+# Rough context cost of one attached image, in characters (about 1,500 tokens).
+_IMAGE_CHARS = 6000
 _SYSTEM_FLOOR_CHARS = 4000
 _TOOL_RESULT_FLOOR_CHARS = 1200
 
@@ -193,7 +293,13 @@ def protect_system_prompt(messages: list, num_ctx: int, *, reserve_chars: int = 
     budget = max(512, int(ctx * 4 * 0.75) - max(0, reserve_chars))
 
     def size(m: dict) -> int:
-        return len(str(m.get("content") or ""))
+        calls = m.get("tool_calls")
+        return (
+            len(str(m.get("content") or ""))
+            + len(str(m.get("thinking") or ""))
+            + (len(str(calls)) if calls else 0)
+            + _IMAGE_CHARS * len(m.get("images") or [])
+        )
 
     def total() -> int:
         return sum(size(m) for m in msgs)
@@ -202,18 +308,33 @@ def protect_system_prompt(messages: list, num_ctx: int, *, reserve_chars: int = 
         return msgs
 
     has_system = msgs[0].get("role") == "system"
+    def is_request(m: dict) -> bool:
+        # Notes and images this app adds use the user role but are not the request.
+        return m.get("role") == "user" and not m.get("injected")
+
     anchor = max(
-        (i for i, m in enumerate(msgs) if m.get("role") == "user"),
+        (i for i, m in enumerate(msgs) if is_request(m)),
         default=len(msgs) - 1,
     )
 
     start = 1 if has_system else 0
     while total() > budget and start < anchor:
         end = start + 1
-        while end < anchor and msgs[end].get("role") != "user":
+        while end < anchor and not is_request(msgs[end]):
             end += 1
         del msgs[start:end]
         anchor -= end - start
+
+    # Earlier reasoning and images go before any result of this turn is cut.
+    for i in range(len(msgs) - 2):
+        if total() <= budget:
+            return msgs
+        msgs[i].pop("thinking", None)
+    for i in [n for n, m in enumerate(msgs) if m.get("images") and n != anchor][:-1]:
+        if total() <= budget:
+            return msgs
+        msgs[i].pop("images", None)
+        msgs[i]["content"] = f"{msgs[i].get('content') or ''}\n[Image removed to fit context.]"
 
     tool_idx = [i for i in range(anchor + 1, len(msgs)) if msgs[i].get("role") == "tool"]
     for i in tool_idx[:-1]:
@@ -323,6 +444,23 @@ def _size_aware_num_predict(input_chars: int) -> int:
     return min(est_tokens + 1024, 8192)
 
 
+def request_timeout_s(model: str) -> int:
+    """Seconds to wait for output. Large models load and read slowly."""
+    entry = lookup(bare_model_name(model))
+    return LARGE_REQUEST_TIMEOUT_S if entry and entry.large else REQUEST_TIMEOUT_S
+
+
+def _background_options(model: str, temperature: float, num_predict: int) -> dict:
+    """Rewrite, plain chat and summary calls keep temperature-only sampling:
+    the catalog recipe has a presence penalty that would hurt code fidelity.
+    A model that always thinks uses its own values and gets room to think."""
+    opts = {"temperature": temperature, "num_predict": num_predict}
+    if always_samples(model):
+        opts.update(sampling_options(model))
+        opts["num_predict"] = num_predict + _THINKING_REPLY_ROOM
+    return opts
+
+
 async def ollama_chat_once(
     messages: list,
     *,
@@ -335,10 +473,9 @@ async def ollama_chat_once(
     or raises OfflineModelError after retries are exhausted.
     """
     cfg = get_offline_config()
-    predict_budget = num_predict or _size_aware_num_predict(input_chars_for_sizing)
-    # Rewrite and chat calls keep the sampling they always had (temperature only).
-    # Catalog sampling includes a presence penalty that would hurt code fidelity.
-    opts = {"temperature": temperature, "num_predict": predict_budget}
+    opts = _background_options(
+        cfg["model"], temperature,
+        num_predict or _size_aware_num_predict(input_chars_for_sizing))
     safe = protect_system_prompt(messages, effective_num_ctx(cfg["model"]))
 
     payload = {
@@ -346,7 +483,7 @@ async def ollama_chat_once(
         "messages": safe,
         "stream": False,
         "keep_alive": DEFAULT_KEEP_ALIVE,
-        **ollama_request_options(cfg["model"], opts),
+        **ollama_request_options(cfg["model"], opts, background=True),
     }
 
     last_err = None
@@ -354,7 +491,7 @@ async def ollama_chat_once(
         t0 = time.time()
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(REQUEST_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
+                timeout=httpx.Timeout(request_timeout_s(cfg["model"]), connect=CONNECT_TIMEOUT_S)
             ) as client:
                 resp = await client.post(f"{cfg['base_url']}/api/chat", json=payload)
                 resp.raise_for_status()
@@ -402,8 +539,9 @@ async def ollama_chat_stream(
     token-by-token UI streaming should treat individual deltas as best-effort).
     """
     cfg = get_offline_config()
-    predict_budget = num_predict or _size_aware_num_predict(input_chars_for_sizing)
-    opts = {"temperature": temperature, "num_predict": predict_budget}
+    opts = _background_options(
+        cfg["model"], temperature,
+        num_predict or _size_aware_num_predict(input_chars_for_sizing))
     safe = protect_system_prompt(messages, effective_num_ctx(cfg["model"]))
 
     payload = {
@@ -411,14 +549,14 @@ async def ollama_chat_stream(
         "messages": safe,
         "stream": True,
         "keep_alive": DEFAULT_KEEP_ALIVE,
-        **ollama_request_options(cfg["model"], opts),
+        **ollama_request_options(cfg["model"], opts, background=True),
     }
 
     import json as _json
 
     try:
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(REQUEST_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
+            timeout=httpx.Timeout(request_timeout_s(cfg["model"]), connect=CONNECT_TIMEOUT_S)
         ) as client:
             async with client.stream("POST", f"{cfg['base_url']}/api/chat", json=payload) as resp:
                 resp.raise_for_status()
@@ -465,7 +603,7 @@ async def iter_ollama_chat_chunks(messages: list, model: str) -> AsyncIterator[d
     base_url = ollama_connect_url(get_setting("ollama_base_url", DEFAULT_BASE_URL))
     ctx = effective_num_ctx(model)
     safe = protect_system_prompt(messages, ctx)
-    sample = sampling_options(model)
+    sample = sampling_options(model, thinking=is_thinking(offline_think_level(model)))
     payload = {
         "model": model,
         "messages": safe,
@@ -477,7 +615,7 @@ async def iter_ollama_chat_chunks(messages: list, model: str) -> AsyncIterator[d
 
     try:
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(REQUEST_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
+            timeout=httpx.Timeout(request_timeout_s(model), connect=CONNECT_TIMEOUT_S)
         ) as client:
             async with client.stream("POST", f"{base_url}/api/chat", json=payload) as resp:
                 resp.raise_for_status()

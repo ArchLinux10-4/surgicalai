@@ -17,6 +17,7 @@ import httpx
 from middleware.file_validator import MAX_TEXT_FILE_BYTES
 from services.cli_approval import approval_wait_s
 from services.grok_agent_tools import (
+    _schema_process,
     TOOL_CHANGES,
     TOOL_GIT_CLI,
     TOOL_REQUEST_FILE,
@@ -40,19 +41,37 @@ from services.grok_agent_tools import (
 TOOL_WRITE_FILE = "write_file"
 TOOL_EDIT_FILE = "edit_file"
 _OFFLINE_WRITE_TOOLS = frozenset({TOOL_WRITE_FILE, TOOL_EDIT_FILE})
+from services.offline import offline_agent_tools as agent_tools
+from services.offline import offline_sandbox
+from services.offline.offline_git import resolve_offline_git
 from services.offline.offline_client import (
     DEFAULT_KEEP_ALIVE,
     OfflineModelError,
     effective_num_ctx,
     get_offline_config,
+    is_thinking,
+    request_timeout_s,
+    offline_think_level,
     ollama_connect_url,
     ollama_request_options,
     protect_system_prompt,
 )
-from services.offline.ollama_models import sampling_options, tools_supported
+from services.offline.ollama_models import (
+    bare_model_name,
+    lookup,
+    sampling_options,
+    read_tools_only,
+    tools_supported,
+)
 
 MAX_ROUNDS = 12
 DEADLINE_S = 600
+# Agent work on the large local models takes more rounds, each one slow.
+LARGE_MAX_ROUNDS = 30
+LARGE_DEADLINE_S = 1800
+NO_ANSWER_TEXT = (
+    "The local model returned no answer text. Try again, or lower the Thinking setting."
+)
 MAX_NEW_FILES = 10
 CTX_GUARD = 0.75
 # Same call with the same arguments this many times ends tool use for the turn.
@@ -314,9 +333,21 @@ def local_tool_instructions(
     diagram_enabled: bool = False,
     resolve_enabled: bool = False,
     changes_enabled: bool = False,
+    read_only: bool = False,
+    has_files: bool = True,
+    agent: bool = False,
+    extra_lines: tuple = (),
+    commands: bool = False,
+    processes: bool = False,
+    git_writes: bool = False,
 ) -> str:
     m = (mode or "ask").strip().lower()
-    if m == "edit":
+    if read_only:
+        lines = [
+            "You have tools that only read. Call one tool at a time, and only when you need "
+            "facts you do not already have above. You cannot edit files or run commands.",
+        ]
+    elif m == "edit":
         lines = [
             "You are in offline local mode with a small set of tools. Call one tool at a time.",
             "Read before you answer about code you have not seen.",
@@ -327,13 +358,20 @@ def local_tool_instructions(
             "Call one tool at a time, and only when you need facts from files or the Mac to answer.",
             "Do not rewrite files or propose edits unless the user explicitly asks for that.",
         ]
+    if agent:
+        lines = [
+            line.replace("Call one tool at a time", "You may call several reading tools in one reply")
+            .replace(" with a small set of tools", " with tools")
+            for line in lines
+        ]
     if file_index.strip():
         lines.append("Session files (index only):\n" + file_index.strip())
     offered = []
-    offered.append(
-        "request_file — read an attached file by name; "
-        "request_search — search attached session files."
-    )
+    if has_files:
+        offered.append(
+            "request_file — read an attached file by name; "
+            "request_search — search attached session files."
+        )
     if history_enabled:
         offered.append(
             "request_history — list, read, search or compare saved versions of an "
@@ -342,16 +380,36 @@ def local_tool_instructions(
         )
     if repo_enabled:
         offered.append("request_repo — browse and read the open folder.")
-    if local_enabled:
+    if local_enabled and commands and m == "edit":
+        offered.append(
+            "run_local — one action on this Mac: exec a command (tests, builds, linters, "
+            "scripts), or read/list paths. No pipes, redirects, &&, or sudo. Reads run "
+            "at once; anything else waits for the user to approve it. Commands run in a "
+            "sandbox with no internet, so downloads and installs from the network fail. "
+            "Change files with write_file or edit_file."
+        )
+    elif local_enabled:
         offered.append(
             "run_local — one read-only action on this Mac: exec of ls, cat, rg, grep, find, "
             "ps, lsof, pgrep, pwd, or which; or read/list paths. No pipes, redirects, &&, or sudo. "
             "Commands that change files, install software, or use the network are refused."
         )
-    if git_enabled:
+    if git_enabled and git_writes:
+        offered.append(
+            "git_cli — one git command: status, diff, log, show, blame, ls-files, rev-parse, "
+            "or add, commit, branch, stash, switch (the user approves changes). "
+            "Push, fetch and pull are not available offline."
+        )
+    elif git_enabled:
         offered.append(
             "git_cli — one read-only git command: status, diff, log, show, blame, ls-files, "
             "rev-parse. Commits, pushes, and other mutating git actions are refused."
+        )
+    if processes:
+        offered.append(
+            "run_process — long-running commands such as a dev server: start <command>, "
+            "read <n>, input <n> <text>, stop <n>, list. Sandboxed with no internet; "
+            "start and input wait for the user to approve."
         )
     if m == "edit":
         offered.append(
@@ -385,6 +443,7 @@ def local_tool_instructions(
             "changes_request — list, set aside, include, apply, save or undo proposals "
             "from the change ledger. Apply, save and undo wait for the user to approve a card."
         )
+    offered.extend(extra_lines)
     lines.append("Tools available: " + " ".join(offered))
     return "\n".join(lines)
 
@@ -409,6 +468,14 @@ def merge_system_messages(messages: list) -> list:
         return messages
     merged = [{"role": "system", "content": "\n\n".join(system_parts)}]
     return merged + rest
+
+
+def _replayed(entry: dict, m: dict) -> dict:
+    """Keep what the model needs on the next round: its reasoning and images."""
+    for key in ("thinking", "images"):
+        if m.get(key):
+            entry[key] = m[key]
+    return entry
 
 
 def to_ollama_messages(messages: list) -> list:
@@ -437,7 +504,7 @@ def to_ollama_messages(messages: list) -> list:
                 ocalls.append({"function": {"name": name, "arguments": args_obj}})
             if ocalls:
                 entry["tool_calls"] = ocalls
-            out.append(entry)
+            out.append(_replayed(entry, m))
             continue
         if role == "tool":
             cid = m.get("tool_call_id") or ""
@@ -448,7 +515,7 @@ def to_ollama_messages(messages: list) -> list:
             })
             continue
         if role in ("system", "user", "assistant"):
-            out.append({"role": role, "content": m.get("content") or ""})
+            out.append(_replayed({"role": role, "content": m.get("content") or ""}, m))
     return out
 
 
@@ -463,6 +530,8 @@ def ollama_stream_chunks(payload: dict, base_url: str, timeout: float = 180) -> 
             if getattr(resp, "is_error", False):
                 resp.read()  # the error text below needs the body of a streamed reply
             resp.raise_for_status()
+            call_count = 0
+            stream_id = uuid.uuid4().hex[:8]
             for line in resp.iter_lines():
                 if not line:
                     continue
@@ -477,13 +546,14 @@ def ollama_stream_chunks(payload: dict, base_url: str, timeout: float = 180) -> 
                 content = msg.get("content") or ""
                 thinking = msg.get("thinking") or ""
                 tool_calls = []
-                for n, tc in enumerate(msg.get("tool_calls") or []):
+                for tc in msg.get("tool_calls") or []:
                     fn = tc.get("function") or {}
                     args = fn.get("arguments") or {}
+                    index, call_count = call_count, call_count + 1
                     tool_calls.append(
                         ns(
-                            index=n,
-                            id=f"call_{n}",
+                            index=index,
+                            id=tc.get("id") or f"call_{stream_id}_{index}",
                             function=ns(
                                 name=fn.get("name", ""),
                                 arguments=json.dumps(args),
@@ -526,6 +596,12 @@ def _answer_if_content_empty(content: str, thinking: str) -> str:
     if (content or "").strip():
         return ""
     return (thinking or "").strip()
+
+
+def _thinking_may_be_the_answer(model: str) -> bool:
+    """Only for models without thinking levels: their empty replies misroute the
+    answer into thinking. A model that thinks on purpose would show its notes."""
+    return offline_think_level(model) is None
 
 
 def _tool_text_nudge(text: str, tool_names: set[str]) -> bool:
@@ -965,12 +1041,22 @@ def _call_signature(call: dict) -> str:
     return f"{call.get('name')}:{raw}"
 
 
+def _chat_sampling(model: str) -> dict:
+    thinking = is_thinking(offline_think_level(model))
+    if read_tools_only(model):
+        sample = {"temperature": 0.2}  # as in their plain chat
+    else:
+        sample = sampling_options(model, thinking=thinking) or QWEN_LOCAL_SAMPLING
+    # Thinking counts against the reply limit.
+    return {**sample, "num_predict": 16384 if thinking else 8192}
+
+
 async def _plain_ollama_answer(
     messages: list,
     model: str,
     base_url: str,
 ) -> AsyncIterator[str]:
-    sample = {**(sampling_options(model) or QWEN_LOCAL_SAMPLING), "num_predict": 8192}
+    sample = _chat_sampling(model)
     payload = {
         "model": model,
         "messages": to_ollama_messages(protect_system_prompt(messages, effective_num_ctx(model))),
@@ -980,7 +1066,9 @@ async def _plain_ollama_answer(
     }
     round_text = ""
     thinking_text = ""
-    async for chunk in aiter_sync(ollama_stream_chunks(payload, base_url)):
+    async for chunk in aiter_sync(ollama_stream_chunks(
+        payload, base_url, timeout=request_timeout_s(model),
+    )):
         delta = chunk.choices[0].delta
         rc = getattr(delta, "reasoning_content", None)
         if rc:
@@ -989,11 +1077,11 @@ async def _plain_ollama_answer(
             round_text += delta.content
             yield _sse({"type": "token", "content": delta.content})
     if not round_text.strip():
-        fallback = _answer_if_content_empty(round_text, thinking_text)
-        yield _sse({
-            "type": "token",
-            "content": fallback or "The local model returned no text.",
-        })
+        if _thinking_may_be_the_answer(model):
+            fallback = _answer_if_content_empty(round_text, thinking_text)
+            yield _sse({"type": "token", "content": fallback or "The local model returned no text."})
+        else:
+            yield _sse({"type": "token", "content": NO_ANSWER_TEXT})
 
 
 async def run_local_tool_loop(
@@ -1010,6 +1098,9 @@ async def run_local_tool_loop(
     model = cfg["model"]
     base_url = cfg["base_url"]
     num_ctx = effective_num_ctx(model)
+    read_only = read_tools_only(model)
+    if read_only:
+        mode = "ask"
 
     repo_enabled = False
     git_enabled = False
@@ -1022,7 +1113,7 @@ async def run_local_tool_loop(
         repo_root = (repo_ctx or {}).get("root_path") or ""
     except Exception:
         repo_enabled = False
-    if repo_enabled:
+    if repo_enabled and not read_only:
         try:
             from services.git_cli import git_agent_tools_enabled
             git_enabled = bool(git_agent_tools_enabled())
@@ -1030,7 +1121,7 @@ async def run_local_tool_loop(
             git_enabled = False
     try:
         from services.local_exec import local_helper_ready
-        local_enabled = bool(repo_enabled and local_helper_ready())
+        local_enabled = bool(not read_only and repo_enabled and local_helper_ready())
     except Exception:
         local_enabled = False
 
@@ -1056,10 +1147,36 @@ async def run_local_tool_loop(
     history_enabled = False
     try:
         from services.offline.ollama_models import history_tool_supported
-        history_enabled = bool(session_files) and history_tool_supported(model)
+        history_enabled = bool(session_files) and (read_only or history_tool_supported(model))
     except Exception:
         history_enabled = False
     extra_flags = _proposal_tool_flags(mode, session_id, user_id)
+    if read_only:
+        extra_flags["diagram_enabled"] = False
+    agent = agent_tools.agent_model(model)
+    request_text = next((
+        m.get("content") or "" for m in reversed(messages)
+        if m.get("role") == "user" and not m.get("injected")), "")
+    # Commands, processes and git writes: large models in Edit, with a way to ask.
+    runs_commands = agent and mode == "edit" and client_inbox is not None
+    commands = runs_commands and local_enabled
+    processes = git_writes = False
+    if runs_commands and repo_enabled:
+        from services.process_cli import process_agent_tools_enabled
+        # Both run from the backend, so it has to be on macOS itself (not Docker).
+        if not await asyncio.to_thread(offline_sandbox.backend_problem):
+            processes = process_agent_tools_enabled()
+            git_writes = git_enabled
+    sheet_writes = mode == "edit"
+    added = agent_tools.extra_tools(
+        agent=agent,
+        sheet=(agent or read_only) and agent_tools.offers_sheet(session_files, request_text),
+        sheet_writes=sheet_writes,
+        screenshot=client_inbox is not None,
+        has_files=bool(session_names),
+        browser=agent and agent_tools.offers_browser(),
+        writes=mode == "edit",
+    )
     instr = local_tool_instructions(
         mode,
         repo_enabled=repo_enabled,
@@ -1067,12 +1184,25 @@ async def run_local_tool_loop(
         git_enabled=git_enabled,
         file_index="\n".join(file_index_lines),
         history_enabled=history_enabled,
+        read_only=read_only,
+        has_files=bool(session_names) or not read_only,
+        agent=agent,
+        commands=commands,
+        processes=processes,
+        git_writes=git_writes,
+        extra_lines=tuple(agent_tools.instruction_lines(
+            {t["function"]["name"] for t in added})),
         **extra_flags,
     )
     if messages and messages[0].get("role") == "system":
         messages[0]["content"] = messages[0]["content"] + "\n\n" + instr
     else:
         messages = [{"role": "system", "content": instr}] + messages
+    requested_images = None
+    if agent:
+        from services.ask_file_images import RequestedImages
+        requested_images = RequestedImages()
+        agent_tools.attach_images(messages, session_files, requested_images)
 
     tools = build_local_tools(
         mode,
@@ -1082,13 +1212,29 @@ async def run_local_tool_loop(
         history_enabled=history_enabled,
         **extra_flags,
     )
+    if read_only and not session_names:
+        tools = [t for t in tools if t["function"]["name"]
+                 not in (TOOL_REQUEST_FILE, TOOL_REQUEST_SEARCH)]
+    if git_writes:
+        for t in tools:
+            if t["function"]["name"] == TOOL_GIT_CLI:
+                t["function"]["description"] = (
+                    "Run one git command on the open folder: status, diff, log, show, blame, "
+                    "ls-files, rev-parse, add, commit, branch, stash or switch. No remotes.")
+    if processes:
+        schema = _schema_process()
+        schema["function"]["description"] = (
+            "Start, read, stop, list, or send input to a sandboxed terminal process.")
+        tools.append(schema)
+    tools += added
     tool_name_set = {t["function"]["name"] for t in tools}
     # Tool schemas use context too, and message trimming cannot see them.
-    reserve_chars = sum(
-        len(json.dumps(t)) for t in tools
-        if t["function"]["name"] in (
-            TOOL_REQUEST_PLANS, TOOL_SHOW_DIAGRAM, TOOL_RESOLVE_CHANGE, TOOL_CHANGES)
-    )
+    reserve_chars = sum(len(json.dumps(t)) for t in tools)
+    entry = lookup(bare_model_name(model))
+    large = bool(entry and entry.large)
+    max_rounds = LARGE_MAX_ROUNDS if large else MAX_ROUNDS
+    deadline_s = LARGE_DEADLINE_S if large else DEADLINE_S
+    timeout_s = request_timeout_s(model)
 
     from services.tool_activity import ToolTracker
 
@@ -1105,6 +1251,10 @@ async def run_local_tool_loop(
     retry_used = False
     seen_calls: dict[str, int] = {}
     diagrams: list[str] = []
+    screenshot_calls = 0
+    browser_calls = 0
+    sheet_turn_key = f"offline-{uuid.uuid4().hex}"
+    blocked_reason = ""
     wait_at_start = approval_wait_s(client_inbox)
 
     def _log(event: str, **kw):
@@ -1127,15 +1277,16 @@ async def run_local_tool_loop(
 
     try:
         # Time spent on an approval card does not count against the deadline.
-        while tool_round < MAX_ROUNDS and (
+        said_something = False
+        while tool_round < max_rounds and (
             time.time() - t0 - (approval_wait_s(client_inbox) - wait_at_start)
-        ) < DEADLINE_S:
+        ) < deadline_s:
             drop_tools = False
             if tool_round > 0:
                 yield _sse({"type": "progress", "content": f"Continuing… round {tool_round + 1}"})
 
             messages = protect_system_prompt(messages, num_ctx, reserve_chars=reserve_chars)
-            sample = {**(sampling_options(model) or QWEN_LOCAL_SAMPLING), "num_predict": 8192}
+            sample = _chat_sampling(model)
             if tools_supported(model):
                 # A presence penalty pushes the model away from repeating exact
                 # file paths and code, which tool calls have to do.
@@ -1157,7 +1308,9 @@ async def run_local_tool_loop(
             last_chunk = None
 
             try:
-                async for chunk in aiter_sync(ollama_stream_chunks(payload, base_url)):
+                async for chunk in aiter_sync(ollama_stream_chunks(
+                    payload, base_url, timeout=timeout_s,
+                )):
                     last_chunk = chunk
                     if getattr(chunk, "prompt_eval_count", None) is not None:
                         prompt_eval = int(chunk.prompt_eval_count or 0)
@@ -1168,7 +1321,11 @@ async def run_local_tool_loop(
                         thinking_text += rc
                         yield _sse({"type": "thinking", "content": rc})
                     if getattr(delta, "content", None):
+                        if not round_text and said_something:
+                            # Notes between tool calls stay separate paragraphs.
+                            yield _sse({"type": "token", "content": "\n\n"})
                         round_text += delta.content
+                        said_something = True
                         yield _sse({"type": "token", "content": delta.content})
                     tc_delta = getattr(delta, "tool_calls", None)
                     if tc_delta:
@@ -1214,18 +1371,23 @@ async def run_local_tool_loop(
                     messages.append({"role": "assistant", "content": round_text})
                     messages.append({
                         "role": "user",
+                        "injected": True,
                         "content": "Call the tool through the tool interface. Do not write it as text.",
                     })
                     tool_round += 1
                     continue
-                fallback = _answer_if_content_empty(round_text, thinking_text)
+                may_use_thinking = _thinking_may_be_the_answer(model)
+                fallback = (
+                    _answer_if_content_empty(round_text, thinking_text) if may_use_thinking else "")
                 if fallback:
                     round_text = fallback
                     yield _sse({"type": "token", "content": fallback})
                 elif not round_text.strip() and not diagrams:
                     yield _sse({
                         "type": "token",
-                        "content": "The local model returned no text.",
+                        "content": (
+                            "The local model returned no text." if may_use_thinking
+                            else NO_ANSWER_TEXT),
                     })
                 final_text = round_text.strip()
                 break
@@ -1246,50 +1408,149 @@ async def run_local_tool_loop(
                     turn=tool_round,
                     tool_names=[c.get("name") for c in calls if c["id"] in _rejected],
                 )
-            # Offline write/edit tools are handled here (not in cloud translate).
-            _write_calls = [
-                c for c in _offered if c.get("name") in _OFFLINE_WRITE_TOOLS
-            ]
-            _rest = [
-                c for c in _offered if c.get("name") not in _OFFLINE_WRITE_TOOLS
-            ]
-            translated = translate_tool_calls(
-                _rest, dlog=dlog, session_id=session_id, user_id=user_id,
-            )
-            translated.results_by_id.update(_rejected)
-            for fence in translated.diagram_fences:
-                diagrams.append(fence)
-                yield _sse({"type": "token", "content": "\n\n" + fence + "\n\n"})
-            for c in _write_calls:
+            results_by_id = dict(_rejected)
+            seen_images: list[tuple[str, str]] = []
+            # One call at a time, in the order the model made them: the shared
+            # translator only dispatches the first read request of a batch.
+            for c in _offered:
                 cid = c.get("id") or ""
                 name = c.get("name") or ""
-                args = _call_args(c)
-                if name == TOOL_WRITE_FILE:
-                    msg = _handle_write_file_call(
-                        args,
-                        mode=mode,
-                        file_content_lookup=file_content_lookup,
-                        session_files=session_files or [],
-                        session_names=session_names,
-                        repo_root=repo_root,
-                        new_file_proposals=new_file_proposals,
-                        changes_by_file=changes_by_file,
-                    )
-                else:
-                    msg = _handle_edit_file_call(
-                        args,
-                        mode=mode,
-                        file_content_lookup=file_content_lookup,
-                        session_files=session_files or [],
-                        repo_root=repo_root,
-                        changes_by_file=changes_by_file,
-                    )
-                if cid:
-                    translated.results_by_id[cid] = msg
+                if name in _OFFLINE_WRITE_TOOLS:
+                    args = _call_args(c)
+                    if name == TOOL_WRITE_FILE:
+                        msg = _handle_write_file_call(
+                            args,
+                            mode=mode,
+                            file_content_lookup=file_content_lookup,
+                            session_files=session_files or [],
+                            session_names=session_names,
+                            repo_root=repo_root,
+                            new_file_proposals=new_file_proposals,
+                            changes_by_file=changes_by_file,
+                        )
+                    else:
+                        msg = _handle_edit_file_call(
+                            args,
+                            mode=mode,
+                            file_content_lookup=file_content_lookup,
+                            session_files=session_files or [],
+                            repo_root=repo_root,
+                            changes_by_file=changes_by_file,
+                        )
+                    results_by_id[cid] = msg
+                    continue
 
-            context_result = None
-            _tool_open = None
-            if translated.context_request is not None:
+                if name == agent_tools.TOOL_BLOCKED:
+                    reason = str(_call_args(c).get("reason") or "").strip()
+                    blocked_reason = reason or "Required context is unavailable."
+                    results_by_id[cid] = "Blocked signal acknowledged."
+                    continue
+
+                if name == agent_tools.TOOL_SCREENSHOT:
+                    from services.app_capture.runner import run_app_capture_call
+                    done = {"note": "", "run": False}
+                    async for ev in run_app_capture_call(
+                        {}, mode, screenshot_calls, client_inbox,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "",
+                        model=model, offline_ok=True,
+                    ):
+                        if ev.get("type") == "app_capture_done":
+                            done = ev
+                        else:
+                            yield _sse(ev)
+                    screenshot_calls += 1
+                    results_by_id[cid] = done.get("note") or ""
+                    if done.get("run"):
+                        seen_images.append(("SurgicalAI screenshot", done["image_jpeg_b64"]))
+                    continue
+
+                if name == agent_tools.TOOL_READ_BROWSER:
+                    yield _sse({"type": "progress", "content": "Browser: reading the page..."})
+                    results_by_id[cid], shot = await agent_tools.read_browser(_call_args(c))
+                    if shot:
+                        seen_images.append(("browser page", shot))
+                    continue
+
+                if name == agent_tools.TOOL_USE_BROWSER:
+                    from services.browser_agent import grammar
+                    from services.browser_agent.runner import run_browser_call
+                    done = {"note": ""}
+                    async for ev in run_browser_call(
+                        grammar.from_args(_call_args(c)), mode, browser_calls, client_inbox,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "", offline=True,
+                    ):
+                        if ev.get("type") == "browser_done":
+                            done = ev
+                        else:
+                            yield _sse(ev)
+                    browser_calls += 1
+                    results_by_id[cid] = done.get("note") or ""
+                    if done.get("image_jpeg_b64"):
+                        seen_images.append(("browser page", done["image_jpeg_b64"]))
+                    continue
+
+                if name == agent_tools.TOOL_SHEET or agent_tools.is_code_search(name):
+                    args = _call_args(c)
+                    is_sheet = name == agent_tools.TOOL_SHEET
+                    opened = _tracker.start(
+                        "sheet" if is_sheet else "search",
+                        json.dumps(args if is_sheet else {
+                            "terms": [str(args.get("name") or args.get("filename") or "")]}),
+                        turn=tool_round,
+                    )
+                    if opened:
+                        yield _sse(opened)
+                    if is_sheet:
+                        result, changed = await asyncio.to_thread(
+                            agent_tools.run_sheet, args, session_id or "", sheet_turn_key,
+                            writes=sheet_writes,
+                        )
+                        if changed:
+                            yield _sse({"type": "session_files_refresh"})
+                    else:
+                        result = agent_tools.run_code_search(
+                            name, args, symbol_maps_by_name, dlog)
+                    if opened:
+                        ended = _tracker.end(result)
+                        if ended:
+                            yield _sse(ended)
+                    results_by_id[cid] = result
+                    continue
+
+                translated = translate_tool_calls(
+                    [c], dlog=dlog, session_id=session_id, user_id=user_id,
+                )
+                results_by_id.update(translated.results_by_id)
+                for fence in translated.diagram_fences:
+                    diagrams.append(fence)
+                    yield _sse({"type": "token", "content": "\n\n" + fence + "\n\n"})
+
+                for raw_nf in translated.new_file_json_strings:
+                    try:
+                        args = json.loads(raw_nf)
+                    except json.JSONDecodeError:
+                        args = {}
+                    err = _validate_new_file(
+                        args,
+                        session_filenames=session_names,
+                        proposals=new_file_proposals,
+                        mode=mode,
+                    )
+                    if err:
+                        results_by_id[cid] = err
+                        continue
+                    fname = (args.get("filename") or "").strip()
+                    session_names.add(fname.lower())
+                    new_file_proposals.append({
+                        "filename": fname,
+                        "language": _lang_for_filename(fname),
+                        "summary": (args.get("summary") or "").strip(),
+                        "content": args.get("content") or "",
+                    })
+
+                if translated.context_request is None:
+                    continue
+                context_result = None
                 tag_kind, body = translated.context_request
                 _tool_open = _tracker.start(tag_kind, body, turn=tool_round)
                 if _tool_open:
@@ -1297,14 +1558,25 @@ async def run_local_tool_loop(
                 if tag_kind == "git":
                     from services.git_cli import resolve_git_call
                     _git_done = {"note": "", "counted": False}
-                    _refusal = _offline_git_refusal(str(body or "").strip())
+                    _command = str(body or "").strip()
+                    # On a Mac every offline git command is sandboxed, reads included:
+                    # repo config can make "git diff" run a program.
+                    _sandboxed = bool(repo_root) and not await asyncio.to_thread(
+                        offline_sandbox.backend_problem)
+                    _refusal = None if _sandboxed else _offline_git_refusal(_command)
                     if _refusal:
                         context_result = _refusal
                     else:
-                        async for _git_ev in resolve_git_call(
-                            str(body or "").strip(), _EXEC_MODE, git_calls, None,
-                            user_id=user_id, dlog=dlog, session_id=session_id or "",
-                        ):
+                        _git_events = (
+                            resolve_offline_git(
+                                _command, client_inbox, root=repo_root, writes=git_writes,
+                                dlog=dlog, session_id=session_id or "",
+                            ) if _sandboxed else resolve_git_call(
+                                _command, _EXEC_MODE, git_calls, None,
+                                user_id=user_id, dlog=dlog, session_id=session_id or "",
+                            )
+                        )
+                        async for _git_ev in _git_events:
                             if _git_ev.get("type") == "git_done":
                                 _git_done = _git_ev
                             else:
@@ -1319,10 +1591,12 @@ async def run_local_tool_loop(
                     from services.local_exec import resolve_local_call
                     _local_done = {"note": "", "counted": False}
                     async for _local_ev in resolve_local_call(
-                        str(body or ""), _EXEC_MODE, local_calls, None,
+                        str(body or ""), "edit" if commands else _EXEC_MODE, local_calls,
+                        client_inbox if commands else None,
                         user_id=user_id, dlog=dlog, session_id=session_id or "",
                         root=repo_root,
                         force_enabled=True,
+                        offline=True,
                     ):
                         if _local_ev.get("type") == "local_done":
                             _local_done = _local_ev
@@ -1334,6 +1608,19 @@ async def run_local_tool_loop(
                     if _local_done.get("counted"):
                         local_calls += 1
                     context_result = _local_done.get("note") or ""
+                elif tag_kind == "process":
+                    from services.process_cli import resolve_process_call
+                    _proc_done = {"note": ""}
+                    async for _proc_ev in resolve_process_call(
+                        str(body or ""), "edit", 0, client_inbox,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "",
+                        root=repo_root, sandbox=offline_sandbox.wrap_process,
+                    ):
+                        if _proc_ev.get("type") == "process_done":
+                            _proc_done = _proc_ev
+                        else:
+                            yield _sse(_proc_ev)
+                    context_result = _proc_done.get("note") or ""
                 elif tag_kind == "resolve_change":
                     from services.change_resolve import run_tool_call
                     context_result, _resolved = run_tool_call(session_id or "", body, _log_tool)
@@ -1357,6 +1644,10 @@ async def run_local_tool_loop(
                     context_result = _ch_done.get("note") or ""
                     if _ch_done.get("ran"):
                         _reload_session_files(session_files, file_content_lookup)
+                elif (tag_kind == "repo" and requested_images is not None
+                      and (_image_note := agent_tools.read_folder_image(
+                          body, session_id, user_id, requested_images)) is not None):
+                    context_result = _image_note
                 elif tag_kind == "history" and (_denied := _history_denial(session_id, user_id)):
                     context_result = _denied
                 else:
@@ -1373,6 +1664,8 @@ async def run_local_tool_loop(
                         user_id=user_id,
                         session_id=session_id,
                         tool_round=tool_round,
+                        **({"requested_images": requested_images}
+                           if requested_images is not None else {}),
                     )
                     if tag_kind == "history":
                         context_result = _cap_history(context_result or "")
@@ -1382,31 +1675,7 @@ async def run_local_tool_loop(
                     _end = _tracker.end(context_result or "")
                     if _end:
                         yield _sse(_end)
-
-            for raw_nf in translated.new_file_json_strings:
-                try:
-                    args = json.loads(raw_nf)
-                except json.JSONDecodeError:
-                    args = {}
-                err = _validate_new_file(
-                    args,
-                    session_filenames=session_names,
-                    proposals=new_file_proposals,
-                    mode=mode,
-                )
-                if err:
-                    for c in calls:
-                        if c.get("name") == TOOL_WRITE_NEW_FILE:
-                            translated.results_by_id[c["id"]] = err
-                    continue
-                fname = (args.get("filename") or "").strip()
-                session_names.add(fname.lower())
-                new_file_proposals.append({
-                    "filename": fname,
-                    "language": _lang_for_filename(fname),
-                    "summary": (args.get("summary") or "").strip(),
-                    "content": args.get("content") or "",
-                })
+                results_by_id[cid] = context_result or ""
 
             _log(
                 "local_tool_round_done",
@@ -1418,18 +1687,31 @@ async def run_local_tool_loop(
                 tool_names=[c.get("name") for c in calls],
             )
 
+            if any("<browser_snapshot>" in str(r) for r in results_by_id.values()):
+                from services.browser_agent.format import elide_old_snapshots
+                messages = elide_old_snapshots(messages)  # keep only the newest page
             followup = build_native_followup_messages(
                 round_text,
                 calls,
-                translated.results_by_id,
-                context_call_id=translated.context_call_id,
-                context_result=context_result,
+                results_by_id,
                 dlog=dlog,
                 session_id=session_id,
                 user_id=user_id,
             )
+            if thinking_text:
+                followup[0]["thinking"] = thinking_text
             messages.extend(followup)
             tool_round += 1
+            if requested_images is not None:
+                names_, images_ = agent_tools.take_images(requested_images)
+                seen_images.extend(zip(names_, images_))
+            if seen_images:
+                messages.append(agent_tools.image_message(
+                    [n for n, _ in seen_images], [d for _, d in seen_images]))
+            if blocked_reason:
+                final_text = f"Blocked: {blocked_reason}"
+                yield _sse({"type": "token", "content": ("\n\n" if said_something else "") + final_text})
+                break
 
             repeated = False
             for c in calls:
@@ -1449,6 +1731,7 @@ async def run_local_tool_loop(
                 tools = []
                 messages.append({
                     "role": "user",
+                    "injected": True,
                     "content": "The conversation is almost out of room. Answer now with what you have read.",
                 })
 

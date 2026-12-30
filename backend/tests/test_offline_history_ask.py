@@ -129,11 +129,11 @@ def test_edit_mode_still_rewrites_on_fix_cues(monkeypatch):
 
     monkeypatch.setattr(op, "_run_offline_edit", _edit)
     monkeypatch.setattr(op, "run_local_tool_loop", _loop)
-    monkeypatch.setattr(op, "tools_supported", lambda _m: True)
+    monkeypatch.setattr(op, "tools_supported", lambda _m: False)
     monkeypatch.setattr(
         op,
         "get_offline_config",
-        lambda: {"model": "qwen3.8:27b", "base_url": "http://127.0.0.1:1"},
+        lambda: {"model": "qwen2.5-coder:7b", "base_url": "http://127.0.0.1:1"},
     )
 
     async def _drain(gen):

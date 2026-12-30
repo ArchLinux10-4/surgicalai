@@ -5,6 +5,8 @@ import { toast } from '../lib/toast'
 import { SurgicalPanel } from './SurgicalPanel'
 import { DiffView } from './DiffView'
 import Editor from '@monaco-editor/react'
+import { useOffline } from '../lib/useOffline'
+import { useBundledMonaco } from '../lib/useBundledMonaco'
 import { AccountTree, Check, ContentCut, FileUpload, FolderOpen, History, KeyboardArrowDown, Refresh, Save } from '@mui/icons-material';
 
 // ── File Upload Drop Zone ───────────────────────────
@@ -144,6 +146,7 @@ function NoFileState({ onFile }: { onFile: (name: string, content: string, lang:
 
 // ── Code Panel ──────────────────────────────────────
 export function CodePanel() {
+  const monacoReady = useBundledMonaco(useOffline())
   const {
     activeFile, setActiveFile, rightTab, setRightTab,
     surgicalPanelOpen, surgicalAnalysis, settings,
@@ -271,7 +274,7 @@ export function CodePanel() {
 
       {/* Content */}
       <div className="flex-1 overflow-hidden relative min-h-0">
-        {rightTab === 'editor' && (
+        {rightTab === 'editor' && monacoReady && (
           <Editor
             height="100%"
             language={activeFile.language}

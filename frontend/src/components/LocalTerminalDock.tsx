@@ -65,6 +65,7 @@ export function LocalTerminalDock({ compact = false }: { compact?: boolean }) {
           title={approval.title}
           summary={approval.summary}
           cwd={approval.cwd}
+          allowAlwaysOffered={approval.allowAlways}
           onDecide={(action, command, always) => {
             approval.reply({ action, command, always })
             setLocalApproval(null)

@@ -24,6 +24,9 @@ from .offline_client import (
     ollama_chat_stream,
     OfflineModelError,
     get_offline_config,
+    require_local,
+    require_recent_ollama,
+    unload_other_large_models,
     _strip_think,
 )
 from .offline_prompts import (
@@ -32,8 +35,9 @@ from .offline_prompts import (
     build_edit_user_prompt,
     offline_system,
 )
-from .ollama_models import tools_supported
-from .offline_tools import asks_for_new_file, run_local_tool_loop
+from .bundled_ollama import bundled_app_path, ensure_started
+from .ollama_models import read_tools_only, tools_supported
+from .offline_tools import run_local_tool_loop
 
 try:
     from services.pipeline import _dlog
@@ -100,17 +104,15 @@ def _looks_like_edit_request(user_request: str) -> bool:
     return any(cue in lowered for cue in edit_cues)
 
 
-def _is_not_a_rewrite(user_request: str, session_id: str) -> bool:
-    """A request the tool loop handles even though a file is attached."""
-    from services.diagram_intent import is_diagram_only
-    from services.edit_intent import is_change_command
-    if is_diagram_only(user_request):
+def _has_something_to_read(session_files: list, session_id: str, user_id: str) -> bool:
+    if session_files:
         return True
-    if not is_change_command(user_request):
-        return False
     try:
-        from services.change_ledger import session_has_cards
-        return session_has_cards(session_id)
+        from services.repo_tools import session_repo
+        if session_repo(session_id) is not None:
+            return True
+        from services.plan_search import user_has_plans
+        return bool(user_has_plans(user_id))
     except Exception:
         return False
 
@@ -264,26 +266,37 @@ async def run_offline_stream(
     understands: {"type": "chat"|"token", ...}, {"type": "done"}, {"type": "error"}.
     """
     cfg = get_offline_config()
+    if bundled_app_path():  # restart our server if it stopped
+        await asyncio.to_thread(ensure_started, cfg["base_url"])
     tool_model = tools_supported(cfg["model"])
     offline_mode = _normalize_offline_mode(mode)
+    try:
+        await asyncio.to_thread(require_local, cfg["model"], ask_server=True)
+        await asyncio.to_thread(require_recent_ollama, cfg["model"])
+        await asyncio.to_thread(unload_other_large_models, cfg["model"])
+    except OfflineModelError as e:
+        _dlog("offline_pipeline_refused", session_id=session_id, user_id=user_id, error=str(e))
+        yield _sse({"type": "error", "content": str(e)})
+        yield _sse({"type": "done"})
+        return
     target_file = None
     # Ask never takes the whole-file rewrite path (even with edit-sounding wording).
-    if offline_mode != "ask" and session_files and _looks_like_edit_request(user_request):
+    # Models with write tools always use the tool loop, so changes arrive as
+    # proposals to review. The rewrite path below saves without review.
+    if (offline_mode != "ask" and not tool_model and session_files
+            and _looks_like_edit_request(user_request)):
         target_file = _pick_target_file(session_files, user_request)
-    if tool_model and asks_for_new_file(user_request):
-        target_file = None
-    # "save the changes" and "draw a diagram of the update flow" contain edit
-    # words but must not rewrite a file.
-    if target_file and tool_model and _is_not_a_rewrite(user_request, session_id):
-        target_file = None
 
     try:
         if target_file:
             async for evt in _run_offline_edit(target_file, user_request, session_id, user_id):
                 yield evt
-        elif tool_model:
+        elif tool_model or (read_tools_only(cfg["model"])
+                            and _has_something_to_read(session_files, session_id, user_id)):
             # Tool loop: ask → read tools; edit/agent → edit allowlist + write_new_file.
-            loop_mode = "ask" if offline_mode == "ask" else "edit"
+            # A model that may only read keeps the attached files in its prompt,
+            # so a reply that calls no tool is as informed as a plain chat.
+            loop_mode = "ask" if offline_mode == "ask" or not tool_model else "edit"
             msgs = build_offline_messages(
                 mode=offline_mode,
                 user_request=user_request,
@@ -292,7 +305,7 @@ async def run_offline_stream(
                 project_memory=project_memory,
                 session_files=session_files,
                 cfg_model=cfg["model"],
-                files_as_index=True,
+                files_as_index=tool_model,
             )
             if loop_mode == "edit":
                 _add_change_ledger(msgs, session_id)

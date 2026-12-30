@@ -96,3 +96,16 @@ export function pruneBackups(stateDir, keep = 5, fsImpl = fs) {
     fsImpl.rmSync(entry.full, { recursive: true, force: true })
   }
 }
+/** Written by the backend while offline mode is on. The timed update check waits. */
+export const OFFLINE_FLAG = 'offline-mode'
+
+/** A broken backend cannot turn offline mode off, so updates are checked as usual. */
+export function skipTimedUpdateCheck(stateDir, backendFailed, fsImpl = fs) {
+  return !backendFailed && !!stateDir && fsImpl.existsSync(path.join(stateDir, OFFLINE_FLAG))
+}
+
+/** pkill pattern for Ollama processes started from inside this app. */
+export function bundledOllamaPattern(resourcesPath) {
+  const prefix = path.join(resourcesPath, 'Ollama.app') + '/'
+  return `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`
+}

@@ -1,5 +1,5 @@
 {
-  "version": "0.40.21",
-  "url": "https://github.com/ollama/ollama/releases/download/v0.40.21/Ollama-darwin.zip",
-  "sha256": "b5e12ce96e2d391271a1561d03a486b91691e96fd32d232c20d638fcdb509077"
+  "version": "0.40.26",
+  "url": "https://github.com/ollama/ollama/releases/download/v0.40.26/Ollama-darwin.zip",
+  "sha256": "307d687c55c9272cf3e67ed1cd5b66c8f567c10524e88bbcedccb5bd0fe0e2d6"
 }

@@ -14,6 +14,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -23,6 +24,10 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import local_agent_core as local_agent
+import sandbox_profile
+
+_sandbox_lock = threading.Lock()
+_sandbox_problem = None
 
 PICKER_PORT = 18765
 _DIALOG_TIMEOUT_S = 110
@@ -54,6 +59,39 @@ _MAC_SCRIPT_PLAIN = [
     "  return POSIX path of chosen",
     "end run",
 ]
+
+
+def sandbox_problem():
+    """"" when commands can be sandboxed on this Mac. Tested once."""
+    global _sandbox_problem
+    with _sandbox_lock:
+        if _sandbox_problem is None:
+            _sandbox_problem = sandbox_profile.self_test()
+        return _sandbox_problem
+
+
+def run_sandboxed(body):
+    """Like /exec, but inside the sandbox. Nothing runs if the sandbox cannot be proven."""
+    argv, root = body.get("argv"), str(body.get("root") or "")
+    if not isinstance(argv, list) or not argv or not all(isinstance(p, str) for p in argv):
+        return {"error": "argv must be a list of strings", "status": 400}
+    reason = local_agent.deny_reason(argv)
+    if reason:
+        return {"error": reason, "status": 403}
+    problem = sandbox_problem() or sandbox_profile.refusal(root)
+    if problem:
+        return {"error": "Nothing ran. " + problem, "status": 403}
+    temp = sandbox_profile.make_temp_dir()
+    try:
+        wrapped = sandbox_profile.wrap(
+            argv, root, writable=body.get("writable") is True, temp_dir=temp,
+            ports=[p for p in (body.get("ports") or []) if isinstance(p, int)],
+            protect=[str(p) for p in (body.get("protect") or [])])
+        return local_agent.run_exec(
+            wrapped, str(body.get("cwd") or root), body.get("timeout_s"),
+            extra_env=sandbox_profile.sandbox_env({}, temp), checked=True)
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
 
 
 def token_path():
@@ -199,14 +237,17 @@ class PickerHandler(BaseHTTPRequestHandler):
         if status:
             self._send(status, payload)
             return
-        self._send(200, {"ok": True})
+        payload = {"ok": True}
+        if self.path.split("?", 1)[1:] == ["sandbox=1"]:
+            payload["sandbox"] = not sandbox_problem()
+        self._send(200, payload)
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
         if path == "/pick":
             self._post_pick()
             return
-        if path in ("/exec", "/read", "/write", "/list"):
+        if path in ("/exec", "/exec-sandboxed", "/read", "/write", "/list"):
             self._post_local(path)
             return
         self._send(404, {"error": "not found"})
@@ -251,6 +292,9 @@ class PickerHandler(BaseHTTPRequestHandler):
                     str(body.get("cwd") or ""),
                     body.get("timeout_s"),
                 )
+                audit_path = str(body.get("cwd") or "")
+            elif path == "/exec-sandboxed":
+                result = run_sandboxed(body)
                 audit_path = str(body.get("cwd") or "")
             elif path == "/read":
                 result = local_agent.read_file(body.get("path"), body.get("offset"), body.get("limit"))
