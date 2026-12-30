@@ -40,6 +40,7 @@ from services.grok_agent_tools import (
 TOOL_WRITE_FILE = "write_file"
 TOOL_EDIT_FILE = "edit_file"
 _OFFLINE_WRITE_TOOLS = frozenset({TOOL_WRITE_FILE, TOOL_EDIT_FILE})
+from services.offline import offline_agent_tools as agent_tools
 from services.offline.offline_client import (
     DEFAULT_KEEP_ALIVE,
     OfflineModelError,
@@ -331,6 +332,8 @@ def local_tool_instructions(
     changes_enabled: bool = False,
     read_only: bool = False,
     has_files: bool = True,
+    agent: bool = False,
+    extra_lines: tuple = (),
 ) -> str:
     m = (mode or "ask").strip().lower()
     if read_only:
@@ -348,6 +351,12 @@ def local_tool_instructions(
             "You are in offline Ask mode: answer the user's question first.",
             "Call one tool at a time, and only when you need facts from files or the Mac to answer.",
             "Do not rewrite files or propose edits unless the user explicitly asks for that.",
+        ]
+    if agent:
+        lines = [
+            line.replace("Call one tool at a time", "You may call several reading tools in one reply")
+            .replace(" with a small set of tools", " with tools")
+            for line in lines
         ]
     if file_index.strip():
         lines.append("Session files (index only):\n" + file_index.strip())
@@ -408,6 +417,7 @@ def local_tool_instructions(
             "changes_request — list, set aside, include, apply, save or undo proposals "
             "from the change ledger. Apply, save and undo wait for the user to approve a card."
         )
+    offered.extend(extra_lines)
     lines.append("Tools available: " + " ".join(offered))
     return "\n".join(lines)
 
@@ -1117,6 +1127,18 @@ async def run_local_tool_loop(
     extra_flags = _proposal_tool_flags(mode, session_id, user_id)
     if read_only:
         extra_flags["diagram_enabled"] = False
+    agent = agent_tools.agent_model(model)
+    request_text = next((
+        m.get("content") or "" for m in reversed(messages)
+        if m.get("role") == "user" and not m.get("injected")), "")
+    sheet_writes = mode == "edit"
+    added = agent_tools.extra_tools(
+        agent=agent,
+        sheet=(agent or read_only) and agent_tools.offers_sheet(session_files, request_text),
+        sheet_writes=sheet_writes,
+        screenshot=client_inbox is not None,
+        has_files=bool(session_names),
+    )
     instr = local_tool_instructions(
         mode,
         repo_enabled=repo_enabled,
@@ -1126,12 +1148,20 @@ async def run_local_tool_loop(
         history_enabled=history_enabled,
         read_only=read_only,
         has_files=bool(session_names) or not read_only,
+        agent=agent,
+        extra_lines=tuple(agent_tools.instruction_lines(
+            {t["function"]["name"] for t in added})),
         **extra_flags,
     )
     if messages and messages[0].get("role") == "system":
         messages[0]["content"] = messages[0]["content"] + "\n\n" + instr
     else:
         messages = [{"role": "system", "content": instr}] + messages
+    requested_images = None
+    if agent:
+        from services.ask_file_images import RequestedImages
+        requested_images = RequestedImages()
+        agent_tools.attach_images(messages, session_files, requested_images)
 
     tools = build_local_tools(
         mode,
@@ -1144,6 +1174,7 @@ async def run_local_tool_loop(
     if read_only and not session_names:
         tools = [t for t in tools if t["function"]["name"]
                  not in (TOOL_REQUEST_FILE, TOOL_REQUEST_SEARCH)]
+    tools += added
     tool_name_set = {t["function"]["name"] for t in tools}
     # Tool schemas use context too, and message trimming cannot see them.
     reserve_chars = sum(len(json.dumps(t)) for t in tools)
@@ -1168,6 +1199,9 @@ async def run_local_tool_loop(
     retry_used = False
     seen_calls: dict[str, int] = {}
     diagrams: list[str] = []
+    screenshot_calls = 0
+    sheet_turn_key = f"offline-{uuid.uuid4().hex}"
+    blocked_reason = ""
     wait_at_start = approval_wait_s(client_inbox)
 
     def _log(event: str, **kw):
@@ -1322,6 +1356,7 @@ async def run_local_tool_loop(
                     tool_names=[c.get("name") for c in calls if c["id"] in _rejected],
                 )
             results_by_id = dict(_rejected)
+            seen_images: list[tuple[str, str]] = []
             # One call at a time, in the order the model made them: the shared
             # translator only dispatches the first read request of a batch.
             for c in _offered:
@@ -1350,6 +1385,58 @@ async def run_local_tool_loop(
                             changes_by_file=changes_by_file,
                         )
                     results_by_id[cid] = msg
+                    continue
+
+                if name == agent_tools.TOOL_BLOCKED:
+                    reason = str(_call_args(c).get("reason") or "").strip()
+                    blocked_reason = reason or "Required context is unavailable."
+                    results_by_id[cid] = "Blocked signal acknowledged."
+                    continue
+
+                if name == agent_tools.TOOL_SCREENSHOT:
+                    from services.app_capture.runner import run_app_capture_call
+                    done = {"note": "", "run": False}
+                    async for ev in run_app_capture_call(
+                        {}, mode, screenshot_calls, client_inbox,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "",
+                        model=model, offline_ok=True,
+                    ):
+                        if ev.get("type") == "app_capture_done":
+                            done = ev
+                        else:
+                            yield _sse(ev)
+                    screenshot_calls += 1
+                    results_by_id[cid] = done.get("note") or ""
+                    if done.get("run"):
+                        seen_images.append(("SurgicalAI screenshot", done["image_jpeg_b64"]))
+                    continue
+
+                if name == agent_tools.TOOL_SHEET or agent_tools.is_code_search(name):
+                    args = _call_args(c)
+                    is_sheet = name == agent_tools.TOOL_SHEET
+                    opened = _tracker.start(
+                        "sheet" if is_sheet else "search",
+                        json.dumps(args if is_sheet else {
+                            "terms": [str(args.get("name") or args.get("filename") or "")]}),
+                        turn=tool_round,
+                    )
+                    if opened:
+                        yield _sse(opened)
+                    if is_sheet:
+                        result, changed = await asyncio.to_thread(
+                            agent_tools.run_sheet, args, session_id or "", sheet_turn_key,
+                            writes=sheet_writes,
+                        )
+                        if changed:
+                            yield _sse({"type": "session_files_refresh"})
+                    else:
+                        result = agent_tools.run_code_search(
+                            name, args, symbol_maps_by_name, dlog)
+                    if opened:
+                        ended = _tracker.end(result)
+                        if ended:
+                            yield _sse(ended)
+                    results_by_id[cid] = result
                     continue
 
                 translated = translate_tool_calls(
@@ -1453,6 +1540,10 @@ async def run_local_tool_loop(
                     context_result = _ch_done.get("note") or ""
                     if _ch_done.get("ran"):
                         _reload_session_files(session_files, file_content_lookup)
+                elif (tag_kind == "repo" and requested_images is not None
+                      and (_image_note := agent_tools.read_folder_image(
+                          body, session_id, user_id, requested_images)) is not None):
+                    context_result = _image_note
                 elif tag_kind == "history" and (_denied := _history_denial(session_id, user_id)):
                     context_result = _denied
                 else:
@@ -1469,6 +1560,8 @@ async def run_local_tool_loop(
                         user_id=user_id,
                         session_id=session_id,
                         tool_round=tool_round,
+                        **({"requested_images": requested_images}
+                           if requested_images is not None else {}),
                     )
                     if tag_kind == "history":
                         context_result = _cap_history(context_result or "")
@@ -1502,6 +1595,16 @@ async def run_local_tool_loop(
                 followup[0]["thinking"] = thinking_text
             messages.extend(followup)
             tool_round += 1
+            if requested_images is not None:
+                names_, images_ = agent_tools.take_images(requested_images)
+                seen_images.extend(zip(names_, images_))
+            if seen_images:
+                messages.append(agent_tools.image_message(
+                    [n for n, _ in seen_images], [d for _, d in seen_images]))
+            if blocked_reason:
+                final_text = f"Blocked: {blocked_reason}"
+                yield _sse({"type": "token", "content": ("\n\n" if said_something else "") + final_text})
+                break
 
             repeated = False
             for c in calls:

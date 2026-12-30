@@ -59,6 +59,7 @@ async def run_app_capture_call(
     session_id="",
     model="",
     timeout=APPROVAL_TIMEOUT_S,
+    offline_ok=False,
 ):
     """Yield client events, then exactly one app_capture_done dict. Never raises."""
     del data, mode  # no args; mode does not change approval
@@ -73,7 +74,8 @@ async def run_app_capture_call(
             **extra,
         }
 
-    if not screenshot_app_available(user_id, model):
+    # The offline pipeline passes offline_ok for its models that take images.
+    if not offline_ok and not screenshot_app_available(user_id, model):
         yield done("screenshot_app is not available for this model.")
         return
     if calls_so_far >= MAX_CALLS_PER_TURN:
