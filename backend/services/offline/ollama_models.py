@@ -33,6 +33,8 @@ class CatalogModel:
     min_ollama: str = ""
     # Below this much memory the model loads but is very slow.
     slow_below_gb: int = 0
+    # May read files and plans but never write or run anything.
+    read_tools: bool = False
 
 
 # Qwen3.8 instruct (think-off) recipe. Ollama keeps thinking-mode defaults
@@ -63,6 +65,7 @@ CATALOG = (
         "Qwen2.5-Coder 7B",
         "Code-focused local model. Fast, the current default.",
         4.7,
+        read_tools=True,
     ),
     CatalogModel(
         "hf.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF:Q5_K_M",
@@ -71,6 +74,7 @@ CATALOG = (
         10.5,
         True,
         supports_think=True,
+        read_tools=True,
     ),
     CatalogModel(
         "qwen3.8:27b",
@@ -150,6 +154,12 @@ def bare_model_name(model: str) -> str:
 def tools_supported(model: str) -> bool:
     entry = lookup(bare_model_name(model))
     return bool(entry and entry.tools)
+
+
+def read_tools_only(model: str) -> bool:
+    """A model offered the reading tools only. Its editing path stays the rewrite."""
+    entry = lookup(bare_model_name(model))
+    return bool(entry and entry.read_tools and not entry.tools)
 
 
 def sampling_options(model: str, *, thinking: bool = False) -> dict:

@@ -56,6 +56,7 @@ from services.offline.ollama_models import (
     bare_model_name,
     lookup,
     sampling_options,
+    read_tools_only,
     tools_supported,
 )
 
@@ -328,9 +329,16 @@ def local_tool_instructions(
     diagram_enabled: bool = False,
     resolve_enabled: bool = False,
     changes_enabled: bool = False,
+    read_only: bool = False,
+    has_files: bool = True,
 ) -> str:
     m = (mode or "ask").strip().lower()
-    if m == "edit":
+    if read_only:
+        lines = [
+            "You have tools that only read. Call one tool at a time, and only when you need "
+            "facts you do not already have above. You cannot edit files or run commands.",
+        ]
+    elif m == "edit":
         lines = [
             "You are in offline local mode with a small set of tools. Call one tool at a time.",
             "Read before you answer about code you have not seen.",
@@ -344,10 +352,11 @@ def local_tool_instructions(
     if file_index.strip():
         lines.append("Session files (index only):\n" + file_index.strip())
     offered = []
-    offered.append(
-        "request_file — read an attached file by name; "
-        "request_search — search attached session files."
-    )
+    if has_files:
+        offered.append(
+            "request_file — read an attached file by name; "
+            "request_search — search attached session files."
+        )
     if history_enabled:
         offered.append(
             "request_history — list, read, search or compare saved versions of an "
@@ -998,7 +1007,10 @@ def _call_signature(call: dict) -> str:
 
 def _chat_sampling(model: str) -> dict:
     thinking = is_thinking(offline_think_level(model))
-    sample = sampling_options(model, thinking=thinking) or QWEN_LOCAL_SAMPLING
+    if read_tools_only(model):
+        sample = {"temperature": 0.2}  # as in their plain chat
+    else:
+        sample = sampling_options(model, thinking=thinking) or QWEN_LOCAL_SAMPLING
     # Thinking counts against the reply limit.
     return {**sample, "num_predict": 16384 if thinking else 8192}
 
@@ -1050,6 +1062,9 @@ async def run_local_tool_loop(
     model = cfg["model"]
     base_url = cfg["base_url"]
     num_ctx = effective_num_ctx(model)
+    read_only = read_tools_only(model)
+    if read_only:
+        mode = "ask"
 
     repo_enabled = False
     git_enabled = False
@@ -1062,7 +1077,7 @@ async def run_local_tool_loop(
         repo_root = (repo_ctx or {}).get("root_path") or ""
     except Exception:
         repo_enabled = False
-    if repo_enabled:
+    if repo_enabled and not read_only:
         try:
             from services.git_cli import git_agent_tools_enabled
             git_enabled = bool(git_agent_tools_enabled())
@@ -1070,7 +1085,7 @@ async def run_local_tool_loop(
             git_enabled = False
     try:
         from services.local_exec import local_helper_ready
-        local_enabled = bool(repo_enabled and local_helper_ready())
+        local_enabled = bool(not read_only and repo_enabled and local_helper_ready())
     except Exception:
         local_enabled = False
 
@@ -1096,10 +1111,12 @@ async def run_local_tool_loop(
     history_enabled = False
     try:
         from services.offline.ollama_models import history_tool_supported
-        history_enabled = bool(session_files) and history_tool_supported(model)
+        history_enabled = bool(session_files) and (read_only or history_tool_supported(model))
     except Exception:
         history_enabled = False
     extra_flags = _proposal_tool_flags(mode, session_id, user_id)
+    if read_only:
+        extra_flags["diagram_enabled"] = False
     instr = local_tool_instructions(
         mode,
         repo_enabled=repo_enabled,
@@ -1107,6 +1124,8 @@ async def run_local_tool_loop(
         git_enabled=git_enabled,
         file_index="\n".join(file_index_lines),
         history_enabled=history_enabled,
+        read_only=read_only,
+        has_files=bool(session_names) or not read_only,
         **extra_flags,
     )
     if messages and messages[0].get("role") == "system":
@@ -1122,6 +1141,9 @@ async def run_local_tool_loop(
         history_enabled=history_enabled,
         **extra_flags,
     )
+    if read_only and not session_names:
+        tools = [t for t in tools if t["function"]["name"]
+                 not in (TOOL_REQUEST_FILE, TOOL_REQUEST_SEARCH)]
     tool_name_set = {t["function"]["name"] for t in tools}
     # Tool schemas use context too, and message trimming cannot see them.
     reserve_chars = sum(len(json.dumps(t)) for t in tools)

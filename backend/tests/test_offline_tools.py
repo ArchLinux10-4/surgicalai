@@ -815,7 +815,7 @@ def test_supported_model_offers_request_history(monkeypatch):
 
 def test_unsupported_model_hides_request_history(monkeypatch):
     lines, payloads = _history_round(
-        monkeypatch, "qwen2.5-coder:7b",
+        monkeypatch, "llama3:8b",
         [{"filename": "a.py", "content": "x = 1"}],
         "request_file", {"filename": "a.py"},
         lambda *a, **k: "file",

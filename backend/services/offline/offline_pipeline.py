@@ -36,7 +36,7 @@ from .offline_prompts import (
     offline_system,
 )
 from .bundled_ollama import bundled_app_path, ensure_started
-from .ollama_models import tools_supported
+from .ollama_models import read_tools_only, tools_supported
 from .offline_tools import run_local_tool_loop
 
 try:
@@ -102,6 +102,19 @@ def _looks_like_edit_request(user_request: str) -> bool:
     )
     lowered = user_request.lower()
     return any(cue in lowered for cue in edit_cues)
+
+
+def _has_something_to_read(session_files: list, session_id: str, user_id: str) -> bool:
+    if session_files:
+        return True
+    try:
+        from services.repo_tools import session_repo
+        if session_repo(session_id) is not None:
+            return True
+        from services.plan_search import user_has_plans
+        return bool(user_has_plans(user_id))
+    except Exception:
+        return False
 
 
 def _add_change_ledger(messages: list, session_id: str) -> None:
@@ -278,9 +291,12 @@ async def run_offline_stream(
         if target_file:
             async for evt in _run_offline_edit(target_file, user_request, session_id, user_id):
                 yield evt
-        elif tool_model:
+        elif tool_model or (read_tools_only(cfg["model"])
+                            and _has_something_to_read(session_files, session_id, user_id)):
             # Tool loop: ask → read tools; edit/agent → edit allowlist + write_new_file.
-            loop_mode = "ask" if offline_mode == "ask" else "edit"
+            # A model that may only read keeps the attached files in its prompt,
+            # so a reply that calls no tool is as informed as a plain chat.
+            loop_mode = "ask" if offline_mode == "ask" or not tool_model else "edit"
             msgs = build_offline_messages(
                 mode=offline_mode,
                 user_request=user_request,
@@ -289,7 +305,7 @@ async def run_offline_stream(
                 project_memory=project_memory,
                 session_files=session_files,
                 cfg_model=cfg["model"],
-                files_as_index=True,
+                files_as_index=tool_model,
             )
             if loop_mode == "edit":
                 _add_change_ledger(msgs, session_id)
