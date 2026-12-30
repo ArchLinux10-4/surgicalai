@@ -709,8 +709,9 @@ def format_local_result(out: dict, cap: int = _OUTPUT_CAP) -> str:
 
 OFFLINE_NO_WRITE = "run_local cannot write files offline. Use write_file or edit_file."
 NO_SANDBOX_NOTE = (
-    "Nothing ran: offline commands need the sandboxed Mac helper, and the running helper "
-    "does not have it or failed its test. Restart the app or reinstall the folder helper."
+    "Nothing ran: offline commands need the current Mac helper, and the one running is older "
+    "or failed its sandbox test. Tell the user to restart the Mac, or in a source checkout "
+    "to run scripts/install-folder-helper.sh."
 )
 
 

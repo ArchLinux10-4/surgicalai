@@ -90,6 +90,7 @@ jobs:
             tests/test_offline_read_tools.py \
             tests/test_offline_agent_tools.py \
             tests/test_offline_commands.py \
+            tests/test_helper_reload.py \
             tests/test_sandbox_profile.py \
             tests/test_online_unchanged.py \
             tests/test_bundled_ollama.py \
