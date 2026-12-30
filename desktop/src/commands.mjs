@@ -1,6 +1,6 @@
 import { createAgentCommands } from './agentCommands.mjs'
 
-export function createCommandHandler(tabs) {
+export function createCommandHandler(tabs, agentBrowser = null) {
   const agent = createAgentCommands(tabs)
   return async (cmd, args) => {
     switch (cmd) {
@@ -43,6 +43,9 @@ export function createCommandHandler(tabs) {
         return { value: await tabs.evaluate(args.expression, args.tab ?? tabs.active) }
       case 'capture':
         return tabs.capture(args)
+      case 'agentLocal':
+        if (!agentBrowser) throw new Error('NOT_RUNNING')
+        return agentBrowser.run(args)
       default: {
         const run = agent.get(cmd)
         if (run) return run(args)

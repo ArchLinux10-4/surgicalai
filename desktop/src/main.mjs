@@ -16,6 +16,7 @@ import {
 import { BridgeClient } from './bridge.mjs'
 import { reapAgentProcesses } from './processReaper.mjs'
 import { TabManager } from './tabs.mjs'
+import { AgentBrowser } from './agentBrowser.mjs'
 import { createCommandHandler } from './commands.mjs'
 import { isAllowedUrl, resolveMicAccess, splashPage } from './pure.mjs'
 import { INTRO_MIN_HOLD_MS } from './splashIntro.mjs'
@@ -169,7 +170,12 @@ function createWindow({ deferLoad = false } = {}) {
   tabs = new TabManager(win, bridge, app.getName(), {
     onBrowserSession: (sess) => installDownloadPolicy(sess, () => win?.webContents, { dialog }),
   })
-  const handler = createCommandHandler(tabs)
+  const agentBrowser = new AgentBrowser({
+    BrowserWindow, session, blockedPorts: [Number(new URL(BACKEND).port)],
+  })
+  // A second open window would keep the app running after the main one closes.
+  win.on('closed', () => agentBrowser.destroy())
+  const handler = createCommandHandler(tabs, agentBrowser)
   bridge.handlers.onCommand = async (msg) => {
     try {
       const result = await handler(msg.cmd, msg.args || {})

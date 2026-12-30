@@ -19,3 +19,10 @@ def get_driver():
         return PlaywrightDriver(backend)
     from .driver_native import NativeDriver
     return NativeDriver(backend)
+
+
+def get_local_driver():
+    """The offline agent browser, in the Mac app only."""
+    from services.inapp_browser_native import native
+    from .driver_local import LocalNativeDriver
+    return LocalNativeDriver(native)

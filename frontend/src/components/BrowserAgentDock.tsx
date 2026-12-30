@@ -1,6 +1,7 @@
 import { useAppStore } from '../stores/appStore'
 import { useBrowserAgentStore } from '../browser/agentStore'
 import { browserAgentApi } from '../browser/agentApi'
+import { useOffline } from '../lib/useOffline'
 import { ApprovalFrame, approveButtonClass, secondaryButtonClass } from './ApprovalFrame'
 
 /**
@@ -13,6 +14,8 @@ export function BrowserAgentDock() {
   const approval = useBrowserAgentStore(s => s.approval)
   const last = useBrowserAgentStore(s => s.last)
   const setApproval = useBrowserAgentStore(s => s.setApproval)
+  // Offline the agent has its own browser window, so there is no tab to show here.
+  const offline = useOffline()
   const mine = (sid: string) => !activeSessions || sid === activeSessions
   const slot = approval && mine(approval.sessionId) ? approval : null
   const row = last && mine(last.sessionId) ? last : null
@@ -36,7 +39,9 @@ export function BrowserAgentDock() {
             <button type="button" className={secondaryButtonClass} onClick={() => decide('approve', true)}>Always allow this site</button>
           )}
           <button type="button" className={secondaryButtonClass} onClick={() => decide('reject')}>Reject</button>
-          <button type="button" className={secondaryButtonClass} onClick={() => setBrowserOpen(true)}>Show browser</button>
+          {!offline && (
+            <button type="button" className={secondaryButtonClass} onClick={() => setBrowserOpen(true)}>Show browser</button>
+          )}
         </div>
       </ApprovalFrame>
     )
@@ -58,7 +63,9 @@ export function BrowserAgentDock() {
           </button>
         </>
       ) : null}
-      <button type="button" className={btn} onClick={() => setBrowserOpen(true)}>Show browser</button>
+      {!offline && (
+        <button type="button" className={btn} onClick={() => setBrowserOpen(true)}>Show browser</button>
+      )}
     </div>
   )
 }

@@ -1138,6 +1138,8 @@ async def run_local_tool_loop(
         sheet_writes=sheet_writes,
         screenshot=client_inbox is not None,
         has_files=bool(session_names),
+        browser=agent and agent_tools.offers_browser(),
+        writes=mode == "edit",
     )
     instr = local_tool_instructions(
         mode,
@@ -1200,6 +1202,7 @@ async def run_local_tool_loop(
     seen_calls: dict[str, int] = {}
     diagrams: list[str] = []
     screenshot_calls = 0
+    browser_calls = 0
     sheet_turn_key = f"offline-{uuid.uuid4().hex}"
     blocked_reason = ""
     wait_at_start = approval_wait_s(client_inbox)
@@ -1411,6 +1414,31 @@ async def run_local_tool_loop(
                         seen_images.append(("SurgicalAI screenshot", done["image_jpeg_b64"]))
                     continue
 
+                if name == agent_tools.TOOL_READ_BROWSER:
+                    yield _sse({"type": "progress", "content": "Browser: reading the page..."})
+                    results_by_id[cid], shot = await agent_tools.read_browser(_call_args(c))
+                    if shot:
+                        seen_images.append(("browser page", shot))
+                    continue
+
+                if name == agent_tools.TOOL_USE_BROWSER:
+                    from services.browser_agent import grammar
+                    from services.browser_agent.runner import run_browser_call
+                    done = {"note": ""}
+                    async for ev in run_browser_call(
+                        grammar.from_args(_call_args(c)), mode, browser_calls, client_inbox,
+                        user_id=user_id, dlog=dlog, session_id=session_id or "", offline=True,
+                    ):
+                        if ev.get("type") == "browser_done":
+                            done = ev
+                        else:
+                            yield _sse(ev)
+                    browser_calls += 1
+                    results_by_id[cid] = done.get("note") or ""
+                    if done.get("image_jpeg_b64"):
+                        seen_images.append(("browser page", done["image_jpeg_b64"]))
+                    continue
+
                 if name == agent_tools.TOOL_SHEET or agent_tools.is_code_search(name):
                     args = _call_args(c)
                     is_sheet = name == agent_tools.TOOL_SHEET
@@ -1583,6 +1611,9 @@ async def run_local_tool_loop(
                 tool_names=[c.get("name") for c in calls],
             )
 
+            if any("<browser_snapshot>" in str(r) for r in results_by_id.values()):
+                from services.browser_agent.format import elide_old_snapshots
+                messages = elide_old_snapshots(messages)  # keep only the newest page
             followup = build_native_followup_messages(
                 round_text,
                 calls,

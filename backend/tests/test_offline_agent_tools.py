@@ -173,3 +173,67 @@ def test_spreadsheets_are_read_only_in_ask(monkeypatch, mode, writes):
     assert ("transform" in schema["parameters"]["properties"]["action"]["enum"]) is writes
     assert seen == [not writes]
     assert any(e.get("type") == "session_files_refresh" for e in events) is writes
+
+
+# ── Offline browser ──────────────────────────────────────────────────────────
+
+class _Bridge:
+    connected = True
+
+    def __init__(self):
+        self.ops = []
+
+    async def call(self, cmd, timeout=10.0, **args):
+        assert cmd == "agentLocal", "the user's own tabs must never be touched"
+        self.ops.append((args["op"], args.get("url", ""), args["blocked_ports"]))
+        status = {"url": "http://localhost:3000/", "title": "t", "console": []}
+        if args["op"] == "capture":
+            return {"data": _png("JPEG"), "status": status}
+        if args["op"] == "eval":
+            return {"value": {"ready": "complete", "lines": ["e1 button Save"]}, "status": status}
+        return {"status": status}
+
+
+@pytest.fixture
+def bridge(monkeypatch):
+    fake = _Bridge()
+    from services.inapp_browser_native import native
+    monkeypatch.setattr(native, "bridge", fake)
+    monkeypatch.setattr("services.browser_agent.gate.browser_agent_available", lambda *_a: True)
+    return fake
+
+
+def test_no_browser_tools_without_the_mac_app(monkeypatch):
+    _events, payloads = _run(monkeypatch, [_reply(content="ok")], mode="edit")
+    assert not _names(payloads[0]) & {"read_browser", "use_browser"}
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("ask", {"read_browser"}), ("edit", {"read_browser", "use_browser"})])
+def test_ask_can_only_read_the_browser(monkeypatch, bridge, mode, expected):
+    _events, payloads = _run(monkeypatch, [_reply(content="ok")], mode=mode)
+    assert _names(payloads[0]) & {"read_browser", "use_browser"} == expected
+
+
+def test_reading_a_localhost_page_returns_text_and_picture(monkeypatch, bridge):
+    _events, payloads = _run(
+        monkeypatch,
+        [_reply(_call("read_browser", url="localhost:3000")), _reply(content="ok")])
+    result = next(m for m in payloads[1]["messages"] if m["role"] == "tool")
+    assert "e1 button Save" in result["content"]
+    assert payloads[1]["messages"][-1]["images"]
+    navigate = next(op for op in bridge.ops if op[0] == "navigate")
+    assert navigate[1] == "http://localhost:3000" and {18765, 47321, 11434} <= set(navigate[2])
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.com", "http://192.168.1.4:3000", "http://localhost:11434/api/pull",
+    "http://127.0.0.1:47321/", "http://localhost.evil.com/"])
+@pytest.mark.parametrize("tool", ["read_browser", "use_browser"])
+def test_the_browser_never_leaves_this_computer(monkeypatch, bridge, tool, url):
+    args = {"url": url} if tool == "read_browser" else {"action": "navigate", "url": url}
+    _events, payloads = _run(
+        monkeypatch, [_reply(_call(tool, **args)), _reply(content="ok")], mode="edit")
+    result = next(m for m in payloads[1]["messages"] if m["role"] == "tool")
+    assert "only opens pages on this computer" in result["content"]
+    assert not any(op == "navigate" for op, _u, _b in bridge.ops)
