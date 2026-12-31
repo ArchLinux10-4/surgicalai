@@ -6,11 +6,14 @@ import {
   cleanUserAgent,
   cookieRemovalUrl,
   cookiesForHost,
+  deviceParams,
+  emulationParams,
   hardRefreshScope,
   isAllowedUrl,
   normalizeRect,
   partitionNameForUser,
   pickExpression,
+  scaleRect,
   shouldAllowAuthPopup,
   shouldShowFirstTab,
   userAgentForUrl,
@@ -30,6 +33,7 @@ export class TabManager {
     this.bounds = null
     this.visible = false
     this.zoom = 1
+    this.device = null
     this.pickOn = false
     this.pickScript = ''
     this.nudgeTimer = null
@@ -174,6 +178,7 @@ export class TabManager {
       canGoForward: false,
       cursor: 'auto',
       cdpReady: null,
+      loadedOnce: false,
     }
     this.win.contentView.addChildView(view)
     this.wireTab(tab)
@@ -189,6 +194,7 @@ export class TabManager {
       onConsole: (entry) => this.bridge.sendEvent('console', { entry }),
     })
     tab.cdpReady.then(() => injectScripts(tab, this.pickScript, this)).catch(() => {})
+    if (this.device) this.applyDevice(tab)
     if (url && url !== 'about:blank') {
       if (isAllowedUrl(url)) this.loadTabUrl(tab, url)
       else this.loadTabUrl(tab, this.errorPage('Navigation blocked', `Blocked URL: ${url}`))
@@ -293,7 +299,16 @@ export class TabManager {
       this.emitStateForTab(tab, 'loading', { loading: false })
       this.emitStateForTab(tab, 'nav', { canGoBack: tab.canGoBack, canGoForward: tab.canGoForward })
     })
+    // Chromium can drop an override sent before a tab's first page, and ignores an identical
+    // repeat, so it is cleared and sent again until that first page has arrived.
+    wc.on('did-start-navigation', (details) => {
+      if (!tab.loadedOnce && this.device && details.isMainFrame) this.applyDevice(tab, true)
+    })
     wc.on('did-navigate', (_e, url) => {
+      if (!tab.loadedOnce) {
+        tab.loadedOnce = true
+        if (this.device) this.applyDevice(tab, true)
+      }
       if (url.startsWith('data:')) return
       tab.url = url
       this.applyUa(wc, url)
@@ -464,6 +479,23 @@ export class TabManager {
     for (const t of this.tabs) t.view.setBounds(next)
   }
 
+  setDevice(raw) {
+    const next = deviceParams(raw)
+    if (JSON.stringify(next) === JSON.stringify(this.device)) return
+    this.device = next
+    for (const tab of this.tabs) this.applyDevice(tab)
+  }
+
+  applyDevice(tab, again = false) {
+    const dbg = tab.view.webContents.debugger
+    if (!dbg.isAttached()) return
+    if (again) dbg.sendCommand('Emulation.clearDeviceMetricsOverride').catch(() => {})
+    const sent = this.device
+      ? dbg.sendCommand('Emulation.setDeviceMetricsOverride', emulationParams(this.device))
+      : dbg.sendCommand('Emulation.clearDeviceMetricsOverride')
+    sent.catch((err) => console.warn('[browser] size override failed:', err?.message || err))
+  }
+
   setZoom(zoom) {
     this.zoom = zoom || 1
     for (const t of this.tabs) t.view.webContents.setZoomFactor(this.zoom)
@@ -484,12 +516,15 @@ export class TabManager {
   capture(args) {
     const tab = this.tabs[args.tab ?? this.active]
     if (!tab) return { data: '' }
-    const rect = normalizeRect(args.rect, Number(args.pad) || 0)
+    let rect = normalizeRect(args.rect, Number(args.pad) || 0)
+    // With a size override the caller still speaks page coordinates; the view is scaled.
+    if (this.device) rect = scaleRect(rect, this.device.scale)
+    const bounds = this.device ? { width: this.device.width } : tab.view.getBounds()
     return captureView(tab, {
       rect,
       format: args.format || 'jpeg',
       quality: args.quality ?? 80,
-      cssWidth: captureCssWidth(args, tab.view.getBounds()),
+      cssWidth: captureCssWidth(args, bounds),
     }).then((data) => ({ data }))
   }
 }

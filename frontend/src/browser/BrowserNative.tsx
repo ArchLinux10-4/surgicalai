@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { desktop } from './browserClient'
-import { nextPhase, occludedByRects, samplePoints } from './nativeLayout'
+import { fitViewport, nextPhase, occludedByRects, samplePoints } from './nativeLayout'
 import { useBrowserStore } from './browserStore'
-import { browserStrings } from './strings'
+import { browserStrings, VIEWPORTS } from './strings'
 
 let lastCover = ''
 
@@ -23,6 +23,9 @@ export function BrowserNative({ onNavigate, onReload }: {
   const displayUrl = useBrowserStore((s) => s.displayUrl)
   const navError = useBrowserStore((s) => s.navError)
   const loading = useBrowserStore((s) => s.loading)
+  const presetId = useBrowserStore((s) => s.presetId)
+  // Where the page sits inside the panel; null while it fills the panel.
+  const [frame, setFrame] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
 
   const blockRef = useRef(true)
   const loadingRef = useRef(false)
@@ -42,7 +45,7 @@ export function BrowserNative({ onNavigate, onReload }: {
 
   useEffect(() => {
     setStandIn('')
-  }, [displayUrl])
+  }, [displayUrl, presetId])
 
   const occluded = useCallback(() => {
     const host = hostRef.current
@@ -78,15 +81,19 @@ export function BrowserNative({ onNavigate, onReload }: {
       const host = hostRef.current
       if (host) {
         const rect = host.getBoundingClientRect()
-        const boundsKey = `${rect.x}|${rect.y}|${rect.width}|${rect.height}`
+        const { presetId: chosen } = useBrowserStore.getState()
+        const fitted = fitViewport(rect, VIEWPORTS.find((v) => v.id === chosen))
+        const boundsKey = [fitted.x, fitted.y, fitted.width, fitted.height, fitted.device?.scale, fitted.device?.width].join('|')
         const boundsChanged = boundsKey !== lastBounds.current
         if (boundsChanged) {
           lastBounds.current = boundsKey
-          api.setBrowserBounds({
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
+          api.setBrowserBounds(fitted)
+          const full = fitted.width === rect.width && fitted.height === rect.height
+          setFrame(full ? null : {
+            left: fitted.x - rect.x,
+            top: fitted.y - rect.y,
+            width: fitted.width,
+            height: fitted.height,
           })
         }
         if (dirty || boundsChanged || now - lastCheck.current > 200) {
@@ -134,7 +141,8 @@ export function BrowserNative({ onNavigate, onReload }: {
         <img
           src={standIn}
           alt=""
-          className="pointer-events-none absolute inset-0 h-full w-full object-fill"
+          className={`pointer-events-none absolute object-fill ${frame ? '' : 'inset-0 h-full w-full'}`}
+          style={frame ?? undefined}
         />
       )}
       {!displayUrl && (

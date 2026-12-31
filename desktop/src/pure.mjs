@@ -208,6 +208,31 @@ export function normalizeRect(rect, pad = 0) {
   return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
 }
 
+// A Browser tab size that is bigger than the panel: the page keeps width x height and is drawn
+// at `scale`. null means no override (Responsive, or a size that already fits).
+export function deviceParams(raw) {
+  const [width, height, scale] = ['width', 'height', 'scale'].map((k) => Number(raw?.[k]))
+  const side = (n) => Number.isInteger(n) && n >= 1 && n <= 10000
+  if (!side(width) || !side(height) || !(scale > 0 && scale < 1)) return null
+  return { width, height, scale }
+}
+
+/** Parameters for CDP Emulation.setDeviceMetricsOverride, which survives navigations. */
+export function emulationParams(device) {
+  return { ...device, deviceScaleFactor: 0, mobile: false }
+}
+
+/** Page coordinates to on-screen view coordinates. */
+export function scaleRect(rect, scale) {
+  if (!rect) return undefined
+  return {
+    x: Math.round(rect.x * scale),
+    y: Math.round(rect.y * scale),
+    width: Math.max(1, Math.round(rect.width * scale)),
+    height: Math.max(1, Math.round(rect.height * scale)),
+  }
+}
+
 // Width, in CSS pixels, to scale a capture to. An explicit css_width wins. css_scale means
 // "the view's own CSS width" and only applies to whole-view captures (a rect crop keeps its size).
 export function captureCssWidth(args, bounds) {

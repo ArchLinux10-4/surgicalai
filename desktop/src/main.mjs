@@ -188,6 +188,7 @@ function createWindow({ deferLoad = false } = {}) {
 
   ipcMain.on('browser:bounds', (event, rect) => {
     if (!gateSender(event) || !rect) return
+    tabs.setDevice(rect.device)
     tabs.setBounds(rect)
   })
   ipcMain.on('browser:visible', (event, on) => {
