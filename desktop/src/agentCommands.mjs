@@ -39,8 +39,11 @@ export function createAgentCommands(tabs) {
     ['agentInput', async (args) => {
       const dbg = debuggerFor(tabs, args.tab)
       if (args.kind === 'click') {
-        const x = Number(args.x)
-        const y = Number(args.y)
+        // Callers give page coordinates; CDP input is in view coordinates, which differ
+        // when a Browser tab size is scaled down to fit.
+        const scale = tabs.device?.scale || 1
+        const x = Number(args.x) * scale
+        const y = Number(args.y) * scale
         const count = Number(args.count) === 2 ? 2 : 1
         await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
         for (let n = 1; n <= count; n++) {

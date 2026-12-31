@@ -41,3 +41,20 @@ export function nextPhase(phase: NativePhase, cover: boolean): 'covering' | 'liv
   if (phase === 'covered' && !cover) return 'live'
   return 'stay'
 }
+/** Where the native page goes inside the panel for a size from the Browser size menu.
+ * A size bigger than the panel is scaled down; the site still sees the chosen width and height. */
+export function fitViewport(host: DomRect, preset?: { w: number; h: number }) {
+  const full = { x: host.x, y: host.y, width: host.width, height: host.height, device: null }
+  if (!preset || !(preset.w > 0 && preset.h > 0) || host.width < 1 || host.height < 1) return full
+  const scale = Math.min(1, host.width / preset.w, host.height / preset.h)
+  const width = preset.w * scale
+  const height = preset.h * scale
+  return {
+    x: host.x + (host.width - width) / 2,
+    y: host.y + (host.height - height) / 2,
+    width,
+    height,
+    // At 100% the view is exactly the chosen size, so no override is needed.
+    device: scale < 1 ? { width: preset.w, height: preset.h, scale } : null,
+  }
+}

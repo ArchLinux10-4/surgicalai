@@ -12,7 +12,14 @@ export interface TabInfo {
 export interface SurgicalDesktop {
   isDesktop: true
   isPackaged?: boolean
-  setBrowserBounds: (rect: { x: number; y: number; width: number; height: number }) => void
+  setBrowserBounds: (rect: {
+    x: number
+    y: number
+    width: number
+    height: number
+    /** Set when a chosen size is scaled down to fit. */
+    device?: { width: number; height: number; scale: number } | null
+  }) => void
   setBrowserVisible: (on: boolean) => void
   captureBrowser: () => Promise<string>
   focusBrowser: () => void
