@@ -87,6 +87,7 @@ def refresh_revision(repo, session_id, file_id, rel, base, disk):
 
 def annotate_disk_state(session_id: str, rows, *, metadata_only: bool = False) -> list:
     """Add disk_state. Drop file content if the caller only wanted metadata."""
+    from services.outside_access import disk_target
     repo = repository_for_session(session_id)
     root = (repo or {}).get("root_path") or ""
     out = []
@@ -94,7 +95,17 @@ def annotate_disk_state(session_id: str, rows, *, metadata_only: bool = False) -
         item = dict(row)
         content = item.get("content")
         rel = item.get("repo_path") or ""
-        if rel and root and rel == item.get('filename'):
+        outside = item.get("outside_path") or ""
+        if outside:
+            target = disk_target(session_id, item)
+            state, disk = ("unavailable", "")
+            if target:
+                state, disk = _inspect_disk(target[1], target[0], content or "", item.get("base_sha") or "")
+            item["disk_state"] = state
+            if state in ("pending", "conflict", "missing") and item.get("id"):
+                item["disk_revision"] = _revision(
+                    session_id, item["id"], outside, item.get("base_sha") or "", content or "", disk)
+        elif rel and root and rel == item.get('filename'):
             base = item.get("base_sha") or ""
             state, disk = _inspect_disk(rel, root, content or "", base)
             item["disk_state"] = state
@@ -310,6 +321,8 @@ def _save_snapshot(session_id: str, repo: dict, item: dict, disk: str, *,
     matching chat and disk content always reads as applied.
     """
     text = item["content"] or ""
+    if item.get("outside_path"):
+        return _save_outside_snapshot(session_id, item, disk, already_matches=already_matches)
     with get_db_ctx() as conn:
         result = conn.execute(
             """UPDATE session_files SET base_sha = ?, updated_at = CURRENT_TIMESTAMP
@@ -334,23 +347,61 @@ def _save_snapshot(session_id: str, repo: dict, item: dict, disk: str, *,
         return {"ok": True}
 
 
+def _save_outside_snapshot(session_id: str, item: dict, disk: str, *, already_matches: bool) -> dict:
+    """Save a file outside the folder, then record it as the common base.
+
+    The write may wait on the macOS password prompt, so no database lock is
+    held across it. A crash in between reads as applied: disk matches chat.
+    """
+    from services import outside_access
+    text = item["content"] or ""
+    where = (item["id"], session_id, item["outside_path"], text, item["base_sha"] or "")
+    match = ("id = ? AND session_id = ? AND outside_path = ? AND content = ? "
+             "AND COALESCE(base_sha, '') = ?")
+    with get_db_ctx() as conn:
+        if not conn.execute(f"SELECT 1 FROM session_files WHERE {match}", where).fetchone():
+            return {"ok": False, "reason": "retry"}
+    target = outside_access.disk_target(session_id, item)
+    if not target:
+        return {"ok": False, "reason": "unavailable"}
+    if already_matches:
+        if disk_state_for(target[1], target[0], text, item["base_sha"]) != "applied":
+            return {"ok": False, "reason": "retry"}
+    else:
+        written = outside_access.save_to_disk(target, text, disk)
+        if not written.get("ok"):
+            return written
+    with get_db_ctx() as conn:
+        conn.execute(
+            f"UPDATE session_files SET base_sha = ?, updated_at = CURRENT_TIMESTAMP WHERE {match}",
+            (content_sha(text), *where),
+        )
+        conn.commit()
+    return {"ok": True}
+
+
 def apply_files(session_id: str, user_id: str, file_ids, force: bool = False, revision: str = "", *,
                 revisions: dict | None = None, auto_sha: str | None = None) -> dict:
     if force and (not file_ids or len(file_ids) != 1 or not revision):
         raise HTTPException(status_code=400, detail="Review one file before replacing it")
-    repo = repository_for_session(session_id)
-    if not repo or repo.get("missing"):
-        raise HTTPException(status_code=404, detail="This chat has no open folder")
-    if repo.get("user_id") and user_id and repo["user_id"] != user_id:
-        raise HTTPException(status_code=403, detail="Not your repository")
-    root = repo["root_path"]
+    from services import outside_access
     with get_db_ctx() as conn:
         rows = conn.execute(
-            """SELECT id, filename, content, repo_path, base_sha
+            """SELECT id, filename, content, repo_path, base_sha, outside_path
                FROM session_files WHERE session_id = ?""",
             (session_id,),
         ).fetchall()
     wanted = set(file_ids or [])
+    # Outside files save without a folder; anything else still needs one.
+    any_outside = any(row["outside_path"] and row["id"] in wanted for row in rows)
+    repo = repository_for_session(session_id)
+    if not repo or repo.get("missing"):
+        if not any_outside:
+            raise HTTPException(status_code=404, detail="This chat has no open folder")
+        repo = None
+    if repo and repo.get("user_id") and user_id and repo["user_id"] != user_id:
+        raise HTTPException(status_code=403, detail="Not your repository")
+    root = (repo or {}).get("root_path") or ""
     applied, conflicts, skipped = [], [], []
     for unknown in wanted - {row["id"] for row in rows}:
         skipped.append({"id": unknown, "filename": "", "reason": "not_found"})
@@ -359,24 +410,38 @@ def apply_files(session_id: str, user_id: str, file_ids, force: bool = False, re
         if file_ids is not None and item["id"] not in wanted:
             continue
         rel = item.get("repo_path") or ""
-        if not rel:
-            skipped.append({"id": item["id"], "filename": item["filename"], "reason": "not_in_repo"})
-            continue
-        if rel != item['filename']:
-            skipped.append({'id': item['id'], 'filename': item['filename'], 'reason': 'unavailable'})
-            continue
+        outside = item.get("outside_path") or ""
         text, base = item.get("content") or "", item.get("base_sha") or ""
-        state, disk = _inspect_disk(rel, root, text, base)
+        if outside:
+            # Never written without the user pressing Save.
+            if auto_sha is not None:
+                skipped.append({"id": item["id"], "filename": item["filename"], "reason": "review_required"})
+                continue
+            target = outside_access.disk_target(session_id, item)
+            if not target:
+                skipped.append({"id": item["id"], "filename": item["filename"], "reason": "unavailable"})
+                continue
+            state, disk = _inspect_disk(target[1], target[0], text, base)
+            key, shown = outside, item["filename"]
+        else:
+            if not rel or not root:
+                skipped.append({"id": item["id"], "filename": item["filename"], "reason": "not_in_repo"})
+                continue
+            if rel != item['filename']:
+                skipped.append({'id': item['id'], 'filename': item['filename'], 'reason': 'unavailable'})
+                continue
+            state, disk = _inspect_disk(rel, root, text, base)
+            key, shown = rel, rel
         if state in ("applied", "outdated", "removed", "unavailable"):
             skipped.append({"id": item["id"], "filename": item["filename"], "reason": state})
             continue
         # Confirmation applies to this exact pair, not to the whole session or
         # a different file revision that appeared while the dialog was open.
-        observed = _revision(session_id, item["id"], rel, base, text, disk)
+        observed = _revision(session_id, item["id"], key, base, text, disk)
         stale = ((revisions is not None and revisions.get(item["id"]) != observed)
                  or (auto_sha is not None and auto_sha != content_sha(text)))
         if stale or (force and revision != observed) or (not force and state != "pending"):
-            conflicts.append({"id": item["id"], "filename": item["filename"], "repo_path": rel,
+            conflicts.append({"id": item["id"], "filename": item["filename"], "repo_path": shown,
                               "reason": "retry" if force or stale else ("missing" if state == "missing" else "drift"),
                               "revision": observed})
             continue
@@ -385,13 +450,13 @@ def apply_files(session_id: str, user_id: str, file_ids, force: bool = False, re
             conflicts.append({
                 "id": item["id"],
                 "filename": item["filename"],
-                "repo_path": rel,
+                "repo_path": shown,
                 "reason": result.get("reason") or "conflict",
             })
             continue
-        applied.append({"id": item["id"], "filename": item["filename"], "repo_path": rel})
+        applied.append({"id": item["id"], "filename": item["filename"], "repo_path": shown})
     _dlog("repo_apply", session_id=session_id, applied=len(applied), conflicts=len(conflicts))
-    if applied:
+    if applied and repo:
         try:
             from services.semantic_index import notify_repo_files_changed
             notify_repo_files_changed(repo=repo, session_id=session_id, user_id=user_id)
@@ -409,12 +474,16 @@ def bind_created_file(session_id: str, file_id: str, filename: str) -> str | Non
     An existing repo_path (a staged file) is never overwritten.
     """
     repo = repository_for_session(session_id)
+    from services.outside_access import is_outside_name
+    if is_outside_name((filename or "").strip()):
+        return _bind_outside_file(session_id, file_id, filename.strip(),
+                                  (repo or {}).get("root_path") or "")
     if not repo or repo.get("missing"):
         return None
     root = repo["root_path"]
     rel = (filename or "").replace("\\", "/").strip()
     # Relative names only: an absolute name is never silently re-rooted into the folder.
-    if not rel or rel.startswith("/") or os.path.isabs(rel) or any(part == ".." for part in rel.split("/")):
+    if not rel or rel.startswith(("/", "~")) or os.path.isabs(rel) or any(part == ".." for part in rel.split("/")):
         return None
     try:
         target = folder_path(root, rel)
@@ -439,6 +508,26 @@ def bind_created_file(session_id: str, file_id: str, filename: str) -> str | Non
     return rel
 
 
+def _bind_outside_file(session_id: str, file_id: str, filename: str, root: str) -> str | None:
+    """Give an approved new file outside the folder its save location."""
+    from services import outside_access
+    path = outside_access.canonical(filename, root)
+    if (not path or not outside_access.enabled(force=True) or outside_access.eligible(path)
+            or outside_access.is_system_path(path) or not outside_access.covered(session_id, path, filename)):
+        return None
+    with get_db_ctx() as conn:
+        bound = conn.execute(
+            "UPDATE session_files SET outside_path = ?, base_sha = '' WHERE id = ? AND session_id = ? "
+            "AND COALESCE(repo_path, '') = '' AND COALESCE(outside_path, '') = ''",
+            (path, file_id, session_id),
+        )
+        conn.commit()
+        if bound.rowcount != 1:
+            return None
+    _dlog("outside_created_file_bound", session_id=session_id, filename=filename)
+    return filename
+
+
 def maybe_auto_apply(session_id: str, file_id: str, expected_sha: str | None = None) -> dict:
     """Write one staged file when the repository has auto-apply on. Never raises."""
     try:
@@ -460,24 +549,26 @@ def sync_undo_to_disk(session_id: str, file_id: str, replaced_content: str, rest
     back with the same backup helper as Apply.
     """
     try:
+        from services import outside_access
         repo = repository_for_session(session_id)
-        if not repo or repo.get("missing"):
-            return "skipped"
+        if repo and repo.get("missing"):
+            repo = None
         with get_db_ctx() as conn:
             row = conn.execute(
-                "SELECT id, filename, content, repo_path, base_sha FROM session_files WHERE id = ? AND session_id = ?",
+                "SELECT id, filename, content, repo_path, base_sha, outside_path FROM session_files "
+                "WHERE id = ? AND session_id = ?",
                 (file_id, session_id),
             ).fetchone()
         if not row:
             return "skipped"
         item = dict(row)
-        rel = item.get("repo_path") or ""
-        if not rel or rel != item['filename']:
+        target = outside_access.disk_target(session_id, item, (repo or {}).get("root_path") or "")
+        if not target:
             return "skipped"
         restored = item.get("content") or ""
         if restored_sha is not None and content_sha(restored) != restored_sha:
             return "conflict"
-        state, disk_sha = _inspect_disk(rel, repo["root_path"], restored, item["base_sha"])
+        state, disk_sha = _inspect_disk(target[1], target[0], restored, item["base_sha"])
         if state == "applied":
             if disk_sha != item["base_sha"]:
                 _save_snapshot(session_id, repo, item, disk_sha, already_matches=True)
@@ -488,6 +579,8 @@ def sync_undo_to_disk(session_id: str, file_id: str, replaced_content: str, rest
             return "conflict"
         if not _save_snapshot(session_id, repo, item, disk_sha).get("ok"):
             return "conflict"
+        if item.get("outside_path"):
+            return "written"
         try:
             from services.semantic_index import notify_repo_files_changed
             notify_repo_files_changed(repo=repo, session_id=session_id,

@@ -838,7 +838,7 @@ async def run_grok_ask_plan_native_stream(
                     async for _local_ev in resolve_local_call(
                         str(body or ""), mode, _local_calls, client_inbox,
                         user_id=user_id, dlog=dlog, session_id=session_id or "",
-                        root=_local_root,
+                        root=_local_root, content_lookup=file_content_lookup,
                     ):
                         if _local_ev.get("type") == "local_done":
                             _local_done = _local_ev
@@ -849,6 +849,10 @@ async def run_grok_ask_plan_native_stream(
                             yield _sse(_local_ev)
                     if _local_done.get("counted"):
                         _local_calls += 1
+                    if _local_done.get("staged"):
+                        from services.local_exec import index_staged
+                        index_staged(_local_done, symbol_maps_by_name)
+                        yield _sse({"type": "session_files_refresh"})
                     context_result = _local_done.get("note") or ""
                 elif tag_kind == "browser_agent":
                     from services.browser_agent.grammar import parse_body as _ba_parse

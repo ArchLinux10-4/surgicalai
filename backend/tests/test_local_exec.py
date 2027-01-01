@@ -31,7 +31,9 @@ def test_level_table(tmp_path):
     assert _level("action: exec\ncurl https://example.com", root) == "network"
 
 
-def test_rejects_chaining_redirects_and_other_tools(tmp_path):
+def test_rejects_chaining_redirects_and_other_tools(tmp_path, monkeypatch):
+    from services import outside_access
+    monkeypatch.setattr(outside_access, "_on_mac", lambda: False)
     root = str(tmp_path)
     assert "Unquoted" in local_exec.parse_local_body("action: exec\nls && pwd")["error"]
     assert "Unquoted" in local_exec.parse_local_body("action: exec\nls > out.txt")["error"]

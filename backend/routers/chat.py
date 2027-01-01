@@ -1238,6 +1238,7 @@ _SESSION_AUX_TABLES = (
     "qa_log",
     "compliance_log",
     "credit_pauses",
+    "session_path_grants",
 )
 
 

@@ -118,6 +118,8 @@ async def run_tests(body: dict, request: Request):
     tmpdir = tempfile.mkdtemp(prefix="surgicalai_tests_")
     try:
         for row in rows:
+            if row["filename"].startswith(("~", "/")):  # a file outside any project
+                continue
             filepath = Path(tmpdir) / row["filename"]
             filepath.parent.mkdir(parents=True, exist_ok=True)
             content = row["content"] or ""

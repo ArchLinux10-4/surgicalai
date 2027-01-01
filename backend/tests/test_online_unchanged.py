@@ -21,9 +21,13 @@ def _digest(value) -> str:
 
 def current() -> dict:
     from services import grok_agent_tools as gat
+    from services import outside_access
     from services.pipeline import prompts
 
     out = {}
+    # The Mac app adds to run_local's text. Snapshot what hosted and Docker send.
+    on_mac = outside_access._on_mac
+    outside_access._on_mac = lambda: False
     live = gat._live_web_guidance
     gat._live_web_guidance = lambda: "(today's date)"  # otherwise changes daily
     for build in (gat.build_grok_agent_tools, gat.build_grok_system_suffix):
@@ -35,6 +39,7 @@ def current() -> dict:
             for label, kwargs in (("all", flags), ("none", {})):
                 out[f"{build.__name__}:{mode}:{label}"] = _digest(build(mode=mode, **kwargs))
     gat._live_web_guidance = live
+    outside_access._on_mac = on_mac
     for name, value in vars(prompts).items():
         if isinstance(value, str) and name.isupper() and not name.startswith("_"):
             out[f"prompts.{name}"] = _digest(value)

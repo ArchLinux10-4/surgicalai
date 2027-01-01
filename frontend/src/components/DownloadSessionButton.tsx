@@ -70,6 +70,7 @@ export function DownloadSessionButton({ sessionId, sessionFiles, compact = false
 
       const zip = new JSZip()
       for (const file of fileContents) {
+        if (/^[~/]/.test(file.filename)) continue // outside any project
         // JSZip auto-creates nested folders from paths
         // e.g. "src/models/db.py" → src/ → models/ → db.py
         zip.file(file.filename, file.content)

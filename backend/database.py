@@ -664,6 +664,19 @@ def _init_sqlite():
         cur.execute("ALTER TABLE session_files ADD COLUMN repo_path TEXT")
     if "base_sha" not in sf_cols:
         cur.execute("ALTER TABLE session_files ADD COLUMN base_sha TEXT")
+    if "outside_path" not in sf_cols:
+        cur.execute("ALTER TABLE session_files ADD COLUMN outside_path TEXT")
+    # Files and folders outside the open folder the user approved, per chat.
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS session_path_grants (
+            session_id TEXT NOT NULL,
+            user_id TEXT DEFAULT '',
+            path TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (session_id, path)
+        )
+    """)
 
     # Migration: add QA log + compliance log tables
     cur.execute("""
@@ -1176,6 +1189,20 @@ def _init_postgres():
         """)
         conn.execute("""
             ALTER TABLE session_files ADD COLUMN IF NOT EXISTS base_sha TEXT
+        """)
+        conn.execute("""
+            ALTER TABLE session_files ADD COLUMN IF NOT EXISTS outside_path TEXT
+        """)
+        # Unused on hosted (outside access is local only); kept for one schema.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS session_path_grants (
+                session_id TEXT NOT NULL,
+                user_id TEXT DEFAULT '',
+                path TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (session_id, path)
+            )
         """)
         # qa_log — proof QA ran on every Surgeon run (was missing on Postgres,
         # so the audit trail was silently empty in production)

@@ -490,13 +490,13 @@ def _upload_session_file_impl(session_id: str, body: dict):
 
     with get_db_ctx() as conn:
         existing = conn.execute(
-            "SELECT id, updated_at, repo_path, content FROM session_files WHERE session_id = ? AND filename = ?",
+            "SELECT id, updated_at, repo_path, content, outside_path FROM session_files WHERE session_id = ? AND filename = ?",
             (session_id, filename)
         ).fetchone()
         replaced = existing is not None
 
         if existing:
-            if existing["repo_path"] or (origin == "created" and _has_folder(session_id)):
+            if existing["repo_path"] or existing["outside_path"] or (origin == "created" and _has_folder(session_id)):
                 if origin == "created" and existing["content"] == content:
                     return dict(conn.execute("SELECT id, session_id, filename, language, lines, symbol_count, "
                                              "file_type, origin, updated_at FROM session_files WHERE id = ?",
@@ -505,7 +505,7 @@ def _upload_session_file_impl(session_id: str, body: dict):
             file_id = existing["id"] if hasattr(existing, "__getitem__") else existing[0]
             row_updated_at = existing["updated_at"] if hasattr(existing, "__getitem__") else existing[1]
             result = conn.execute(
-                "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, file_type = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND updated_at = ? AND COALESCE(repo_path, '') = ''",
+                "UPDATE session_files SET content = ?, language = ?, lines = ?, symbol_count = ?, file_type = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND updated_at = ? AND COALESCE(repo_path, '') = '' AND COALESCE(outside_path, '') = ''",
                 (content, language, lines, symbol_count, file_type, file_id, row_updated_at)
             )
             if result.rowcount == 0:
@@ -661,12 +661,14 @@ async def _upload_session_file_multipart_impl(
 
     with get_db_ctx() as conn:
         existing = conn.execute(
-            "SELECT id, updated_at, repo_path, content FROM session_files WHERE session_id = ? AND filename = ?",
+            "SELECT id, updated_at, outside_path FROM session_files WHERE session_id = ? AND filename = ?",
             (session_id, actual_filename)
         ).fetchone()
         replaced = existing is not None
 
         if existing:
+            if existing["outside_path"]:
+                raise HTTPException(status_code=409, detail="File already exists in this chat. Review it as an edit instead.")
             file_id = existing["id"] if hasattr(existing, "__getitem__") else existing[0]
             row_updated_at = existing["updated_at"] if hasattr(existing, "__getitem__") else existing[1]
             result = conn.execute(
@@ -713,7 +715,7 @@ def list_session_files(session_id: str, request: Request):
     with get_db_ctx() as conn:
         cursor = conn.execute(
             """SELECT id, session_id, filename, language, lines, symbol_count, file_type, origin, github_meta, created_at, updated_at, github_pushed_at, edited,
-                      CASE WHEN repo_path IS NOT NULL THEN content END AS content, repo_path, base_sha
+                      CASE WHEN repo_path IS NOT NULL OR outside_path IS NOT NULL THEN content END AS content, repo_path, base_sha, outside_path
                FROM session_files WHERE session_id = ? ORDER BY created_at ASC""",
             (session_id,)
         )
@@ -752,6 +754,23 @@ def _reject_empty_file_id(session_id: str, request: Request):
     )
 
 
+@router.get("/{session_id}/access-grants")
+def list_access_grants(session_id: str, request: Request):
+    """Files and folders outside the open folder approved for this chat."""
+    require_session_access_from_request(session_id, request)
+    from services.outside_access import list_grants
+    return {"grants": list_grants(session_id)}
+
+
+@router.delete("/{session_id}/access-grants")
+def revoke_access_grant(session_id: str, path: str, request: Request):
+    require_session_access_from_request(session_id, request)
+    from services.outside_access import revoke
+    if not revoke(session_id, path):
+        raise HTTPException(status_code=404, detail="No such approval")
+    return {"ok": True}
+
+
 @router.get("/{session_id}/files/{file_id}")
 def get_session_file(session_id: str, file_id: str, request: Request):
     """Get a specific file's full content."""
@@ -764,7 +783,7 @@ def get_session_file(session_id: str, file_id: str, request: Request):
     if not row:
         raise HTTPException(status_code=404, detail="File not found")
     result = dict(row)
-    if result.get("repo_path"):
+    if result.get("repo_path") or result.get("outside_path"):
         from services.repo_apply import content_sha
         result["content_sha"] = content_sha(result["content"])
     return result
@@ -785,7 +804,7 @@ def _update_session_file_impl(
             raise HTTPException(status_code=409, detail="Not applied. " + refused[0]["reason"])
     with get_db_ctx() as conn:
         row = conn.execute(
-            "SELECT content, filename, updated_at, repo_path, base_sha FROM session_files WHERE id = ? AND session_id = ?",
+            "SELECT content, filename, updated_at, repo_path, base_sha, outside_path FROM session_files WHERE id = ? AND session_id = ?",
             (file_id, session_id),
         ).fetchone()
         if not row:
@@ -800,7 +819,8 @@ def _update_session_file_impl(
             prev_content, filename, row_updated_at = row[0], row[1], row[2]
 
         from services.repo_apply import content_sha
-        if row["repo_path"] and (row['repo_path'] != filename or expected_sha != content_sha(prev_content)):
+        if ((row["repo_path"] and row['repo_path'] != filename)
+                or ((row["repo_path"] or row["outside_path"]) and expected_sha != content_sha(prev_content))):
             raise HTTPException(status_code=409, detail="Chat file changed or is unverified. Refresh and review before applying.")
         lines = len(new_content.splitlines())
         try:
@@ -825,6 +845,14 @@ def _update_session_file_impl(
                     conn.execute("UPDATE session_files SET base_sha = ? WHERE id = ? AND session_id = ? "
                                  "AND content = ? AND COALESCE(base_sha, '') = ?",
                                  (previous_hash, file_id, session_id, prev_content, row["base_sha"] or ""))
+        elif row["outside_path"] and content_sha(prev_content) != row["base_sha"]:
+            from services.outside_access import disk_target
+            from services.repo_apply import disk_state_for
+            where = disk_target(session_id, dict(row))
+            if where and disk_state_for(where[1], where[0], prev_content, row["base_sha"]) == "applied":
+                conn.execute("UPDATE session_files SET base_sha = ? WHERE id = ? AND session_id = ? "
+                             "AND content = ? AND COALESCE(base_sha, '') = ?",
+                             (content_sha(prev_content), file_id, session_id, prev_content, row["base_sha"] or ""))
         try:
             prev_smap = parser.parse(prev_content or "", filename)
             prev_symbol_count = len(prev_smap.symbols)
@@ -847,7 +875,7 @@ def _update_session_file_impl(
                 status_code=409,
                 detail="File was modified concurrently — please retry with fresh content",
             )
-        if row['repo_path'] and applied_ids:
+        if (row['repo_path'] or row['outside_path']) and applied_ids:
             # A successful compute is not a save. Commit acknowledgements
             # with this exact session revision, never before its guarded PUT.
             from routers.surgical import _ensure_applied
@@ -986,12 +1014,13 @@ def _history_lookup(conn, session_id, filename, dlog):
     if file_id is None and isinstance(filename, str):
         by_lower = {name.lower(): found for name, found in file_map.items()}
         file_id = by_lower.get(filename.lower())
-    if file_id is None and isinstance(filename, str):
+    if file_id is None and isinstance(filename, str) and not filename.startswith(("~", "/")):
         # Substring fuzzy match — same tolerance rule the live
         # <file_request> resolver uses (pipeline.py _fr_cands).
         candidates = [
             name for name in file_map
-            if filename.lower() in name.lower() or name.lower() in filename.lower()
+            if not name.startswith(("~", "/"))
+            and (filename.lower() in name.lower() or name.lower() in filename.lower())
         ]
         if len(candidates) == 1:
             file_id = file_map[candidates[0]]

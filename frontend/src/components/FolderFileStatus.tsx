@@ -42,6 +42,7 @@ export function FolderFileStatus({ file, compact = false, disabled = false }: {
     }
   }
   return <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5" title={help}>
+    {file.outside_path && <span className="rounded-md px-1.5 py-0.5 text-[10px] font-medium bg-warning/10 text-warning">Outside folder</span>}
     <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${conflict || state === 'unavailable' ? 'bg-danger/10 text-danger' : 'bg-overlay text-muted'}`}>{label}</span>
     {action && <button type="button" className="text-accent min-h-6 min-w-10 max-sm:min-h-9 text-[11px] font-semibold hover:underline disabled:opacity-50"
       disabled={busy || disabled} onClick={handle} aria-label={`${action}: ${file.filename}`}>

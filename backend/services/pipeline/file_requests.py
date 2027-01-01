@@ -103,11 +103,15 @@ def resolve_chat_file(name: str, lookup: dict, *, for_vision=False):
 
     if lookup.get(name):
         return resolved(name, [])
+    # ~/ and absolute names match exactly only: a project .zshrc is not ~/.zshrc.
+    if name.startswith(("~", "/")):
+        return name, "", []
     low = name.lower()
     base = low.rsplit("/", 1)[-1]
-    cands = [k for k in lookup if k.lower().rsplit("/", 1)[-1] == base]
+    inside = [k for k in lookup if not k.startswith(("~", "/"))]
+    cands = [k for k in inside if k.lower().rsplit("/", 1)[-1] == base]
     cands += [
-        k for k in lookup
+        k for k in inside
         if k not in cands and (low in k.lower() or k.lower() in low)
     ]
     if cands and lookup.get(cands[0]):

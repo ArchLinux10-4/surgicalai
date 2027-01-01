@@ -628,6 +628,8 @@ def test_runlocal_default_on_for_offline(monkeypatch):
         srv.shutdown()
         return names
 
+    from services import outside_access
+    monkeypatch.setattr(outside_access, "_on_mac", lambda: False)
     assert TOOL_LOCAL in _run(True, True)
     assert TOOL_LOCAL not in _run(False, True)
     assert TOOL_LOCAL not in _run(True, False)

@@ -30,7 +30,9 @@ from services.limits import (
 
 _FORBIDDEN = set(";|&`$<>")
 _MAX_APPROVAL_CARDS = 4
-_LEVEL_RANK = {"read": 0, "change": 1, "network": 2, "delete": 3, "protected": 4}
+_LEVEL_RANK = {"read": 0, "change": 1, "network": 2, "delete": 3, "protected": 4, "admin": 5}
+# An approved command may run long (a brew upgrade). The helper's own maximum.
+_APPROVED_TIMEOUT_S = 600
 
 ASK_PLAN_STOP_NOTE = (
     f"You have used {ASK_PLAN_MAX_CALLS} of {ASK_PLAN_MAX_CALLS} commands allowed in this mode. "
@@ -42,6 +44,9 @@ ASK_PLAN_MUTATION_NOTE = (
     "Switch to Edit or Agent to change files or run this command."
 )
 REJECT_NOTE = "The user rejected this command."
+SKIP_NOTE = "The user skipped this step. Carry on without it and do not retry it."
+SUDO_FORM_NOTE = "Use sudo followed by the command only, with no sudo options or variables."
+OWN_DATA_NOTE = "SurgicalAI's own data and tokens cannot be opened or edited."
 TIMEOUT_NOTE = "The approval request timed out. Ask the user what to do."
 NO_INBOX_NOTE = (
     "This action needs approval, and this chat has no live connection to ask. "
@@ -72,6 +77,7 @@ _NETWORK_EXE = {"curl", "wget", "ssh", "scp", "sftp", "nc", "npx", "ping"}
 _INSTALL_EXE = {"npm", "pnpm", "yarn", "pip", "pip3", "brew"}
 _SHELLS = {"bash", "zsh", "sh"}
 _REDIRECT = {"git", "gh", "aws"}
+_GIT_NETWORK = {"push", "pull", "fetch", "clone", "ls-remote"}
 
 
 def local_agent_enabled() -> bool:
@@ -341,14 +347,32 @@ def _is_read_exe(argv: list[str]) -> bool:
     return True
 
 
-def classify(action: str, args: dict, root: str = "") -> dict:
-    """No approval decision. Levels: read, change, network, delete, protected."""
+def _full_access(force: bool = False) -> bool:
+    """This Mac app can administer the Mac: outside files, sudo, no folder needed."""
+    from services.outside_access import enabled
+    return enabled(force=force)
+
+
+def _expand(token: str) -> str:
+    """The helper runs without a shell, so a literal ``~`` would not resolve."""
+    if token == "~" or token.startswith("~/"):
+        return os.path.expanduser(token)
+    return token
+
+
+def classify(action: str, args: dict, root: str = "", full: bool | None = None) -> dict:
+    """No approval decision. Levels: read, change, network, delete, protected, admin."""
+    if full is None:
+        full = _full_access()
     action = action or ""
     command = args.get("command") or ""
     path = args.get("path") or ""
     cwd = args.get("cwd") or root or ""
     shell = False
+    admin = False
     argv: list[str] = []
+    if full:
+        path, cwd = _expand(path), _expand(cwd)
     if action == "exec":
         try:
             argv = shlex.split(command)
@@ -356,10 +380,18 @@ def classify(action: str, args: dict, root: str = "") -> dict:
             return {"error": "Command could not be parsed."}
         if not argv:
             return {"error": "Command is empty."}
+        if full:
+            argv = [_expand(token) for token in argv]
+        if full and argv[0] in ("sudo", "/usr/bin/sudo"):
+            argv = argv[1:]
+            if not argv or argv[0].startswith("-") or "=" in argv[0]:
+                return {"error": SUDO_FORM_NOTE}
+            admin = True
         exe = _basename(argv[0])
         if exe in ("sudo", "su", "doas"):
             return {"error": "sudo is not allowed."}
-        if exe in _REDIRECT:
+        # With no folder open there is no git tool, so run_local carries git and gh.
+        if exe in _REDIRECT and not (full and not root and exe in ("git", "gh")):
             return {"error": REDIRECT_NOTE}
         shell = _shell_form(argv)
     paths = []
@@ -368,7 +400,7 @@ def classify(action: str, args: dict, root: str = "") -> dict:
     if action == "exec":
         paths.extend(_argv_paths(argv))
         if args.get("cwd"):
-            paths.append(args["cwd"])
+            paths.append(cwd)
     protected = False
     outside = False
     for item in paths:
@@ -378,8 +410,16 @@ def classify(action: str, args: dict, root: str = "") -> dict:
             outside = True
         if not root and os.path.isabs(os.path.expanduser(item)):
             outside = True
-    if not root and action == "exec" and not paths:
+    # With no folder open a command starts in home, so a relative name reads
+    # personal files. Every command asks first.
+    if not root and action == "exec" and (full or not paths):
         outside = True
+    if full:
+        from services.outside_access import is_own_data, is_secret
+        if is_secret(*paths):
+            protected = True
+        if action in ("read", "list", "write") and is_own_data(_full_path(path, root)):
+            return {"error": OWN_DATA_NOTE}
     level = "change"
     if action in ("read", "list"):
         level = "read"
@@ -387,18 +427,23 @@ def classify(action: str, args: dict, root: str = "") -> dict:
         level = "read"
     if action == "exec" and _is_network(argv):
         level = "network"
+    if action == "exec" and _basename(argv[0]) in ("git", "gh"):
+        level = "network" if _basename(argv[0]) == "gh" or _GIT_NETWORK & set(argv[1:]) else "change"
     if action == "exec" and _is_delete(argv):
         level = "delete"
     if shell and _LEVEL_RANK.get(level, 0) < _LEVEL_RANK["change"]:
         level = "change"
     if protected or outside:
         level = "protected"
+    if admin:
+        level = "admin"
     title = {
         "read": "Read",
         "change": "Change on this Mac",
         "network": "Network",
         "delete": "Delete",
         "protected": "Protected path",
+        "admin": "Administrator (macOS asks for your password)",
     }[level]
     target = path or command or cwd
     if len(target) > 180:
@@ -412,6 +457,21 @@ def classify(action: str, args: dict, root: str = "") -> dict:
         "outside": outside or not bool(root),
         "summary": "",
     }
+
+
+def _full_path(path: str, root: str) -> str:
+    """The real path a run_local file action means. Relative is the folder, else home."""
+    text = os.path.expanduser(path or "")
+    if not os.path.isabs(text):
+        text = os.path.join(root or os.path.expanduser("~"), text)
+    return os.path.realpath(text)
+
+
+def _outside_folder(real: str, root: str) -> bool:
+    if not root:
+        return True
+    base = os.path.realpath(root)
+    return real != base and not real.startswith(base.rstrip("/") + os.sep)
 
 
 def _allow_key(user_id: str) -> str:
@@ -466,8 +526,11 @@ def allowlist_can_skip(state: dict, rules: list) -> bool:
     return _rule_matches(state.get("argv") or [], rules)
 
 
-def begin_local_call(body: str, mode: str, calls_so_far: int, root: str = "", allow_rules=None) -> dict:
+def begin_local_call(body: str, mode: str, calls_so_far: int, root: str = "", allow_rules=None,
+                     full: bool | None = None) -> dict:
     """Decide run, refuse, or card. Does not call the helper."""
+    if full is None:
+        full = _full_access()
     parsed = parse_local_body(body)
     state = {
         "body": body or "",
@@ -488,14 +551,22 @@ def begin_local_call(body: str, mode: str, calls_so_far: int, root: str = "", al
         "shell": False,
         "outside": False,
         "needs_approval": False,
+        "needs_access": False,
+        "approved": False,
+        "root": root or "",
+        "full": full,
         "run": False,
         "note": "",
     }
+    if full:
+        state["cwd"] = _expand(state["cwd"])
+        if parsed.get("action") in ("read", "write", "list"):
+            state["path"] = _expand(state["path"])
     if parsed.get("error"):
         state["note"] = parsed["error"]
         return state
     try:
-        classified = classify(parsed["action"], parsed, root)
+        classified = classify(parsed["action"], parsed, root, full)
     except Exception as exc:
         state["note"] = str(exc) or "Could not classify that action."
         return state
@@ -516,10 +587,17 @@ def begin_local_call(body: str, mode: str, calls_so_far: int, root: str = "", al
         if script in _HELPER_RESTART_SCRIPTS:
             state["note"] = HELPER_RESTART_SCRIPT_NOTE
             return state
-    if _ask_plan(state["mode"]):
-        if calls_so_far >= ASK_PLAN_MAX_CALLS:
-            state["note"] = ASK_PLAN_STOP_NOTE
+    if _ask_plan(state["mode"]) and calls_so_far >= ASK_PLAN_MAX_CALLS:
+        state["note"] = ASK_PLAN_STOP_NOTE
+        return state
+    # Reading outside the folder asks once per chat, in every mode.
+    if full and state["action"] in ("read", "list"):
+        real = _full_path(state["path"], root)
+        if _outside_folder(real, root):
+            state.update(level="access", title="Access outside the open folder",
+                         real_path=real, needs_access=True)
             return state
+    if _ask_plan(state["mode"]):
         if state["level"] != "read":
             state["note"] = ASK_PLAN_MUTATION_NOTE
             return state
@@ -715,15 +793,36 @@ NO_SANDBOX_NOTE = (
 )
 
 
+def _helper_path(state: dict, path: str) -> str:
+    """Join a relative path to the folder, or to home, so it never resolves from the helper."""
+    base = state.get("root") or (os.path.expanduser("~") if state.get("full") else "")
+    if not path or not base or path.startswith("~") or os.path.isabs(path):
+        return path
+    return os.path.join(base, path)
+
+
 def _perform(state: dict) -> dict:
     action = state.get("action")
+    long_run = bool(state.get("full") and state.get("approved"))
+    seconds = _APPROVED_TIMEOUT_S if long_run else 120
+    cwd = _helper_path(state, state.get("cwd") or "")
+    if not cwd and state.get("full"):
+        cwd = os.path.expanduser("~")
+    if action == "exec" and state.get("level") == "admin":
+        if not state.get("approved"):
+            return {"error": "Nothing ran. An administrator command needs your approval.", "status": 403}
+        return _call_helper("/admin-exec", {
+            "argv": state.get("argv") or [],
+            "cwd": cwd,
+            "timeout_s": seconds,
+        }, timeout=seconds + 10)
     if action == "exec" and state.get("sandbox_root") is not None:
         from services.offline.offline_sandbox import blocked_ports, protected_dirs
         root = state["sandbox_root"]
         return _call_helper("/exec-sandboxed", {
             "argv": state.get("argv") or [],
             "root": root,
-            "cwd": state.get("cwd") or root,
+            "cwd": cwd or root,
             # A command that ran without a card is a read and cannot write.
             "writable": state.get("level") != "read",
             "ports": blocked_ports(),
@@ -733,23 +832,25 @@ def _perform(state: dict) -> dict:
     if action == "exec":
         return _call_helper("/exec", {
             "argv": state.get("argv") or [],
-            "cwd": state.get("cwd") or "",
-            "timeout_s": 120,
-        }, timeout=130)
+            "cwd": cwd,
+            "timeout_s": seconds,
+            **({"allow_protected": True} if state.get("approved") else {}),
+        }, timeout=seconds + 10)
     if action == "read":
         return _call_helper("/read", {
-            "path": state.get("path") or state.get("command") or "",
+            "path": _helper_path(state, state.get("path") or state.get("command") or ""),
             "offset": state.get("offset"),
             "limit": state.get("limit"),
         })
     if action == "write":
         return _call_helper("/write", {
-            "path": state.get("path") or state.get("command") or "",
+            "path": _helper_path(state, state.get("path") or state.get("command") or ""),
             "content": state.get("content") if state.get("content") is not None else "",
             "expected_sha": state.get("expected_sha") or "",
+            **({"allow_protected": True} if state.get("approved") else {}),
         })
     if action == "list":
-        return _call_helper("/list", {"path": state.get("path") or state.get("command") or ""})
+        return _call_helper("/list", {"path": _helper_path(state, state.get("path") or state.get("command") or "")})
     return {"error": "Unknown action.", "status": 400}
 
 
@@ -788,8 +889,8 @@ async def wait_local_decision(command: str, client_inbox, timeout: float | None 
             continue
         action = str(msg.get("action") or "").lower()
         always = bool(msg.get("always"))
-        if action == "reject":
-            return {"action": "reject", "command": "", "always": False}
+        if action in ("reject", "skip"):
+            return {"action": action, "command": "", "always": False}
         if action == "approve":
             return {"action": "approve", "command": command, "always": always}
         if action == "edit":
@@ -812,25 +913,30 @@ def _rebuild_body(state: dict, edited: str) -> str:
     return f"action: {action}\npath: {edited}"
 
 
-async def _after_decision(state: dict, client_inbox, timeout: float | None, root: str, allow_rules) -> dict:
+async def _after_decision(state: dict, client_inbox, timeout: float | None, root: str, allow_rules,
+                          full: bool) -> dict:
     decision = await wait_local_decision(state["command"], client_inbox, timeout=timeout)
     action = decision["action"]
     if action == "no_inbox":
         return {**state, "needs_approval": False, "run": False, "note": NO_INBOX_NOTE, "always": False}
     if action == "reject":
         return {**state, "needs_approval": False, "run": False, "note": REJECT_NOTE, "always": False}
+    if action == "skip":
+        return {**state, "needs_approval": False, "run": False, "note": SKIP_NOTE, "always": False}
     if action == "timeout":
         return {**state, "needs_approval": False, "run": False, "note": TIMEOUT_NOTE, "always": False}
     if action == "approve":
-        return {**state, "needs_approval": False, "run": True, "note": "", "always": decision.get("always")}
+        return {**state, "needs_approval": False, "run": True, "note": "", "approved": True,
+                "always": decision.get("always")}
     edited = begin_local_call(
         _rebuild_body(state, decision["command"]),
         state.get("mode") or "edit",
         0,
         root,
         allow_rules,
+        full,
     )
-    if edited["note"] and not edited["run"] and not edited["needs_approval"]:
+    if edited["needs_access"] or (edited["note"] and not edited["run"] and not edited["needs_approval"]):
         return edited
     if level_is_worse(state.get("level") or "", edited.get("level") or ""):
         edited["needs_approval"] = True
@@ -838,6 +944,7 @@ async def _after_decision(state: dict, client_inbox, timeout: float | None, root
         edited["note"] = ""
         return edited
     edited["needs_approval"] = False
+    edited["approved"] = True
     edited["run"] = True
     edited["note"] = ""
     return edited
@@ -847,7 +954,7 @@ def _attach_write_summary(state: dict) -> dict:
     if state.get("action") != "write" or not state.get("needs_approval"):
         return state
     path = state.get("path") or state.get("command") or ""
-    current = _call_helper("/read", {"path": path})
+    current = _call_helper("/read", {"path": _helper_path(state, path)})
     old = "" if current.get("error") or current.get("binary") else (current.get("content") or "")
     state["summary"] = _diff_summary(path, old, state.get("content") or "")
     if current.get("sha"):
@@ -880,10 +987,14 @@ async def resolve_local_call(
     timeout: float | None = None,
     force_enabled: bool = False,
     offline: bool = False,
+    session_files: list | None = None,
+    content_lookup: dict | None = None,
 ):
     """Yield SSE payloads, then one local_done dict.
 
-    ``offline`` sandboxes every command and ignores saved "always allow" rules.
+    ``offline`` ignores saved "always allow" rules and sandboxes every command
+    that runs without a card. A file read from outside the folder is added to
+    ``session_files`` and ``content_lookup`` so it can be edited.
     """
     try:
         from database import USE_POSTGRES
@@ -903,10 +1014,17 @@ async def resolve_local_call(
         }
         return
     rules = [] if offline else load_allowlist(user_id)
-    state = begin_local_call(body, mode, calls_so_far, root, rules)
-    if offline and (state["run"] or state["needs_approval"]):
+    full = _full_access(force_enabled)
+    state = begin_local_call(body, mode, calls_so_far, root, rules, full)
+    if full and session_id and state["action"]:
+        from services.outside_access import mark_if_secret
+        mark_if_secret(session_id, state.get("path") or "", *(state.get("argv") or []))
+    # With full access an approved action runs like cloud; only card-free
+    # commands stay sandboxed.
+    sandboxed = offline and (state["run"] if full else (state["run"] or state["needs_approval"]))
+    if sandboxed:
         refused = ""
-        if state["action"] == "write":
+        if state["action"] == "write" and not full:
             refused = OFFLINE_NO_WRITE
         elif state["action"] == "exec":
             from services.offline.offline_sandbox import helper_ready
@@ -914,7 +1032,7 @@ async def resolve_local_call(
                 refused = NO_SANDBOX_NOTE
         if refused:
             state.update(run=False, needs_approval=False, note=refused)
-    if state["needs_approval"] and client_inbox is None:
+    if (state["needs_approval"] or state["needs_access"]) and client_inbox is None:
         yield {
             "type": "local_done",
             "run": False,
@@ -956,8 +1074,21 @@ async def resolve_local_call(
             **({"allow_always": False} if offline else {}),
         }
         started_wait = time.perf_counter()
-        state = await _after_decision(state, client_inbox, timeout, root, rules)
+        state = await _after_decision(state, client_inbox, timeout, root, rules, full)
         waited += time.perf_counter() - started_wait
+    if state.get("needs_access"):
+        from services.outside_access import request_access
+        started_wait = time.perf_counter()
+        async for event in request_access(
+            session_id, user_id, state["real_path"], client_inbox, timeout,
+            requested=state.get("path") or "",
+        ):
+            if event["type"] != "access_done":
+                yield event
+                continue
+            state.update(needs_access=False, run=event["granted"], note=event["note"])
+        waited += time.perf_counter() - started_wait
+        state["path"] = state["real_path"]
     if not state["run"]:
         if dlog is not None:
             try:
@@ -993,9 +1124,12 @@ async def resolve_local_call(
         return
     yield {"type": "progress", "content": f"Running {_running_label(state)}..."}
     started = time.perf_counter()
-    if offline:
+    if offline and not (full and state.get("approved")):
         state["sandbox_root"] = root
     out = await asyncio.to_thread(_perform, state)
+    if full and state.get("approved"):
+        # A long approved command does not use up the turn's time budget.
+        waited += time.perf_counter() - started
     if (
         state.get("action") == "write"
         and out.get("ok")
@@ -1013,6 +1147,11 @@ async def resolve_local_call(
         _remember_always(state, user_id, rules)
     cap = OFFLINE_OUTPUT_MAX_CHARS if force_enabled else _OUTPUT_CAP
     text = format_local_result(out, cap=cap)
+    staged = None
+    if state.get("real_path") and state.get("action") == "read" and not out.get("error"):
+        staged, note = await asyncio.to_thread(
+            _stage_read, session_id, user_id, state["real_path"], session_files, content_lookup)
+        text = f"{text}\n{note}"
     _audit(
         dlog,
         session_id=session_id,
@@ -1055,8 +1194,43 @@ async def resolve_local_call(
         "title": state.get("title") or "",
         "target": state.get("target") or "",
         "out": out,
+        "staged": staged,
         "waited_s": round(waited, 3),
     }
+
+
+def index_staged(done: dict, symbol_maps: dict) -> None:
+    """Give a file read into the chat a symbol map, so tools can search and edit it."""
+    entry = done.get("staged")
+    if not entry:
+        return
+    try:
+        from services.ast_parser import ASTParser
+        symbol_maps[entry["filename"]] = (ASTParser().parse(entry["content"], entry["filename"]), entry)
+    except Exception:
+        symbol_maps[entry["filename"]] = (None, entry)
+
+
+def _stage_read(session_id: str, user_id: str, path: str, session_files, content_lookup) -> tuple:
+    """Put a file just read from outside the folder into the chat, ready to edit."""
+    from services.outside_access import Refused, stage_outside_file
+    try:
+        row = stage_outside_file(session_id, user_id, path)
+    except Refused as exc:
+        return None, f"It cannot be edited here: {exc}"
+    except Exception as exc:
+        from database import _dlog
+        _dlog("outside_stage_failed", session_id=session_id, error=str(exc)[:200])
+        return None, "It could not be added to the chat, so it cannot be edited here."
+    entry = {"id": row["id"], "filename": row["filename"], "content": row["content"],
+             "file_type": "code", "outside_path": path}
+    if session_files is not None and not any(
+            item.get("filename") == row["filename"] for item in session_files):
+        session_files.append(entry)
+    if content_lookup is not None:
+        content_lookup[row["filename"]] = row["content"]
+    return entry, (f"The file is now in this chat as `{row['filename']}`. To change it, use the edit "
+                   "tool with that exact name; the user reviews and saves the change.")
 
 
 def local_agent_guidance() -> str:

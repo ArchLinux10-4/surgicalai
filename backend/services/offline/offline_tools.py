@@ -5,6 +5,7 @@ import asyncio
 import copy
 import difflib
 import json
+import os
 import re
 import shlex
 import time
@@ -340,6 +341,7 @@ def local_tool_instructions(
     commands: bool = False,
     processes: bool = False,
     git_writes: bool = False,
+    mac_access: bool = False,
 ) -> str:
     m = (mode or "ask").strip().lower()
     if read_only:
@@ -380,7 +382,17 @@ def local_tool_instructions(
         )
     if repo_enabled:
         offered.append("request_repo — browse and read the open folder.")
-    if local_enabled and commands and m == "edit":
+    if local_enabled and commands and m == "edit" and mac_access:
+        offered.append(
+            "run_local — one action on this Mac: exec a command, or read/list any path, "
+            "with or without an open folder. No pipes, redirects, or &&. Reads of the open "
+            "folder run at once in a sandbox; anything else waits for the user to approve "
+            "it, and then runs normally, with the network. For administrator rights write "
+            "sudo then the command, with no sudo options. To change a file, including one "
+            "outside the folder such as ~/.zshrc, use edit_file or write_file; the user "
+            "reviews before saving. If the user skips a step, carry on without it."
+        )
+    elif local_enabled and commands and m == "edit":
         offered.append(
             "run_local — one action on this Mac: exec a command (tests, builds, linters, "
             "scripts), or read/list paths. No pipes, redirects, &&, or sudo. Reads run "
@@ -621,6 +633,7 @@ def _validate_new_file(
     session_filenames: set[str],
     proposals: list,
     mode: str,
+    approved: frozenset | set = frozenset(),
 ) -> Optional[str]:
     if mode != "edit":
         return "Ask mode cannot create files."
@@ -631,7 +644,7 @@ def _validate_new_file(
         return "filename is required."
     if len(name) > 255:
         return "filename is too long."
-    if name.startswith("/") or ".." in name or "\\" in name:
+    if name not in approved and (name.startswith(("/", "~")) or ".." in name or "\\" in name):
         return "unsafe filename."
     if name.lower() in session_filenames:
         return f"`{name}` already exists in this session."
@@ -722,12 +735,16 @@ def _resolve_existing_file(
     repo_root: str,
 ) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
     """Return (filename, content, file_id, error)."""
-    rel = _safe_rel_path(path)
+    # An approved outside file is already in the lookup under its exact name.
+    outside = (path or "").startswith(("~", "/")) and path in file_content_lookup
+    rel = path if outside else _safe_rel_path(path)
     if not rel:
         return None, None, None, "path is required and must be a relative path."
 
     # Exact session attachment match (case-insensitive).
     for key, content in file_content_lookup.items():
+        if key.startswith(("~", "/")) and key != rel:
+            continue  # outside names match exactly only
         if key.lower() == rel.lower() or key.rsplit("/", 1)[-1].lower() == rel.lower():
             fid = ""
             for sf in session_files or []:
@@ -799,10 +816,12 @@ def _handle_write_file_call(
     repo_root: str,
     new_file_proposals: list,
     changes_by_file: dict,
+    approved: frozenset | set = frozenset(),
 ) -> str:
     if mode != "edit":
         return "Ask mode cannot write files."
-    path = _safe_rel_path(args.get("path") or args.get("filename") or "")
+    raw_path = args.get("path") or args.get("filename") or ""
+    path = raw_path if raw_path in approved else _safe_rel_path(raw_path)
     if not path:
         return "path (or filename) is required and must be a relative path."
     content = args.get("content")
@@ -820,6 +839,8 @@ def _handle_write_file_call(
     existing_body = None
     file_id = ""
     for key, body in file_content_lookup.items():
+        if key.startswith(("~", "/")) and key != path:
+            continue
         if key.lower() == path.lower() or key.rsplit("/", 1)[-1].lower() == path.lower():
             existing_name, existing_body = key, body if body is not None else ""
             for sf in session_files or []:
@@ -874,6 +895,7 @@ def _handle_write_file_call(
         session_filenames=session_names,
         proposals=new_file_proposals,
         mode=mode,
+        approved=approved,
     )
     if err:
         return err
@@ -943,6 +965,55 @@ def _handle_edit_file_call(
     entry["changes"].append(built["change"])
     file_content_lookup[filename] = updated or ""
     return f"Recorded edit for `{filename}` for user review."
+
+
+async def _stage_offline_target(
+    args: dict, *, session_id: str, user_id: str, root: str, client_inbox,
+    file_content_lookup: dict, session_files: list, approved: set,
+):
+    """Approve and load an outside write/edit target. Yields cards, then ``{"type": "target", ...}``.
+
+    ``args`` is renamed to the chat name. ``error`` is set when it must not run.
+    """
+    from services import outside_access
+    key = "path" if args.get("path") else "filename"
+    name = str(args.get(key) or "")
+    done = {"type": "target", "error": "", "staged": False}
+    path = "" if name in file_content_lookup else outside_access.canonical(name, root)
+    if not path:
+        yield done
+        return
+    chat_name = outside_access.display_name(path)
+    args[key] = chat_name
+    if chat_name in file_content_lookup:
+        approved.add(chat_name)
+        yield done
+        return
+    problem = outside_access.eligible(path)
+    if not problem and outside_access.is_system_path(path):
+        problem = "macOS protects that folder, so it cannot be changed."
+    if problem:
+        yield {**done, "error": problem}
+        return
+    async for event in outside_access.request_access(
+            session_id, user_id, path, client_inbox, requested=name):
+        if event["type"] != "access_done":
+            yield event
+        elif not event["granted"]:
+            yield {**done, "error": event["note"]}
+            return
+    if os.path.isfile(path):
+        try:
+            row = outside_access.stage_outside_file(session_id, user_id, path)
+        except outside_access.Refused as exc:
+            yield {**done, "error": str(exc)}
+            return
+        file_content_lookup[row["filename"]] = row["content"]
+        session_files.append({"id": row["id"], "filename": row["filename"], "content": row["content"],
+                              "file_type": "code", "outside_path": path})
+        done["staged"] = True
+    approved.add(chat_name)
+    yield done
 
 
 def _offline_git_refusal(command: str) -> Optional[str]:
@@ -1106,6 +1177,9 @@ async def run_local_tool_loop(
     git_enabled = False
     local_enabled = False
     repo_root = ""
+    mac_access = False
+    if session_files is None:
+        session_files = []
     try:
         from services.repo_tools import session_repo
         repo_ctx = session_repo(session_id)
@@ -1121,9 +1195,11 @@ async def run_local_tool_loop(
             git_enabled = False
     try:
         from services.local_exec import local_helper_ready
-        local_enabled = bool(not read_only and repo_enabled and local_helper_ready())
+        from services import outside_access
+        mac_access = outside_access.enabled(force=True)
+        local_enabled = bool(not read_only and (repo_enabled or mac_access) and local_helper_ready())
     except Exception:
-        local_enabled = False
+        local_enabled = mac_access = False
 
     file_index_lines = []
     symbol_maps_by_name = {}
@@ -1190,6 +1266,7 @@ async def run_local_tool_loop(
         commands=commands,
         processes=processes,
         git_writes=git_writes,
+        mac_access=mac_access,
         extra_lines=tuple(agent_tools.instruction_lines(
             {t["function"]["name"] for t in added})),
         **extra_flags,
@@ -1246,6 +1323,8 @@ async def run_local_tool_loop(
     text_nudged = False
     new_file_proposals: list[dict] = []
     changes_by_file: dict = {}
+    # Outside-folder names the user has approved, so write and edit accept them.
+    approved_outside: set = {n for n in file_content_lookup if n.startswith(("~", "/"))}
     final_text = ""
     fail_soft_used = False
     retry_used = False
@@ -1417,6 +1496,22 @@ async def run_local_tool_loop(
                 name = c.get("name") or ""
                 if name in _OFFLINE_WRITE_TOOLS:
                     args = _call_args(c)
+                    if commands and mac_access and mode == "edit":
+                        target = {"error": ""}
+                        async for ev in _stage_offline_target(
+                            args, session_id=session_id or "", user_id=user_id, root=repo_root,
+                            client_inbox=client_inbox, file_content_lookup=file_content_lookup,
+                            session_files=session_files, approved=approved_outside,
+                        ):
+                            if ev.get("type") == "target":
+                                target = ev
+                            else:
+                                yield _sse(ev)
+                        if target["error"]:
+                            results_by_id[cid] = target["error"]
+                            continue
+                        if target.get("staged"):
+                            yield _sse({"type": "session_files_refresh"})
                     if name == TOOL_WRITE_FILE:
                         msg = _handle_write_file_call(
                             args,
@@ -1427,6 +1522,7 @@ async def run_local_tool_loop(
                             repo_root=repo_root,
                             new_file_proposals=new_file_proposals,
                             changes_by_file=changes_by_file,
+                            approved=approved_outside,
                         )
                     else:
                         msg = _handle_edit_file_call(
@@ -1597,6 +1693,8 @@ async def run_local_tool_loop(
                         root=repo_root,
                         force_enabled=True,
                         offline=True,
+                        session_files=session_files,
+                        content_lookup=file_content_lookup,
                     ):
                         if _local_ev.get("type") == "local_done":
                             _local_done = _local_ev
@@ -1607,6 +1705,11 @@ async def run_local_tool_loop(
                             yield _sse(_local_ev)
                     if _local_done.get("counted"):
                         local_calls += 1
+                    if _local_done.get("staged"):
+                        from services.local_exec import index_staged
+                        index_staged(_local_done, symbol_maps_by_name)
+                        approved_outside.add(_local_done["staged"]["filename"])
+                        yield _sse({"type": "session_files_refresh"})
                     context_result = _local_done.get("note") or ""
                 elif tag_kind == "process":
                     from services.process_cli import resolve_process_call

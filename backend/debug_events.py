@@ -67,6 +67,66 @@ def _write_tmp_line(line: str) -> None:
         pass
 
 
+# Chats that touched a credential file. Their events lose file text, so a key
+# never lands in the exportable log. Chat history still holds it.
+_secret_sessions: dict = {}  # session_id -> bool, False = checked and clean
+_TEXT_KEYS = frozenset({
+    "blocks", "first_120", "last_120", "content", "old_code", "new_code", "original_code",
+    "raw", "raw_edit", "line", "head", "tail", "replaced", "detail", "result_summary",
+})
+_TEXT_SUFFIXES = ("preview", "_head", "_tail", "_sample", "_snippet")
+
+
+def mark_secret_session(session_id: str) -> None:
+    if session_id:
+        _secret_sessions[str(session_id)] = True
+
+
+def _is_secret_session(session_id: str) -> bool:
+    """Memory first; once per chat, approvals saved before a restart."""
+    if not session_id:
+        return False
+    known = _secret_sessions.get(session_id)
+    if known is not None:
+        return known
+    found = False
+    was = _emitting()
+    _state.in_progress = True  # get_db_ctx logs; do not queue those
+    try:
+        from database import get_db_ctx
+        from services.outside_access import is_secret
+        with get_db_ctx() as conn:
+            rows = conn.execute(
+                "SELECT path FROM session_path_grants WHERE session_id = ?", (session_id,)
+            ).fetchall()
+        found = any(is_secret(row["path"]) for row in rows)
+    except Exception:
+        return False
+    finally:
+        _state.in_progress = was
+    return _secret_sessions.setdefault(session_id, found)
+
+
+def _scrub(value):
+    if isinstance(value, dict):
+        return {
+            key: _scrub(item) for key, item in value.items()
+            if not (str(key).endswith(_TEXT_SUFFIXES) or str(key) in _TEXT_KEYS)
+        }
+    if isinstance(value, (list, tuple)):
+        return [_scrub(item) for item in value]
+    if isinstance(value, str):
+        from services.tool_activity import redact
+        return redact(value)
+    return value
+
+
+def _safe_record(record: dict) -> dict:
+    if not _is_secret_session(str(record.get("session_id") or "")):
+        return record
+    return _scrub(record)
+
+
 # One writer for pipeline._dlog, database._dlog, and emit(). Callers enqueue.
 # A daemon thread batch-inserts. A full queue drops the new event.
 _QUEUE_MAX = 8000
@@ -117,6 +177,14 @@ def _write_batch(records: list) -> None:
     if not records:
         return
     lines = []
+    safe = []
+    for record in records:
+        try:
+            record = _safe_record(record)
+        except Exception:
+            record = {key: record.get(key) for key in ("ts", "event", "session_id", "user_id")}
+        safe.append(record)
+    records = safe
     for record in records:
         try:
             lines.append(_json.dumps(record, default=str) + "\n")
@@ -214,6 +282,8 @@ def emit(event: str, **kwargs) -> None:
         record = {"ts": ts, "event": event, **kwargs, "session_id": sid, "user_id": uid}
         if ctx and ctx.turn_id:
             record.setdefault("turn_id", ctx.turn_id)
+        if _secret_sessions.get(sid):
+            record = _scrub(record)
         line = _json.dumps(record, default=str) + "\n"
         if _emitting():
             _write_tmp_line(line)
