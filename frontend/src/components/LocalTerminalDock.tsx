@@ -66,6 +66,9 @@ export function LocalTerminalDock({ compact = false }: { compact?: boolean }) {
           summary={approval.summary}
           cwd={approval.cwd}
           allowAlwaysOffered={approval.allowAlways}
+          editable={approval.allowEdit !== false}
+          approveLabel={approval.level === 'access' || approval.action === 'access' ? 'Allow access' : 'Allow once'}
+          skippable
           onDecide={(action, command, always) => {
             approval.reply({ action, command, always })
             setLocalApproval(null)

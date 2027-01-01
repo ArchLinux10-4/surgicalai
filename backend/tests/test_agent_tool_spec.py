@@ -298,7 +298,9 @@ def test_process_text_matches_both_forms():
         assert "long time" in text.lower() or "keep running" in text.lower()
 
 
-def test_local_text_matches_both_forms():
+def test_local_text_matches_both_forms(monkeypatch):
+    from services import outside_access
+    monkeypatch.setattr(outside_access, "_on_mac", lambda: False)
     tag = local_text("tag")
     function = local_text("function")
     for text in (tag, function):

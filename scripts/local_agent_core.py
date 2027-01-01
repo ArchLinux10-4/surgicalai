@@ -8,11 +8,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from urllib.parse import urlparse
 
 MAX_BODY_BYTES = 1024 * 1024
@@ -62,13 +65,18 @@ def path_is_protected(path):
     return False
 
 
-def deny_reason(argv):
-    """Second line of defense. Returns a short reason, or None."""
+def deny_reason(argv, allow_protected=False):
+    """Second line of defense. Returns a short reason, or None.
+
+    ``allow_protected`` is sent only after the user approved the card.
+    """
     if not argv:
         return "empty command"
     exe = os.path.basename(str(argv[0]))
     if exe in _DENY_EXE:
         return "sudo is not allowed"
+    if allow_protected:
+        return None
     script = " ".join(str(part) for part in argv)
     if exe in _SHELLS and any(flag in argv for flag in ("-lc", "-c", "-l")):
         for marker in _PROTECTED_MARKERS:
@@ -206,11 +214,12 @@ def _drain(pipe, box, ceiling):
             pass
 
 
-def run_exec(argv, cwd="", timeout_s=None, extra_env=None, checked=False):
+def run_exec(argv, cwd="", timeout_s=None, extra_env=None, checked=False,
+             allow_protected=False):
     """``checked`` means the caller already applied deny_reason to the unwrapped argv."""
     if not isinstance(argv, list) or not argv or not all(isinstance(part, str) for part in argv):
         return {"error": "argv must be a list of strings", "status": 400}
-    reason = "" if checked else deny_reason(argv)
+    reason = "" if checked else deny_reason(argv, allow_protected)
     if reason:
         return {"error": reason, "status": 403}
     work = cwd or os.getcwd()
@@ -342,12 +351,36 @@ def read_file(path, offset=None, limit=None):
     }
 
 
-def write_file(path, content, expected_sha=""):
+def backup_dir():
+    override = (os.environ.get("SURGICALAI_BACKUP_DIR") or "").strip()
+    return override or os.path.join(os.path.expanduser("~"), ".surgicalai", "backups")
+
+
+def backup_file(path):
+    """Owner-only copy of a file about to be replaced. Raises OSError if it cannot be made."""
+    folder = backup_dir()
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    name = "%s.%s_%s.bak" % (
+        os.path.basename(path), time.strftime("%Y%m%d_%H%M%S"), uuid.uuid4().hex[:12])
+    target = os.path.join(folder, name)
+    with open(path, "rb") as reader:
+        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb") as writer:
+            shutil.copyfileobj(reader, writer)
+            writer.flush()
+            os.fsync(writer.fileno())
+    return target
+
+
+def write_file(path, content, expected_sha="", allow_protected=False):
     if not path or not isinstance(path, str):
         return {"error": "path is required", "status": 400}
     if not isinstance(content, str):
         return {"error": "content must be text", "status": 400}
-    if path_is_protected(path):
+    # Write through a symlink, so a linked dotfile stays a link.
+    path = os.path.realpath(os.path.expanduser(path))
+    secret = path_is_protected(path)
+    if secret and not allow_protected:
         return {"error": "that path is protected", "status": 403}
     parent = os.path.dirname(path) or "."
     if not os.path.isdir(parent):
@@ -368,14 +401,26 @@ def write_file(path, content, expected_sha=""):
                 "current_sha": content_sha(current) if existed else "",
                 "status": 409,
             }
+    mode = None
+    if existed:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        if current != content:
+            try:
+                backup_file(path)
+            except OSError:
+                return {"error": "nothing was written: a backup could not be made", "status": 500}
     tmp_name = ""
     try:
-        handle = tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=parent, delete=False, prefix=".sai-write-"
-        )
-        tmp_name = handle.name
-        with handle:
+        candidate = os.path.join(parent, ".sai-write-" + uuid.uuid4().hex)
+        # A replacement stays private until the original mode is restored. A new
+        # file follows the umask, except in a credential folder.
+        fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                     0o600 if existed or secret else 0o666)
+        tmp_name = candidate
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(content)
+            if mode is not None:
+                os.fchmod(handle.fileno(), mode)
         os.replace(tmp_name, path)
         tmp_name = ""
     except Exception:
@@ -407,6 +452,144 @@ def list_dir(path):
             size = 0
         entries.append({"name": name, "type": kind, "size": size})
     return {"entries": entries, "truncated": truncated, "total": len(names)}
+
+
+# ── Administrator actions ────────────────────────────────────────────────────
+# macOS asks for the password itself. This process never sees it.
+
+ADMIN_TIMEOUT_S = 600
+# sudo finds system tools first; a user-writable folder must not shadow them.
+_ADMIN_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
+_SYSTEM_ROOTS = ("/System", "/bin", "/sbin", "/usr")
+_admin_lock = threading.Lock()
+
+# Every value reaches the shell through "quoted form of", never by splicing.
+ADMIN_SCRIPT = """on run argv
+set cmd to "cd " & quoted form of (item 1 of argv) & " &&"
+repeat with i from 2 to count of argv
+set cmd to cmd & " " & quoted form of (item i of argv)
+end repeat
+do shell script cmd & " 2>&1" with prompt "SurgicalAI wants to run a command you approved." with administrator privileges without altering line endings
+end run"""
+
+# Arguments: new text, target, expected sha ("" for a new file), new sha, temp folder.
+# The text is copied somewhere only root can change before it is checked.
+# ">" into the existing file keeps its owner and mode.
+ADMIN_WRITE_SCRIPT = """set -e
+umask 077
+copy=$(/usr/bin/mktemp "$5/sai-admin.XXXXXXXX")
+trap '/bin/rm -f "$copy"' EXIT
+/bin/cat "$1" > "$copy"
+sum() { /usr/bin/shasum -a 256 < "$1" | /usr/bin/cut -c1-64; }
+[ "$(sum "$copy")" = "$4" ] || exit 4
+[ ! -L "$2" ] || exit 3
+if [ -n "$3" ]; then
+  [ -f "$2" ] || exit 3
+  [ "$(sum "$2")" = "$3" ] || exit 3
+else
+  [ ! -e "$2" ] || exit 3
+  umask 022
+fi
+/bin/cat "$copy" > "$2"
+"""
+
+
+def _osascript(args, timeout):
+    return subprocess.run(
+        ["/usr/bin/osascript", "-e", ADMIN_SCRIPT, "--"] + args,
+        capture_output=True, text=True, errors="replace", timeout=timeout,
+    )
+
+
+def _as_admin(cwd, argv, timeout):
+    """Run argv as root behind the macOS password prompt."""
+    if not _admin_lock.acquire(blocking=False):
+        return {"error": "another administrator request is waiting for the password", "status": 409}
+    started = time.time()
+    try:
+        proc = _osascript([cwd] + argv, timeout)
+    except subprocess.TimeoutExpired:
+        return {"error": "timed out; the command may still be running", "status": 504}
+    except OSError:
+        return {"error": "administrator commands need macOS", "status": 503}
+    finally:
+        _admin_lock.release()
+    out, code = proc.stdout or "", proc.returncode
+    if out.endswith("\n"):
+        out = out[:-1]  # osascript adds one
+    if code:
+        # "0:90: execution error: <output> (<code>)"
+        text = (proc.stderr or "").strip()
+        tail = text.rpartition("(")[2].rstrip(")")
+        if tail.lstrip("-").isdigit():
+            code = int(tail)
+            text = text.rpartition("(")[0].strip()
+        if code == -128:
+            return {"cancelled": True, "status": 409,
+                    "error": "Nothing ran. The password prompt was cancelled."}
+        out = text.partition("execution error: ")[2] or text
+    if len(out) > HARD_CEILING:
+        return {"error": "output exceeded 4 MB; run a narrower command", "status": 413}
+    return {
+        "exit_code": code, "stdout": out, "stderr": "",
+        "stdout_chars": len(out), "stderr_chars": 0,
+        "timed_out": False, "truncated": False, "incomplete": False,
+        "duration_ms": int((time.time() - started) * 1000),
+    }
+
+
+def admin_exec(argv, cwd="", timeout_s=None):
+    if not isinstance(argv, list) or not argv or not all(isinstance(part, str) for part in argv):
+        return {"error": "argv must be a list of strings", "status": 400}
+    if os.path.basename(argv[0]) in _DENY_EXE:
+        return {"error": "write the command after a single sudo", "status": 400}
+    work = cwd or os.path.expanduser("~")
+    if not os.path.isdir(work):
+        return {"error": "cwd is not a directory", "status": 400}
+    exe = argv[0]
+    if os.sep not in exe:
+        exe = shutil.which(exe, path=_ADMIN_PATH)
+        if not exe:
+            return {"exit_code": 127, "stdout": "", "stderr": argv[0] + ": command not found",
+                    "timed_out": False, "truncated": False, "incomplete": False, "duration_ms": 0}
+    try:
+        timeout = min(ADMIN_TIMEOUT_S, max(1, int(timeout_s or ADMIN_TIMEOUT_S)))
+    except (TypeError, ValueError):
+        timeout = ADMIN_TIMEOUT_S
+    return _as_admin(work, [exe] + argv[1:], timeout)
+
+
+def _system_path(path):
+    if path == "/usr/local" or path.startswith("/usr/local/"):
+        return False
+    return any(path == root or path.startswith(root + "/") for root in _SYSTEM_ROOTS)
+
+
+def admin_write(path, content, expected_sha=""):
+    """Write a reviewed file that only root can change."""
+    if not path or not isinstance(path, str) or not isinstance(content, str):
+        return {"error": "path and content are required", "status": 400}
+    if not os.path.isabs(path) or os.path.realpath(path) != path:
+        return {"error": "the path must be a real path", "status": 400}
+    if _system_path(path):
+        return {"error": "macOS protects that folder", "status": 403}
+    if not os.path.isdir(os.path.dirname(path)):
+        return {"error": "parent directory does not exist", "status": 400}
+    with tempfile.TemporaryDirectory(prefix="sai-admin-") as folder:
+        source = os.path.join(folder, "new")
+        with open(source, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+        done = _as_admin("/", [
+            "/bin/sh", "-c", ADMIN_WRITE_SCRIPT, "sh",
+            source, path, expected_sha or "", content_sha(content), "/private/tmp",
+        ], ADMIN_TIMEOUT_S)
+    if done.get("error"):
+        return done
+    if done.get("exit_code") == 3:
+        return {"conflict": True, "error": "the file changed on disk", "status": 409}
+    if done.get("exit_code") != 0:
+        return {"error": "write failed", "status": 500}
+    return {"ok": True, "sha": content_sha(content)}
 
 
 def audit(log_path, record):

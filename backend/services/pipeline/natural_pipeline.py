@@ -2063,6 +2063,10 @@ async def run_natural_pipeline_stream(
                   model=arch_model, has_aclient=aclient is not None,
                   session_id=session_id, user_id=user_id)
 
+        # Files from outside the folder are reloaded while the chat has no edits to them.
+        from services import outside_access as _outside
+        _outside.refresh_clean(session_id or "", session_files)
+
         # ── Parse all session files into symbol maps ──────────────────────
         symbol_maps_by_name: dict = {}
         for sf in session_files:
@@ -5491,6 +5495,7 @@ async def run_natural_pipeline_stream(
                         _local_body, _local_mode, 0, client_inbox,
                         user_id=user_id, dlog=_dlog, session_id=session_id or "",
                         root=((_repo_ctx or {}).get("root_path") or ""),
+                        session_files=session_files,
                     ):
                         if _local_ev.get("type") == "local_done":
                             _local_done = _local_ev
@@ -5500,6 +5505,12 @@ async def run_natural_pipeline_stream(
                                 yield sse(_o)
                             yield sse(_local_ev)
                     _streaming_t0 += float(_local_done.get("waited_s") or 0)
+                    if _local_done.get("staged"):
+                        from services.local_exec import index_staged
+                        index_staged(_local_done, symbol_maps_by_name)
+                        file_content_lookup_stream[_local_done["staged"]["filename"]] = (
+                            _local_done["staged"]["content"])
+                        yield sse({"type": "session_files_refresh"})
                     _local_status = local_result_status(_local_done)
                     _local_statuses.append(_local_status)
                     _ran_terminal_tool = True
@@ -8786,6 +8797,25 @@ async def run_natural_pipeline_stream(
             yield sse(_ev)
             _phase_open = "edit"
         yield sse({"type": "progress", "content": f"Resolving {len(edit_blocks_raw)} edit(s)..."})
+
+        # An edit or new file outside the chat and the folder: ask, then load it.
+        _outside_skipped: list = []
+        if _outside.enabled():
+            _targets = {}
+            async for _t_ev in _outside.stage_targets(
+                    session_id or "", user_id, edit_blocks_raw, new_file_blocks_raw,
+                    session_files, ((_repo_ctx or {}).get("root_path") or ""), client_inbox):
+                if _t_ev.get("type") == "targets_done":
+                    _targets = _t_ev
+                else:
+                    yield sse(_t_ev)
+            edit_blocks_raw = _targets["edit_blocks"]
+            new_file_blocks_raw = _targets["new_file_blocks"]
+            _outside_skipped = _targets["skipped"]
+            skipped_changes_struct.extend(_outside_skipped)
+            if _targets["staged"]:
+                session_files.extend(_targets["staged"])
+                yield sse({"type": "session_files_refresh"})
 
         # Safety net: any file that reached the session after the initial parse
         # (open-folder reads, plan staging) still needs a symbol map here, or its
@@ -15823,7 +15853,7 @@ async def run_natural_pipeline_stream(
                   new_file_blocks=len(new_file_blocks_raw) if 'new_file_blocks_raw' in dir() else 0,
                   skipped_changes=skipped_changes_struct[:10],
                   user_id=user_id)
-            if edit_blocks_raw or new_file_blocks_raw:
+            if edit_blocks_raw or new_file_blocks_raw or _outside_skipped:
                 from services.plan_artifact import plain_skip_reason as _plain_skip
                 _skipped = skipped_changes_struct or [
                     {"filename": "", "symbol": "", "reason": "unresolved"}

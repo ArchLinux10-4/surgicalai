@@ -51,7 +51,9 @@ def test_a_name_never_resolves_to_the_wrong_symbol(corpus):
 @pytest.mark.parametrize("kind", ["exact_name", "full_path", "case_changed", "style_changed",
                                   "phrase", "phrase_lower", "file_qualified"])
 def test_an_unambiguous_name_resolves(corpus, kind):
-    t = score(_matcher(), [c for c in make_cases(corpus[::2]) if c.kind == kind])[kind]
+    # Dotted names sit in few files, so half the corpus can fall under the sample floor.
+    files = corpus if kind == "full_path" else corpus[::2]
+    t = score(_matcher(), [c for c in make_cases(files) if c.kind == kind])[kind]
     assert t.n >= 100
     assert t.correct / t.n >= 0.995, (kind, t.correct, t.n)
 

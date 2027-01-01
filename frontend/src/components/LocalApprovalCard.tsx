@@ -8,6 +8,8 @@ const PILLS: Record<string, { label: string; className: string }> = {
   network: { label: 'Network', className: 'bg-[#ff9900]/15 text-[#ff9900]' },
   delete: { label: 'Delete', className: 'bg-danger/15 text-danger' },
   protected: { label: 'Protected', className: 'bg-danger/15 text-danger' },
+  access: { label: 'Access', className: 'bg-accent/15 text-accent' },
+  admin: { label: 'Admin', className: 'bg-danger/15 text-danger' },
 }
 
 export function LocalLevelPill({ level }: { level?: string }) {
@@ -21,7 +23,8 @@ export function LocalLevelPill({ level }: { level?: string }) {
 }
 
 export function LocalApprovalCard({
-  command, level, title, summary, cwd, allowAlwaysOffered = true, onDecide,
+  command, level, title, summary, cwd, allowAlwaysOffered = true, editable = true,
+  approveLabel = 'Allow once', skippable = false, onDecide,
 }: {
   command: string
   level?: string
@@ -30,14 +33,20 @@ export function LocalApprovalCard({
   cwd?: string
   /** False for offline replies, which never save an "always allow" rule. */
   allowAlwaysOffered?: boolean
-  onDecide: (action: 'approve' | 'reject' | 'edit', command: string, always?: boolean) => void
+  /** False for file access, where there is no command to change. */
+  editable?: boolean
+  approveLabel?: string
+  /** Skip leaves this step out and lets the reply carry on. */
+  skippable?: boolean
+  onDecide: (action: 'approve' | 'reject' | 'edit' | 'skip', command: string, always?: boolean) => void
 }) {
   const [draft, setDraft] = useState(command)
   useEffect(() => { setDraft(command) }, [command])
   const changed = draft.trim() !== command.trim()
   const allowAlways = allowAlwaysOffered && canAlwaysAllowLocal(level, command) && !changed
+  const danger = level === 'delete' || level === 'protected' || level === 'admin'
   return (
-    <ApprovalFrame source="This Mac" danger={level === 'delete' || level === 'protected'}>
+    <ApprovalFrame source="This Mac" danger={danger}>
     <div className="flex flex-wrap items-center gap-2">
       <LocalLevelPill level={level} />
       {title && (
@@ -49,6 +58,7 @@ export function LocalApprovalCard({
       <input
         className="min-w-[12rem] flex-1 rounded border border-white/20 bg-black/50 px-2 py-1.5 font-mono text-[12px] text-[#d6d6d6] outline-none focus:border-white/30"
         value={draft}
+        readOnly={!editable}
         onChange={(e) => setDraft(e.target.value)}
         aria-label="Local command to approve"
       />
@@ -57,11 +67,11 @@ export function LocalApprovalCard({
       )}
       <button
         type="button"
-        className={approveButtonClass(level === 'delete' || level === 'protected')}
+        className={approveButtonClass(danger)}
         disabled={!draft.trim()}
         onClick={() => onDecide(changed ? 'edit' : 'approve', changed ? draft.trim() : command)}
       >
-        {changed ? 'Run edit' : 'Allow once'}
+        {changed ? 'Run edit' : approveLabel}
       </button>
       {allowAlways && (
         <button
@@ -70,6 +80,11 @@ export function LocalApprovalCard({
           onClick={() => onDecide('approve', command, true)}
         >
           Always allow
+        </button>
+      )}
+      {skippable && (
+        <button type="button" className={secondaryButtonClass} onClick={() => onDecide('skip', command)}>
+          Skip
         </button>
       )}
       <button

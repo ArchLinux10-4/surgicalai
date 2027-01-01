@@ -293,7 +293,8 @@ class PickerHandler(BaseHTTPRequestHandler):
         if path == "/pick":
             self._post_pick()
             return
-        if path in ("/exec", "/exec-sandboxed", "/read", "/write", "/list"):
+        if path in ("/exec", "/exec-sandboxed", "/read", "/write", "/list",
+                    "/admin-exec", "/admin-write"):
             self._post_local(path)
             return
         self._send(404, {"error": "not found"})
@@ -337,8 +338,18 @@ class PickerHandler(BaseHTTPRequestHandler):
                     body.get("argv"),
                     str(body.get("cwd") or ""),
                     body.get("timeout_s"),
+                    allow_protected=body.get("allow_protected") is True,
                 )
                 audit_path = str(body.get("cwd") or "")
+            elif path == "/admin-exec":
+                result = local_agent.admin_exec(
+                    body.get("argv"), str(body.get("cwd") or ""), body.get("timeout_s"))
+                audit_path = str(body.get("cwd") or "")
+            elif path == "/admin-write":
+                result = local_agent.admin_write(
+                    body.get("path"), body.get("content"),
+                    str(body.get("expected_sha") or ""))
+                audit_path = str(body.get("path") or "")
             elif path == "/exec-sandboxed":
                 result = run_sandboxed(body)
                 audit_path = str(body.get("cwd") or "")
@@ -350,6 +361,7 @@ class PickerHandler(BaseHTTPRequestHandler):
                     body.get("path"),
                     body.get("content"),
                     str(body.get("expected_sha") or ""),
+                    allow_protected=body.get("allow_protected") is True,
                 )
                 audit_path = str(body.get("path") or "")
             else:

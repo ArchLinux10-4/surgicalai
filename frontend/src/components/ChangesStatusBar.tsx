@@ -72,7 +72,11 @@ export function ChangesStatusBar({ messages, sessionId, sessionFiles, repoMode }
   }, [sessionId])
 
   const selected = summary.ready.filter(c => !unticked.has(c.id))
-  const inFolder = repoMode || selected.some(c => sessionFiles.find(f => f.id === c.file_id)?.repo_path)
+  // A file outside any folder saves too, so Save shows with no folder open.
+  const inFolder = repoMode || selected.some(c => {
+    const file = sessionFiles.find(f => f.id === c.file_id)
+    return !!(file?.repo_path || file?.outside_path)
+  })
 
   /** Every write goes through here so the screen is re-read whether or not it worked. */
   const run = async (label: string, fileIds: string[], action: () => Promise<void>) => {

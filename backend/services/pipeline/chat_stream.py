@@ -1399,6 +1399,8 @@ async def run_chat_stream(
                         dlog=_dlog,
                         session_id=session_id or "",
                         root=((_repo_ctx or {}).get("root_path") or ""),
+                        session_files=session_files,
+                        content_lookup=file_content_lookup,
                     ):
                         if _local_ev.get("type") == "local_done":
                             _local_done = _local_ev
@@ -1409,6 +1411,10 @@ async def run_chat_stream(
                             yield sse(_local_ev)
                     if _local_done.get("counted"):
                         _local_calls += 1
+                    if _local_done.get("staged"):
+                        from services.local_exec import index_staged
+                        index_staged(_local_done, symbol_maps_by_name)
+                        yield sse({"type": "session_files_refresh"})
                     _tool_parts = [_local_done.get("note") or ""]
                     _end = _ask_tracker.end(_tool_parts[0])
                     if _end:
@@ -2228,6 +2234,8 @@ async def run_chat_stream(
                         dlog=_dlog,
                         session_id=session_id or "",
                         root=((_repo_ctx or {}).get("root_path") or ""),
+                        session_files=session_files,
+                        content_lookup=file_content_lookup,
                     ):
                         if _local_ev.get("type") == "local_done":
                             _local_done = _local_ev
@@ -2238,6 +2246,10 @@ async def run_chat_stream(
                             yield sse(_local_ev)
                     if _local_done.get("counted"):
                         _local_calls += 1
+                    if _local_done.get("staged"):
+                        from services.local_exec import index_staged
+                        index_staged(_local_done, symbol_maps_by_name)
+                        yield sse({"type": "session_files_refresh"})
                     _tool_parts = [_local_done.get("note") or ""]
                     _end = _ask_tracker.end(_tool_parts[0])
                     if _end:

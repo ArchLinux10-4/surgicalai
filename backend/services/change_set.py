@@ -347,7 +347,7 @@ def session_rows(session_id: str) -> list:
     from services.repo_apply import annotate_disk_state
     with get_db_ctx() as conn:
         rows = [dict(r) for r in conn.execute(
-            "SELECT id, filename, content, repo_path, base_sha FROM session_files WHERE session_id = ?",
+            "SELECT id, filename, content, repo_path, base_sha, outside_path FROM session_files WHERE session_id = ?",
             (session_id,),
         ).fetchall()]
     return annotate_disk_state(session_id, rows)
@@ -358,6 +358,7 @@ class _Files:
 
     def __init__(self, session_id: str):
         from services.repo_apply import repository_for_session
+        self.session_id = session_id
         self.rows = session_rows(session_id)
         repo = repository_for_session(session_id)
         self.root = "" if not repo or repo.get("missing") else (repo.get("root_path") or "")
@@ -377,18 +378,19 @@ class _Files:
         return (row or {}).get("content") or ""
 
     def disk(self, row):
-        """Folder text for a chat file bound to the open folder, else None."""
-        rel = (row or {}).get("repo_path") or ""
-        if not rel or not self.root or rel != row.get("filename"):
+        """On-disk text for a chat file that saves somewhere, else None."""
+        from services.outside_access import disk_target
+        where = disk_target(self.session_id, row or {}, self.root)
+        if not where:
             return None
-        if rel not in self._disk:
+        if where not in self._disk:
             from services.folder_write import folder_path, read_text
             try:
-                target = folder_path(self.root, rel)
-                self._disk[rel] = read_text(target) if target.is_file() else None
+                target = folder_path(*where)
+                self._disk[where] = read_text(target) if target.is_file() else None
             except Exception:
-                self._disk[rel] = None
-        return self._disk[rel]
+                self._disk[where] = None
+        return self._disk[where]
 
 
 def _records(session_id: str) -> tuple:

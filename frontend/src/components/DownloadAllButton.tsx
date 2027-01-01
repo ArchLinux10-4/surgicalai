@@ -51,6 +51,7 @@ export function DownloadAllButton({ files, zipName }: DownloadAllButtonProps) {
       // Add each file — JSZip automatically creates nested folders from paths
       // e.g. "src/models/db.py" → src/ → models/ → db.py
       for (const file of files) {
+        if (/^[~/]/.test(file.filename)) continue // outside any project
         zip.file(file.filename, file.content)
       }
 

@@ -747,6 +747,24 @@ def local_text(form="tag", *, process_offered: bool = True) -> str:
         "Never conclude something is absent or gone from output that was not shown or is marked INCOMPLETE. "
         "Confirm a PID with ps -p PID. Ask and Plan can only read."
     )
+    from services.outside_access import enabled as _mac_access
+    if _mac_access():
+        rules = rules.replace(
+            "No sudo. ",
+            "For a command that truly needs administrator rights, write sudo then the command with "
+            "no sudo options; the user approves a card and macOS asks for the password. ",
+        ).replace(
+            "Do not use it for git, gh, or aws. Use their tools. ",
+            "Do not use it for aws. Use the git tool for git and gh when one is offered; with no folder open, run them here. ",
+        ).replace("run_local stops a command after 120 seconds. ",
+                  "A command that needs no approval stops after 120 seconds, an approved one after 600. ")
+        rules += (
+            " This app can also administer the Mac, with or without an open folder. Read or list any "
+            "path such as ~/.zshrc or /etc/hosts; outside the open folder the user approves it once per "
+            "chat. A file read that way joins the chat: change it with the edit tool using the name the "
+            "result gives, so the user reviews and saves it, rather than with write. If the user skips a "
+            "step, carry on without it."
+        )
     if form == "tag":
         return (
             "How to call the local Mac tool. Emit exactly one tag, then wait for the result. "

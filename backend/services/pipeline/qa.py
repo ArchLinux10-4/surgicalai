@@ -616,6 +616,8 @@ async def _run_tests_inline(patched_files: dict, session_id: str) -> dict:
     try:
         # Write all files to temp dir
         for fname, content in patched_files.items():
+            if fname.startswith(("~", "/")):  # outside any project; never into the temp tree
+                continue
             fpath = Path(tmpdir) / fname
             fpath.parent.mkdir(parents=True, exist_ok=True)
             fpath.write_text(content or "", encoding="utf-8")

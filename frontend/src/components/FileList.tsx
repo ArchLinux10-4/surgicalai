@@ -52,7 +52,7 @@ export function FileList({ files, sessionId, mobile = false, disabled = false, c
   const [requestedPage, setPage] = useState(0)
   const scroll = useRef<HTMLDivElement>(null)
   const counts = useMemo(() => fileCounts(files), [files])
-  const linked = useMemo(() => files.filter(f => f.repo_path || f.disk_state), [files])
+  const linked = useMemo(() => files.filter(f => !f.outside_path && (f.repo_path || f.disk_state)), [files])
   const exceptions = useMemo(() => files.filter(needsFileAttention), [files])
   const filtered = useMemo(() => attention ? exceptions : filterFiles(files, filter), [attention, exceptions, files, filter])
   const { rows, start, total, page } = useMemo(() => fileListPage(filtered, query, requestedPage), [filtered, query, requestedPage])

@@ -2540,6 +2540,8 @@ export function ChatPanel() {
           summary: meta?.summary,
           cwd: meta?.cwd,
           allowAlways: meta?.allowAlways,
+          action: meta?.action,
+          allowEdit: meta?.allowEdit,
         })
       },
       (phase) => { setStreamPhase(phaseRank(phase)) },

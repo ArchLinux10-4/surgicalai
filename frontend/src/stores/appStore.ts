@@ -197,7 +197,9 @@ interface AppState {
     summary?: string
     cwd?: string
     allowAlways?: boolean
-    reply: (resp: { action: 'approve' | 'reject' | 'edit'; command?: string; always?: boolean }) => boolean
+    action?: string
+    allowEdit?: boolean
+    reply: (resp: { action: 'approve' | 'reject' | 'edit' | 'skip'; command?: string; always?: boolean }) => boolean
   } | null
   setLocalApproval: (value: AppState['localApproval']) => void
   gitSteps: { sessionId: string; name: string; ok: boolean; detail: string }[]

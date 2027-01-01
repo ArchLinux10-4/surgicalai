@@ -37,8 +37,9 @@ def _file_status_lines(session_id: str) -> list[str]:
         from services.repo_apply import annotate_disk_state
         with get_db_ctx() as conn:
             rows = [dict(r) for r in conn.execute(
-                "SELECT filename, repo_path, base_sha, content, origin, edited "
-                "FROM session_files WHERE session_id = ? AND COALESCE(repo_path, '') <> '' "
+                "SELECT id, filename, repo_path, base_sha, content, origin, edited, outside_path "
+                "FROM session_files WHERE session_id = ? "
+                "AND (COALESCE(repo_path, '') <> '' OR COALESCE(outside_path, '') <> '') "
                 "AND (edited = 1 OR origin = 'created') ORDER BY filename",
                 (session_id,),
             ).fetchall()]

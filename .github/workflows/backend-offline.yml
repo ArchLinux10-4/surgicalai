@@ -39,6 +39,7 @@ jobs:
         run: |
           .venv/bin/python -m pytest -q --tb=short \
             tests/test_git_cli.py \
+            tests/test_outside_access.py \
             tests/test_release_review.py \
             tests/test_release_candidate.py \
             tests/test_release_recovery.py \

@@ -352,6 +352,8 @@ export interface SessionFile {
   github_meta?: string  // JSON string with owner/repo/branch/path/sha
   github_pushed_at?: string  // timestamp of last push to GitHub
   repo_path?: string | null
+  /** Real path of a file outside the open folder (local Mac app). */
+  outside_path?: string | null
   base_sha?: string | null
   /** Folder content comparison, independent of proposal history and Git status. */
   disk_state?: FolderState | null

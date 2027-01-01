@@ -151,7 +151,7 @@ export function useFolderRefresh(sessionId: string | null, onMount = false) {
     const refresh = () => {
       const state = useAppStore.getState()
       if (document.hidden || state.activeSessions !== sessionId) return
-      if (state.sessions.some(s => s.id === sessionId && s.repository_id) || state.sessionFiles.some(f => f.repo_path)) {
+      if (state.sessions.some(s => s.id === sessionId && s.repository_id) || state.sessionFiles.some(f => f.repo_path || f.outside_path)) {
         window.clearTimeout(timer)
         timer = window.setTimeout(() => {
           void refreshFiles(sessionId).catch(() => {

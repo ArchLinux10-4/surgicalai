@@ -196,6 +196,7 @@ export function dispatchStreamChunk(chunk: StreamEvent, h: StreamHandlers) {
         level: chunk.level, title: chunk.title, target: chunk.target,
         summary: chunk.summary, action: chunk.action, path: chunk.path, cwd: chunk.cwd,
         allowAlways: chunk.allow_always !== false,
+        allowEdit: chunk.allow_edit !== false,
       })
       return
     case 'process_update':

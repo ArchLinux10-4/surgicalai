@@ -103,7 +103,8 @@ def _sync_directory(parent: Path) -> None:
         os.close(directory)
 
 
-def write_disk(root: str, rel: str, content: str, expected: str) -> dict:
+def write_disk(root: str, rel: str, content: str, expected: str, *, backup=None) -> dict:
+    """``backup`` replaces the copy kept beside the file with the caller's own."""
     from services.repo_apply import content_sha
     from services.surgical_editor import _backup_file
 
@@ -121,11 +122,11 @@ def write_disk(root: str, rel: str, content: str, expected: str) -> dict:
             before = read_text(target)
             if content_sha(before) != expected:
                 return retry
-            if (target.parent / '.surgicalai_backups').is_symlink():
+            if backup is None and (target.parent / '.surgicalai_backups').is_symlink():
                 return {'ok': False, 'reason': 'unavailable'}
-            backup = _backup_file(str(target))
-            if backup:
-                _sync_directory(Path(backup).parent)
+            saved = (backup or _backup_file)(str(target))
+            if saved:
+                _sync_directory(Path(saved).parent)
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
         data = content.encode('utf-8')

@@ -5,8 +5,14 @@ import asyncio
 
 import pytest
 
-from services import local_exec, process_cli
+from services import local_exec, outside_access, process_cli
 from services.offline import offline_sandbox
+
+
+@pytest.fixture(autouse=True)
+def not_the_mac_app(monkeypatch):
+    """The sandbox-only rules. The Mac app's wider access is in test_outside_access."""
+    monkeypatch.setattr(outside_access, "_on_mac", lambda: False)
 
 
 def _collect(gen):

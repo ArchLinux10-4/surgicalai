@@ -573,7 +573,8 @@ def load_requested_file(session_id: str, user_id: str, name: str,
     "" when there is no open folder, no unique match, or the file cannot be staged.
     """
     name = (name or "").strip().removeprefix("./")
-    if not name or not session_repo(session_id):
+    # A ~/ or absolute name means exactly that file, never a project namesake.
+    if not name or name.startswith(("~", "/")) or not session_repo(session_id):
         return ""
 
     def _read(path: str) -> str:
