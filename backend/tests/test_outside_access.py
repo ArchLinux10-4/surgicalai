@@ -420,3 +420,35 @@ def test_whole_reply_editing_an_unattached_home_file(home, monkeypatch, answer):
 
 async def _one(chunk):
     yield chunk
+
+
+def _upload(monkeypatch, name, content):
+    from routers import session_files
+    monkeypatch.setattr(session_files, "require_session_access_from_request", lambda *a: USER)
+    return session_files.upload_session_file(
+        SESSION, {"filename": name, "content": content, "origin": "created"}, None)
+
+
+def test_new_outside_file_is_saved_only_after_review(home, monkeypatch):
+    cards, done = _stage([], new_blocks=[json.dumps({"filename": "~/.inputrc", "content": "set x\n"})])
+    assert len(cards) == 1 and done["new_file_blocks"]
+    row = _upload(monkeypatch, "~/.inputrc", "set x\n")
+    assert not (home / ".inputrc").exists()
+    result = apply_files(SESSION, USER, [row["id"]])
+    assert result["applied"], result
+    assert (home / ".inputrc").read_text() == "set x\n" and not (home / "~").exists()
+
+
+def test_undo_puts_a_saved_outside_file_back(home, monkeypatch):
+    from routers import session_files
+    monkeypatch.setattr(session_files, "require_session_access_from_request", lambda *a: USER)
+    target = home / ".zshrc"
+    target.write_text("one\n")
+    _cards, done = _stage([_block("~/.zshrc")])
+    file_id = done["staged"][0]["id"]
+    session_files.update_session_file(
+        SESSION, file_id, {"content": "two\n", "expected_sha": content_sha("one\n")}, None)
+    assert apply_files(SESSION, USER, [file_id])["applied"]
+    assert target.read_text() == "two\n"
+    session_files.undo_session_file(SESSION, file_id, None)
+    assert target.read_text() == "one\n"
