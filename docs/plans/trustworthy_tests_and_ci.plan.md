@@ -4,7 +4,7 @@ overview: Review every test file, fix tests that can pass while the app is broke
 todos:
   - id: safe-strict
     content: Isolate app data in conftest, tighten pytest config, add test-only plugins, make golden test fail on missing file
-    status: in_progress
+    status: completed
   - id: mac-ci
     content: Run all backend, root, frontend and desktop tests on macos-15 with a ci-ok job; triage failures
     status: pending
