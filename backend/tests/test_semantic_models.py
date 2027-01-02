@@ -91,6 +91,7 @@ def _drain(resp):
     return asyncio.run(go())
 
 
+@pytest.mark.ollama_down
 def test_pull_route_downloads_an_embedding_model_and_starts_ollama_first(monkeypatch):
     monkeypatch.setattr(settings_router, "USE_POSTGRES", False)
     settings_router._PULLS.clear()

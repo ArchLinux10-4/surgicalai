@@ -439,6 +439,7 @@ def test_api_pull_only_in_settings_router():
     assert hits == []
 
 
+@pytest.mark.ollama_down
 def test_offline_routing_new_file_vs_rewrite(monkeypatch):
     from services.offline import offline_pipeline as op
 
@@ -1000,6 +1001,7 @@ def test_plan_output_is_capped_and_schemas_reserve_context():
     assert len(protect_system_prompt(msgs, 16384, reserve_chars=4000)[0]["content"]) < 46000
 
 
+@pytest.mark.ollama_down
 def test_models_with_write_tools_never_take_the_rewrite_path(monkeypatch):
     from services.offline import offline_pipeline as op
 

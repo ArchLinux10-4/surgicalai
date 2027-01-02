@@ -437,6 +437,7 @@ async def test_edit_reread_does_not_repeat_image_in_text(monkeypatch):
     assert count == 1
 
 
+@pytest.mark.ollama_down
 @pytest.mark.asyncio
 async def test_offline_rewrite_does_not_send_or_save_an_image(monkeypatch):
     from services.offline import offline_pipeline as op

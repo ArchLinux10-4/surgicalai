@@ -5,11 +5,20 @@ epoll). The default limit turns that into a failure. Mark a test ``slow``
 when it is expected to take longer.
 """
 import signal
+import sys
+from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolation  # noqa: E402  (must run before any app module is imported)
+
 LIMIT_S = 45
 SLOW_S = 180
+
+
+def pytest_configure(config):
+    isolation.register(config)
 
 
 @pytest.hookimpl(hookwrapper=True)
