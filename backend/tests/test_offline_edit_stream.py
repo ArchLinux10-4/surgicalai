@@ -46,11 +46,15 @@ def _events(monkeypatch, deltas, target_file, *, save=None, truncated=False):
     return asyncio.run(_go())
 
 
+def _result(events):
+    return json.loads(next(e["content"] for e in events if e["type"] == "smart_result"))
+
+
 def _chat_text(events):
     return "".join(e["content"] for e in events if e["type"] == "chat")
 
 
-def test_unsaved_fallback_does_not_repeat_the_streamed_explanation(monkeypatch):
+def test_proposal_does_not_repeat_the_streamed_explanation(monkeypatch):
     events = _events(
         monkeypatch,
         ["Plan: rename the ", "variable.\n", START, "\nx = 2\n", END],
@@ -58,9 +62,9 @@ def test_unsaved_fallback_does_not_repeat_the_streamed_explanation(monkeypatch):
     )
     text = _chat_text(events)
     assert text.count("Plan: rename the variable.") == 1
-    assert "Could not auto-save" in text
-    assert "x = 2" in text
     assert START not in text and END not in text
+    [change] = _result(events)["changes_by_file"]["a.py"]["changes"]
+    assert (change["original_code"], change["new_code"]) == ("x = 1", "x = 2")
 
 
 def test_parse_failure_does_not_repeat_the_streamed_text(monkeypatch):
@@ -98,29 +102,47 @@ def test_marker_split_across_chunks_never_leaks_into_chat(monkeypatch):
     assert _chat_text(events).count("Explained.") == 1
 
 
-def test_saved_result_has_single_explanation_and_clean_spacing(monkeypatch):
+def test_success_is_a_proposal_and_never_saves(monkeypatch):
+    saves = []
     events = _events(
         monkeypatch,
         ["Done as asked.\n", START, "\nz = 1\n", END],
-        {"id": "f1", "filename": "a.py", "content": "z = 0"},
-        save=lambda *_a, **_k: {"ok": True},
+        {"id": "f1", "filename": "a.py", "content": "z = 0\n"},
+        save=lambda *a, **_k: saves.append(a) or {"ok": True},
     )
-    text = _chat_text(events)
-    assert text.count("Done as asked.") == 1
-    assert "`a.py` has been updated." in text
-    assert "Done as asked.\n\n\u2705" in text
-    assert "\n\n\n" not in text
-    assert len([e for e in events if e["type"] == "progress"]) == 2
+    assert saves == []
+    assert "has been updated" not in _chat_text(events)
+    result = _result(events)
+    assert result["new_files"] == [] and result["qa_status"] == "off"
+    entry = result["changes_by_file"]["a.py"]
+    assert entry["file_id"] == "f1"
+    assert entry["changes"][0]["new_code"] == "z = 1\n"
 
 
-def test_truncated_output_warns_once_after_the_streamed_text(monkeypatch):
+def test_truncated_output_warns_and_proposes_nothing(monkeypatch):
+    saves = []
     events = _events(
         monkeypatch,
         ["Heads up.\n", START, "\nw = 1\n", END],
         {"id": "f1", "filename": "a.py", "content": "w = 0"},
-        save=lambda *_a, **_k: {"ok": True},
+        save=lambda *a, **_k: saves.append(a) or {"ok": True},
         truncated=True,
     )
     text = _chat_text(events)
     assert text.count("Heads up.") == 1
     assert text.count("cut off before finishing") == 1
+    assert saves == [] and not any(e["type"] == "smart_result" for e in events)
+
+
+def test_identical_rewrite_says_so_and_proposes_nothing(monkeypatch):
+    events = _events(
+        monkeypatch, [START, "\nz = 0\n", END], {"filename": "a.py", "content": "z = 0\n"})
+    assert "No changes were made" in _chat_text(events)
+    assert not any(e["type"] == "smart_result" for e in events)
+
+
+def test_rewrite_proposal_carries_lint_findings(monkeypatch):
+    events = _events(
+        monkeypatch, [START, "\ndef a(:\n", END], {"filename": "a.py", "content": "x = 1\n"})
+    [risk] = _result(events)["risks"]
+    assert risk.startswith("a.py:") and "SyntaxError" in risk

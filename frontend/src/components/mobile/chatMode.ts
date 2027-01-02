@@ -46,14 +46,7 @@ export function writeWebResearch(enabled: boolean): void {
   try { localStorage.setItem('sai_web_research_enabled', enabled ? '1' : '0') } catch { /* session-only */ }
 }
 
-export { isOfflineSettings } from '../../lib/offlineMode'
-
-export function degradeModeForOffline(mode: ChatMode, offline: boolean): ChatMode {
-  if (!offline) return mode
-  if (mode === 'agent') return 'edit'
-  if (mode === 'plan') return 'ask'
-  return mode
-}
+export { isOfflineSettings, isLargeLocalModel, degradeModeForOffline } from '../../lib/offlineMode'
 
 /** Research is Claude-only (backend); use architect model prefix like production gates. */
 export function webResearchAvailableFor(

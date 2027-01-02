@@ -281,6 +281,17 @@ _SYSTEM_FLOOR_CHARS = 4000
 _TOOL_RESULT_FLOOR_CHARS = 1200
 
 
+def message_chars(m: dict) -> int:
+    """Characters one message counts for against the context budget."""
+    calls = m.get("tool_calls")
+    return (
+        len(str(m.get("content") or ""))
+        + len(str(m.get("thinking") or ""))
+        + (len(str(calls)) if calls else 0)
+        + _IMAGE_CHARS * len(m.get("images") or [])
+    )
+
+
 def protect_system_prompt(messages: list, num_ctx: int, *, reserve_chars: int = 0) -> list:
     """Keep the opening instructions when a request would overflow num_ctx.
 
@@ -308,17 +319,8 @@ def protect_system_prompt(messages: list, num_ctx: int, *, reserve_chars: int = 
         return msgs
     budget = max(512, int(ctx * 4 * 0.75) - max(0, reserve_chars))
 
-    def size(m: dict) -> int:
-        calls = m.get("tool_calls")
-        return (
-            len(str(m.get("content") or ""))
-            + len(str(m.get("thinking") or ""))
-            + (len(str(calls)) if calls else 0)
-            + _IMAGE_CHARS * len(m.get("images") or [])
-        )
-
     def total() -> int:
-        return sum(size(m) for m in msgs)
+        return sum(message_chars(m) for m in msgs)
 
     if total() <= budget:
         return msgs
@@ -364,7 +366,7 @@ def protect_system_prompt(messages: list, num_ctx: int, *, reserve_chars: int = 
     if overflow <= 0:
         return msgs
     cuttable = ([0] if has_system else []) + tool_idx[-1:]
-    for i in sorted(cuttable, key=lambda n: size(msgs[n]), reverse=True):
+    for i in sorted(cuttable, key=lambda n: message_chars(msgs[n]), reverse=True):
         if overflow <= 0:
             break
         content = str(msgs[i].get("content") or "")

@@ -12,8 +12,13 @@ from .offline_client import (
 )
 
 
-async def summarize_locally(system: str, text: str, max_tokens: int) -> str:
-    """Return the model's full reply, or "" when it did not finish cleanly."""
+async def summarize_locally(
+    system: str, text: str, max_tokens: int, *, keep_truncated: bool = False,
+) -> str:
+    """Return the model's full reply, or "" when it did not finish cleanly.
+
+    ``keep_truncated`` also returns a reply that finished at the length limit.
+    """
     # Must start empty: only Ollama's final chunk writes "truncated", so a
     # broken stream leaves it missing.
     status: dict = {}
@@ -25,7 +30,8 @@ async def summarize_locally(system: str, text: str, max_tokens: int) -> str:
         status=status,
     ):
         parts.append(delta)
-    if status.get("truncated") is not False:
+    finished = status.get("truncated") is False
+    if not finished and not (keep_truncated and status.get("truncated")):
         return ""
     return _strip_template_leaks("".join(parts))
 

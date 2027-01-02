@@ -22,7 +22,9 @@ While offline:
 
 What can still go out:
 
-- Build and Resume run on a cloud model, after a warning.
+- Large local models draft plans and Build them here (`offline_plan_build.py`): one Edit tool loop
+  per step over an in-memory copy of the files, linted, ending in review cards. No disk writes, no QA.
+- Resume, and Build with a smaller local model, run on a cloud model after a warning.
 - Continuing an offline chat on a cloud model sends its history, including
   summaries the local model wrote.
 - A cloud run already in progress keeps going if offline is switched on.
@@ -36,7 +38,7 @@ Remote Ollama addresses are refused, and remote images in replies are not loaded
 
 ## Scope (v1)
 - Plain chat (multi-turn, with project memory + session summary)
-- Single-file whole-file rewrite of a session file (edit intent detected by keyword cues). The rewrite streams its explanation, is saved on the session file, and can be undone. It does not write the open folder. Tool models skip it when the request asks for a new file and use the tool loop instead.
+- Single-file whole-file rewrite of a session file (edit intent detected by keyword cues). The rewrite streams its explanation and arrives as a change to review; nothing is saved until it is applied. A cut-off rewrite proposes nothing. Tool models skip it when the request asks for a new file and use the tool loop instead.
 
 ## Explicitly out of scope (v1), and why
 Real-world evidence (GitHub issues, Aider's official leaderboard, Stack

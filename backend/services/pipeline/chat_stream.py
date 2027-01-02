@@ -1033,7 +1033,7 @@ async def run_chat_stream(
         if _local_tool_turn:
             from services.offline.offline_tools import run_local_tool_loop
             async for _loc_chunk in run_local_tool_loop(
-                mode="ask",
+                mode="plan" if mode == "plan" else "ask",
                 messages=all_messages,
                 session_files=session_files or [],
                 session_id=session_id or "",

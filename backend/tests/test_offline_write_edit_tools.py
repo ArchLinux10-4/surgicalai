@@ -75,6 +75,54 @@ def test_apply_unique_edit_success_and_errors():
     assert all_ok == "x = 2\nx = 2\n"
 
 
+_NESTED = "def a(x):\n    if x:\n        y = 1\n    return y\n"
+
+
+def test_edit_reindents_replacement_by_the_matched_shift():
+    out, err = ot._apply_unique_edit(
+        _NESTED, "if x:\n    y = 1", "if x:\n    y = 2\nelse:\n    y = 3", replace_all=False)
+    assert err is None
+    assert out == (
+        "def a(x):\n    if x:\n        y = 2\n    else:\n        y = 3\n    return y\n")
+    compile(out, "a.py", "exec")
+
+
+def test_edit_removes_extra_indentation_and_keeps_newline():
+    out, err = ot._apply_unique_edit(
+        "if x:\n    y = 1\nz = 2\n", "    if x:\n        y = 1\n",
+        "    if x:\n        y = 5\n", replace_all=False)
+    assert err is None
+    assert out == "if x:\n    y = 5\nz = 2\n"
+
+
+def test_edit_rejects_inconsistent_indentation():
+    out, err = ot._apply_unique_edit(
+        _NESTED, "if x:\n  y = 1", "if x:\n  y = 2", replace_all=False)
+    assert out is None
+    assert "0 occurrences" in err
+    assert "3|         y = 1" in err
+
+
+def test_edit_rejects_two_reindented_matches_and_replace_all():
+    twice = "def a():\n    x = 1\n    y = 2\n\ndef b():\n    x = 1\n    y = 2\n"
+    out, err = ot._apply_unique_edit(twice, "x = 1\ny = 2", "x = 3\ny = 2", replace_all=False)
+    assert out is None and "0 occurrences" in err
+    out, err = ot._apply_unique_edit(
+        _NESTED, "if x:\n    y = 1", "pass", replace_all=True)
+    assert out is None and "0 occurrences" in err
+
+
+def test_edit_rejects_shift_the_replacement_cannot_take():
+    # The replacement has a line shallower than the indentation being removed.
+    out, _ = ot._apply_unique_edit(
+        "x = 1\ny = 2\n", "    x = 1\n    y = 2", "x = 3", replace_all=False)
+    assert out is None
+    # Adding spaces in front of a tab-indented line would mix the two.
+    out, _ = ot._apply_unique_edit(
+        "    a = 1\n    b = 2\n", "a = 1\nb = 2", "a = 1\n\tb = 2", replace_all=False)
+    assert out is None
+
+
 def test_write_file_overwrites_session_file_into_changes_by_file():
     lookup = {"app.py": "print('a')\n"}
     names = {"app.py"}
@@ -204,3 +252,30 @@ def test_write_file_from_open_folder(tmp_path):
     assert "Recorded whole-file update" in msg
     assert changes["mod.py"]["changes"][0]["original_code"] == "v = 1\n"
     assert changes["mod.py"]["changes"][0]["new_code"] == "v = 2\n"
+
+
+def _risks(original, *versions, filename="app.py"):
+    changes = [{"original_code": before, "new_code": after}
+               for before, after in zip((original, *versions), versions)]
+    return ot._proposal_risks({filename: {"changes": changes}}, [])
+
+
+def test_lint_reports_a_syntax_error_and_passes_clean_code():
+    [risk] = _risks("x = 1\n", "def a(:\n    pass\n")
+    assert risk.startswith("app.py:1: ") and "SyntaxError" in risk
+    assert _risks("x = 1\n", "x = 2\n") == []
+    assert _risks("x\n", "def a(:\n", filename="notes.md") == []
+
+
+def test_lint_skips_findings_the_file_already_had():
+    assert _risks("print(missing)\n", "y = 1\nprint(missing)\n") == []
+
+
+def test_lint_reports_one_finding_once_across_two_edits():
+    risks = _risks("x = 1\n", "x = missing\n", "x = missing\ny = 2\n")
+    assert risks == ["app.py:1: undefined name 'missing'"]
+
+
+def test_lint_checks_new_files():
+    risks = ot._proposal_risks({}, [{"filename": "n.py", "content": "print(nope)\n"}])
+    assert risks == ["n.py:1: undefined name 'nope'"]

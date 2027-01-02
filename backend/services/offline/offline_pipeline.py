@@ -6,9 +6,7 @@ Explicitly OUT OF SCOPE for v1 (per evidence-based decision, see OFFLINE_MODE.md
   - Tool-calling / function-calling of any kind
   - SEARCH/REPLACE surgical diffs (unreliable at 7B — whole-file rewrite instead)
   - Multi-file edits in one pass (v1 edits the single most relevant attached file)
-  - Auto-apply saves the rewrite to the DB (with previous_content for undo).
-    The file panel refreshes automatically. User can Undo if the local model
-    produced bad output.
+  - The rewrite is never saved here. It arrives as a proposal the user reviews.
 
 This module never imports from services.pipeline's Claude/OpenAI logic, and
 services.pipeline is never modified to support this. The only integration
@@ -37,7 +35,7 @@ from .offline_prompts import (
 )
 from .bundled_ollama import bundled_app_path, ensure_started
 from .ollama_models import read_tools_only, tools_supported
-from .offline_tools import run_local_tool_loop
+from .offline_tools import _build_file_change, _proposal_risks, run_local_tool_loop
 
 try:
     from services.pipeline import _dlog
@@ -61,7 +59,7 @@ def _sse(obj: dict) -> str:
 
 
 def _normalize_offline_mode(mode: str | None) -> str:
-    """UI mode for offline. Plan is treated as Ask (degraded upstream)."""
+    """UI mode for the offline edit stream. Plan never edits: it is treated as Ask."""
     m = (mode or "edit").strip().lower()
     if m == "plan":
         return "ask"
@@ -281,8 +279,8 @@ async def run_offline_stream(
         return
     target_file = None
     # Ask never takes the whole-file rewrite path (even with edit-sounding wording).
-    # Models with write tools always use the tool loop, so changes arrive as
-    # proposals to review. The rewrite path below saves without review.
+    # Models with write tools use the tool loop. The others rewrite one file below.
+    # Both end in proposals to review.
     if (offline_mode != "ask" and not tool_model and session_files
             and _looks_like_edit_request(user_request)):
         target_file = _pick_target_file(session_files, user_request)
@@ -437,6 +435,19 @@ async def _run_offline_edit(
     streamed = raw[:emitted]
     gap = "\n" * max(0, 2 - (len(streamed) - len(streamed.rstrip("\n")))) if emitted else ""
 
+    if truncated:
+        _dlog("offline_edit_truncated", session_id=session_id, user_id=user_id, filename=filename,
+              out_len=len(raw))
+        yield _sse({
+            "type": "chat",
+            "content": (
+                f"{gap}\u26a0\ufe0f *The local model's response was cut off before finishing "
+                f"(file may be too large for a single pass). No change to `{filename}` was "
+                f"proposed.*\n"
+            ),
+        })
+        return
+
     if FILE_REWRITE_START not in raw or FILE_REWRITE_END not in raw:
         _dlog("offline_edit_parse_fail", session_id=session_id, user_id=user_id, filename=filename,
               truncated=truncated, out_len=len(raw))
@@ -461,61 +472,44 @@ async def _run_offline_edit(
         lines = rewritten.split("\n")
         rewritten = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
 
-    # ── Save rewritten file via the versioned save helper (with history snapshot) ──
-    file_id = target_file.get("id")
-    saved = False
-    if file_id:
-        try:
-            from routers.session_files import _update_session_file_impl
-            save_result = await asyncio.to_thread(
-                _update_session_file_impl, session_id, file_id, rewritten,
-                "Offline rewrite",
-            )
-            saved = bool(save_result.get("ok"))
-            if saved:
-                from services.change_set import record_receipt
-                record_receipt(session_id, "offline", [{
-                    "file_id": file_id, "file": filename, "created": False,
-                    "before": target_file.get("content") or "", "after": rewritten, "change_ids": []}])
-                _dlog("offline_edit_saved", session_id=session_id, user_id=user_id,
-                      filename=filename, file_id=file_id, new_lines=len(rewritten.splitlines()))
-        except Exception as exc:
-            _dlog("offline_edit_save_error", session_id=session_id, user_id=user_id,
-                  filename=filename, error=str(exc))
-
-    if truncated:
-        _dlog("offline_edit_truncated", session_id=session_id, user_id=user_id, filename=filename,
-              out_len=len(raw))
-        state = "was saved" if saved else "could NOT be saved"
-        yield _sse({
-            "type": "chat",
-            "content": (
-                f"{gap}\u26a0\ufe0f *The local model's response was cut off before finishing "
-                f"(file may be too large for a single pass). The partial rewrite of `{filename}` "
-                f"{state} \u2014 please review carefully and use Undo if needed.*\n\n"
-            ),
-        })
-
+    # The marker lines carry the newlines around the body; keep the file's own ending.
+    if content.endswith("\n") and rewritten:
+        rewritten += "\n"
+    if "\r\n" in content:
+        rewritten = rewritten.replace("\r\n", "\n").replace("\n", "\r\n")
+    built = _build_file_change(
+        filename=filename,
+        file_id=str(target_file.get("id") or ""),
+        original=content,
+        new_code=rewritten,
+        description="Local model rewrite",
+    )
     # The explanation was already streamed when `emitted` is non-zero.
     lead = "" if emitted else (f"{explanation}\n\n" if explanation else "")
-    if truncated:
-        gap = ""  # the cut-off notice above already ended with a blank line
-    if saved:
-        body = (
-            f"{gap}{lead}"
-            f"\u2705 **`{filename}` has been updated.** "
-            f"The file panel will refresh automatically. "
-            f"Use the **Undo** button if you want to revert.\n"
-        )
-    else:
-        # Fallback: couldn't save — show the code so the user can copy it
-        ext = filename.split(".")[-1] if "." in filename else ""
-        body = (
-            f"{gap}{lead}"
-            f"Could not auto-save `{filename}` — here is the rewritten file:\n\n"
-            f"```{ext}\n{rewritten}\n```\n"
-        )
-    yield _sse({"type": "chat", "content": body})
-
+    if built is None:
+        yield _sse({"type": "chat", "content": f"{gap}{lead}No changes were made to `{filename}`."})
+        return
+    if lead:
+        yield _sse({"type": "chat", "content": lead})
+    changes_by_file = {filename: {
+        "filename": filename,
+        "file_id": built["file_id"],
+        "changes": [built["change"]],
+    }}
+    yield _sse({
+        "type": "smart_result",
+        "model": cfg_model,
+        "content": json.dumps({
+            "intent": "edit",
+            "summary": "Proposed 1 file edit(s)",
+            "reasoning": "",
+            "risks": _proposal_risks(changes_by_file, []),
+            "skipped_changes": [],
+            "changes_by_file": changes_by_file,
+            "new_files": [],
+            "natural_text": explanation,
+            "qa_status": "off",
+        }),
+    })
     _dlog("offline_edit_done", session_id=session_id, user_id=user_id, filename=filename,
-          out_len=len(rewritten), truncated=truncated, saved=saved)
+          out_len=len(rewritten))

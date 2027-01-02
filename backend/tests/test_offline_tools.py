@@ -19,7 +19,6 @@ from services.offline.offline_tools import (
     QWEN_LOCAL_SAMPLING,
     _answer_if_content_empty,
     _offline_git_refusal,
-    _plain_ollama_answer,
     build_local_tools,
     merge_system_messages,
     ollama_stream_chunks,
@@ -334,87 +333,38 @@ def test_tool_loop_does_not_show_thinking_as_the_answer(monkeypatch):
     assert any("returned no answer text" in ln for ln in token_lines)
 
 
-def test_plain_ollama_does_not_show_thinking_as_the_answer(monkeypatch):
-    srv, base = _start_fake_ollama([
-        [{
-            "message": {"content": "", "thinking": "Answer in thinking."},
-            "done": True,
-            "done_reason": "stop",
-        }],
-    ])
-    _settings(
-        monkeypatch,
-        architect_model="ollama:qwen3.8:27b",
-        ollama_model="qwen3.8:27b",
-        ollama_base_url=base,
-        ollama_num_ctx="16384",
-        offline_thinking="off",
-    )
-    lines = asyncio.run(_collect(_plain_ollama_answer(
-        [{"role": "user", "content": "hi"}],
-        "qwen3.8:27b",
-        base,
-    )))
-    # Plain chat keeps the model card's penalty; only tool turns send 0.
-    assert srv.last_payload["options"]["presence_penalty"] == 1.5
-    srv.shutdown()
-    assert not any("Answer in thinking." in ln and '"type": "token"' in ln for ln in lines)
-    assert any("returned no answer text" in ln for ln in lines)
-
-
-def test_plain_ollama_keeps_the_fallback_for_models_without_levels(monkeypatch):
+def test_models_without_levels_may_answer_from_thinking(monkeypatch):
     srv, base = _start_fake_ollama([
         [{"message": {"content": "", "thinking": "Routed answer."}, "done": True, "done_reason": "stop"}],
     ])
     model = "hf.co/RootMonsteR/Qwen3-14B-Abliterated-GGUF:Q5_K_M"
-    _settings(monkeypatch, architect_model=f"ollama:{model}", ollama_base_url=base)
-    lines = asyncio.run(_collect(_plain_ollama_answer([{"role": "user", "content": "hi"}], model, base)))
-    srv.shutdown()
-    assert any("Routed answer." in ln for ln in lines)
-
-
-def test_run_local_tool_loop_fail_soft_round_one(monkeypatch):
-    from services.offline.offline_client import OfflineModelError
-
-    _settings(
-        monkeypatch,
-        architect_model="ollama:qwen3.8:27b",
-        ollama_model="qwen3.8:27b",
-        ollama_base_url="http://127.0.0.1:9",
-        ollama_num_ctx="16384",
-    )
+    _settings(monkeypatch, architect_model=f"ollama:{model}", ollama_model=model,
+              ollama_base_url=base)
     monkeypatch.setattr("services.repo_tools.session_repo", lambda _sid: None)
     monkeypatch.setattr("services.local_exec.local_helper_ready", lambda: False)
+    events = _events("ask")
+    srv.shutdown()
+    assert "Routed answer." in _text(events)
 
-    state = {"n": 0}
 
-    def _booming_chunks(payload, base_url, timeout=180):
-        state["n"] += 1
-        if state["n"] == 1:
-            raise OfflineModelError("simulated round-1 failure")
-        yield ns(
-            choices=[ns(
-                finish_reason="stop",
-                delta=ns(content="x", tool_calls=None, reasoning_content=None),
-            )]
-        )
+def test_first_round_error_retries_with_tools(monkeypatch):
+    from services.offline.offline_client import OfflineModelError
 
-    monkeypatch.setattr(ot, "ollama_stream_chunks", _booming_chunks)
+    sent = _script_rounds(
+        monkeypatch, OfflineModelError("simulated round-1 failure"), _tool_chunk(content="x"))
+    events = _events("ask")
+    assert "x" in _text(events)
+    assert len(sent) == 2 and sent[1]["tools"]
+    assert sent[1]["messages"][-1]["content"].startswith("[The last reply failed: simulated")
 
-    async def _fake_plain(messages, model, base_url):
-        yield 'data: {"type": "token", "content": "fallback"}\n\n'
 
-    monkeypatch.setattr(ot, "_plain_ollama_answer", _fake_plain)
+def test_second_first_round_error_is_raised(monkeypatch):
+    from services.offline.offline_client import OfflineModelError
 
-    lines = asyncio.run(_collect(run_local_tool_loop(
-        mode="ask",
-        messages=[{"role": "user", "content": "hi"}],
-        session_files=[],
-        session_id="s1",
-        user_id="u1",
-    )))
-    assert any("fallback" in ln for ln in lines)
-    assert any("Tools were not available" in ln for ln in lines)
+    sent = _script_rounds(monkeypatch, OfflineModelError("one"), OfflineModelError("two"))
+    with pytest.raises(OfflineModelError, match="two"):
+        _events("edit")
+    assert len(sent) == 2
 
 
 def test_api_pull_only_in_settings_router():
@@ -1076,3 +1026,71 @@ def test_apply_without_a_live_connection_writes_nothing(chat, monkeypatch):
     events = _events("edit", session_id=chat.sid, session_files=_files(chat))
     assert not any(e["type"] == "change_approval_needed" for e in events)
     assert chat.text() == PAGE
+
+
+def test_captured_length_cut_tool_call_is_retried(monkeypatch):
+    """Raw /api/chat lines from qwen2.5-coder:7b with num_predict=80, mid write_file."""
+    from contextlib import contextmanager
+
+    captured = (Path(__file__).parent / "data" / "ollama_length_cut_tool_call.jsonl").read_bytes()
+    replies = [captured, b'{"message":{"content":"ok"},"done":true,"done_reason":"stop"}\n']
+    sent = []
+
+    class _Body(httpx.SyncByteStream):
+        def __init__(self, data):
+            self.data = data
+
+        def __iter__(self):
+            yield self.data
+
+    @contextmanager
+    def _fake(method, url, **kw):
+        sent.append(kw["json"])
+        yield httpx.Response(200, stream=_Body(replies[len(sent) - 1]),
+                             request=httpx.Request(method, url))
+
+    _script_rounds(monkeypatch)
+    monkeypatch.setattr(ot, "ollama_stream_chunks", ollama_stream_chunks)
+    monkeypatch.setattr(ot.httpx, "stream", _fake)
+    events = _events("edit")
+    assert not any(e["type"] == "smart_result" for e in events)
+    assert len(sent) == 2
+    assert sent[1]["messages"][-1]["content"] == ot._CUT_REPLY_NOTE
+
+
+@pytest.mark.parametrize("name,args", [
+    ("write_file", {"path": "n.py", "content": "def a():"}),
+    ("write_new_file", {"filename": "n.py", "content": "def a():"}),
+])
+def test_write_call_in_a_length_cut_reply_is_not_recorded(monkeypatch, name, args):
+    # Synthetic: a parser that still returns the call, with shortened content.
+    cut = _tool_chunk((name, args))
+    cut.done_reason = "length"
+    sent = _script_rounds(monkeypatch, cut, _tool_chunk(content="ok"))
+    events = _events("edit")
+    assert not any(e["type"] == "smart_result" for e in events)
+    assert sent[1]["messages"][-1]["content"] == ot._CUT_WRITE_NOTE
+
+
+def test_context_guard_trims_by_the_measured_count_before_dropping_tools(monkeypatch):
+    def _call(term, prompt_eval):
+        chunk = _tool_chunk(("request_search", {"terms": [term]}))
+        chunk.prompt_eval_count = prompt_eval
+        return chunk
+
+    # 32768 context: the guard is 24576 tokens; 60k characters is under the estimate.
+    sent = _script_rounds(
+        monkeypatch, _call("a", 100), _call("b", 30000), _call("c", 30000),
+        _tool_chunk(content="answer"))
+    results = iter(["r" * 60000, "small", "small"])
+    monkeypatch.setattr("services.grok_ask_plan_native._dispatch_context_request",
+                        lambda *a, **k: next(results))
+    assert "answer" in _text(_events("ask"))
+
+    def _size(payload):
+        return sum(len(m.get("content") or "") for m in payload["messages"])
+
+    assert _size(sent[1]) > 60000
+    assert _size(sent[2]) < _size(sent[1]) and sent[2]["tools"]
+    assert "tools" not in sent[3]
+    assert "almost out of room" in sent[3]["messages"][-1]["content"]

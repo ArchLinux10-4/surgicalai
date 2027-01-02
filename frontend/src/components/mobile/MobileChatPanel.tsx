@@ -31,6 +31,7 @@ import {
   MODE_META,
   degradeModeForOffline,
   isOfflineSettings,
+  isLargeLocalModel,
   readChatMode,
   readWebResearch,
   webResearchAvailableFor,
@@ -798,8 +799,15 @@ export function MobileChatPanel() {
   const setAwsApproval = useAppStore(s => s.setAwsApproval)
 
   const offline = isOfflineSettings(settings)
-  const availableModes: ChatMode[] = offline ? ['edit', 'ask'] : CHAT_MODES
-  const effectiveMode = degradeModeForOffline(chatMode, offline)
+  const availableModels = useAppStore(s => s.availableModels)
+  const refreshModels = useAppStore(s => s.refreshModels)
+  // The mobile shell has no model picker, so load the list that says which local
+  // models can plan.
+  useEffect(() => { if (offline) refreshModels() }, [offline, settings?.architect_model])
+  const localPlan = isLargeLocalModel(settings, availableModels)
+  const availableModes: ChatMode[] = !offline ? CHAT_MODES
+    : localPlan ? ['edit', 'ask', 'plan'] : ['edit', 'ask']
+  const effectiveMode: ChatMode = degradeModeForOffline(chatMode, offline, localPlan)
   // Clarifying-question card: live SSE event first, else derived from the last
   // saved message (reload). Plan questions show in Plan mode; Edit and Build
   // questions show in any mode because the answer resumes what asked.
@@ -1087,7 +1095,9 @@ export function MobileChatPanel() {
     }
 
     const _rawMode = readChatMode()
-    const _sendMode = degradeModeForOffline(_rawMode, isOfflineSettings(settings))
+    const _sendMode: ChatMode = degradeModeForOffline(
+      _rawMode, isOfflineSettings(settings),
+      isLargeLocalModel(settings, useAppStore.getState().availableModels))
     const _isQaRetry = /^\s*QA failed for\b/i.test(text)
     const _answerTo = answerToRef.current
     answerToRef.current = undefined
