@@ -1,6 +1,7 @@
 """Offline multi-turn history builder + Ask vs Edit routing."""
 from __future__ import annotations
 
+import pytest
 import asyncio
 import sys
 from pathlib import Path
@@ -75,6 +76,7 @@ def test_build_offline_messages_strips_think_from_assistant_history():
     assert open_t not in assistant["content"]
 
 
+@pytest.mark.ollama_down
 def test_ask_with_edit_wording_skips_rewrite_path(monkeypatch):
     calls = {"edit": 0, "loop": 0, "chat": 0, "loop_mode": None}
 
@@ -116,6 +118,7 @@ def test_ask_with_edit_wording_skips_rewrite_path(monkeypatch):
     assert calls == {"edit": 0, "loop": 1, "chat": 0, "loop_mode": "ask"}
 
 
+@pytest.mark.ollama_down
 def test_edit_mode_still_rewrites_on_fix_cues(monkeypatch):
     calls = {"edit": 0, "loop": 0}
 

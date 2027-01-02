@@ -179,6 +179,7 @@ def test_ollama_pull_duplicate_409(monkeypatch):
         settings_router._PULLS.discard("qwen2.5-coder:7b")
 
 
+@pytest.mark.ollama_down
 def test_ollama_pull_relay_and_error_line(monkeypatch):
     monkeypatch.setattr(settings_router, "USE_POSTGRES", False)
     settings_router._PULLS.clear()

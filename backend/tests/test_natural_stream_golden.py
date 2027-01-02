@@ -45,10 +45,11 @@ def _shape(events):
 def _assert_golden(name: str, events):
     path = _GOLDEN / f"natural_stream_{name}.json"
     shape = _shape(events)
-    if _UPDATE or not path.is_file():
+    if _UPDATE:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(shape, indent=1) + "\n")
         return
+    assert path.is_file(), f"missing golden {path.name}; set UPDATE_GOLDEN=1 to create it"
     assert shape == json.loads(path.read_text()), (
         f"golden mismatch for {name}; set UPDATE_GOLDEN=1 to refresh"
     )

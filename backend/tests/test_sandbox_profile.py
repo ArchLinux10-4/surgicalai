@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+import isolation
+
 from services.offline import offline_sandbox
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is macOS only")
@@ -44,7 +46,8 @@ def test_self_test_passes_here(sp):
 
 
 def test_writes_stay_in_the_project(sp, project):
-    escape = Path.home() / f".sai-sandbox-test-{os.getpid()}"
+    # The real home: the test HOME is a temp folder, which the sandbox may write.
+    escape = Path(isolation.REAL_HOME) / f".sai-sandbox-test-{os.getpid()}"
     done = _run(sp, project, f"echo a > in; echo b > '{escape}'")
     assert (project / "in").exists()
     assert not escape.exists()

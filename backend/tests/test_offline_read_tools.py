@@ -46,6 +46,7 @@ def test_only_reading_tools_are_offered_and_files_stay_in_the_prompt(monkeypatch
         assert word not in system
 
 
+@pytest.mark.ollama_down
 @pytest.mark.parametrize("model", _SMALL)
 def test_edit_requests_keep_the_rewrite_path_and_questions_use_the_loop(monkeypatch, model):
     seen = []

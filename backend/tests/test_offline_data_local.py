@@ -133,6 +133,7 @@ def _memory():
 
 # ── Compaction ────────────────────────────────────────────────────────────
 
+@pytest.mark.ollama_down
 def test_offline_compaction_uses_only_the_local_model(temp_db, cloud, monkeypatch):
     _offline()
     calls = _local_model(monkeypatch, "local summary")
@@ -143,6 +144,7 @@ def test_offline_compaction_uses_only_the_local_model(temp_db, cloud, monkeypatc
     assert cloud == []
 
 
+@pytest.mark.ollama_down
 def test_offline_compaction_saves_nothing_when_the_stream_breaks(temp_db, cloud, monkeypatch):
     _offline()
     _local_model(monkeypatch, "half a summ", finished=False)
@@ -153,6 +155,7 @@ def test_offline_compaction_saves_nothing_when_the_stream_breaks(temp_db, cloud,
     assert cloud == []
 
 
+@pytest.mark.ollama_down
 def test_offline_compaction_takes_one_batch_of_a_long_history(temp_db, cloud, monkeypatch):
     _offline()
     calls = _local_model(monkeypatch, "batch summary")
@@ -167,6 +170,7 @@ def test_offline_compaction_takes_one_batch_of_a_long_history(temp_db, cloud, mo
     assert cloud == []
 
 
+@pytest.mark.ollama_down
 def test_offline_summary_over_the_local_limit_is_kept_whole(temp_db, cloud, monkeypatch):
     _offline()
     calls = _local_model(monkeypatch, "new chunk", "junk")
@@ -201,6 +205,7 @@ def test_online_compaction_still_calls_the_same_cloud_model(
 
 # ── Memory ────────────────────────────────────────────────────────────────
 
+@pytest.mark.ollama_down
 def test_offline_extraction_writes_only_offline_memory(temp_db, cloud, monkeypatch):
     calls = _local_model(monkeypatch, "Sure:\n- likes tabs\nHope that helps")
     asyncio.run(user_memory._extract_and_save(USER, "s", "hi", "there", local=True))
@@ -209,6 +214,7 @@ def test_offline_extraction_writes_only_offline_memory(temp_db, cloud, monkeypat
     assert cloud == []
 
 
+@pytest.mark.ollama_down
 def test_offline_extraction_saves_nothing_when_the_stream_breaks(temp_db, cloud, monkeypatch):
     _local_model(monkeypatch, "- half a fac", finished=False)
     asyncio.run(user_memory._extract_and_save(USER, "s", "hi", "there", local=True))
