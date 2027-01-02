@@ -61,6 +61,9 @@ export interface AvailableModel {
   cost?: number
   provider?: string
   installed?: boolean
+  /** Local models only: it has tools, so it can draft and build plans. */
+  tools?: boolean
+  large?: boolean
   effort_levels?: string[]
   effort_default?: string | null
   effort_vendor_default?: string | null

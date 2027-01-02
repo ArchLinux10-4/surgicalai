@@ -1,5 +1,5 @@
 import { refreshInBackground } from '../lib/folderFiles'
-import { allowCloudRun, isOfflineSettings } from '../lib/offlineMode'
+import { allowCloudRun, degradeModeForOffline, isLargeLocalModel, isOfflineSettings } from '../lib/offlineMode'
 import React, { useState, useRef, useEffect, useCallback, useMemo, Component } from 'react'
 import { useAppStore, type BrowserShot, type PickedElementRef, type LiveEditCardState } from '../stores/appStore'
 import { api, type SteerStream } from '../api/client'
@@ -1214,13 +1214,13 @@ export function ChatPanel() {
   }
 
   // Same rule as backend _should_use_ollama: an ollama: model, or
-  // ollama_enabled (even when a cloud key is also saved). Plan and Agent
-  // stay hidden in that case because the backend sends the turn to Ollama.
+  // ollama_enabled (even when a cloud key is also saved). The backend then sends
+  // the turn to Ollama: Agent is hidden, and Plan shows only for a large model.
   const isOffline = isOfflineSettings(settings)
-  const availableModes: ChatMode[] = isOffline ? ['edit', 'ask'] : CHAT_MODES
-  const effectiveMode: ChatMode = isOffline
-    ? (chatMode === 'agent' ? 'edit' : chatMode === 'plan' ? 'ask' : chatMode)
-    : chatMode
+  const localPlan = isLargeLocalModel(settings, availableModels)
+  const availableModes: ChatMode[] = !isOffline ? CHAT_MODES
+    : localPlan ? ['edit', 'ask', 'plan'] : ['edit', 'ask']
+  const effectiveMode: ChatMode = degradeModeForOffline(chatMode, isOffline, localPlan)
   const currentModelProvider = availableModels.find(m => m.id === settings?.architect_model)?.provider
   // Agent mode (multi-agent task pipeline) is Claude-only today (backend gate:
   // `_is_claude = _arch_model.startswith("claude-")` in chat.py). Unlike
@@ -1307,6 +1307,8 @@ export function ChatPanel() {
   // stale closure and without widening its dependency array.
   const isOfflineRef = useRef(isOffline)
   isOfflineRef.current = isOffline
+  const localPlanRef = useRef(localPlan)
+  localPlanRef.current = localPlan
   // Same stale-closure guard as isOfflineRef — doStream is a useCallback that
   // doesn't list these in its deps, so read the live value via ref, not the
   // closure, exactly like _sendMode above does for isOfflineRef.
@@ -1994,12 +1996,10 @@ export function ChatPanel() {
     const planUpdate: { current: PlanUpdateNote | null } = { current: null }
 
     // Resolve the outgoing mode fresh from storage, then degrade to the
-    // offline set (Edit/Ask) when on a local model so Qwen is never asked to
-    // Plan/Agent. Backend applies the same guard structurally as a backstop.
+    // offline set so a local model is never asked to run Agent, and a small one
+    // never to Plan. Backend applies the same guard structurally as a backstop.
     const _rawMode = readChatMode()
-    const _sendMode: ChatMode = isOfflineRef.current
-      ? (_rawMode === 'agent' ? 'edit' : _rawMode === 'plan' ? 'ask' : _rawMode)
-      : _rawMode
+    const _sendMode: ChatMode = degradeModeForOffline(_rawMode, isOfflineRef.current, localPlanRef.current)
 
     // "Research before editing" only applies (and is only ever shown) for
     // Edit/Agent mode on Claude — see webResearchAvailable. Read fresh here
@@ -3885,7 +3885,7 @@ export function ChatPanel() {
                       {isOffline && (
                         <>
                           <div className="mt-1 pt-1 border-t border-border/50">
-                            {(['plan', 'agent'] as ChatMode[]).map(m => {
+                            {(['plan', 'agent'] as ChatMode[]).filter(m => !availableModes.includes(m)).map(m => {
                               const meta = MODE_META[m]
                               const I = meta.icon
                               return (
@@ -3908,7 +3908,9 @@ export function ChatPanel() {
                             })}
                           </div>
                           <div className="px-2.5 pt-1.5 pb-1 text-[10px] text-faint leading-snug">
-                            Plan &amp; Agent need a cloud model. Add an API key in Settings to enable them.
+                            {localPlan
+                              ? 'Agent needs a cloud model. Add an API key in Settings to enable it.'
+                              : 'Plan & Agent need a cloud model. Add an API key in Settings to enable them.'}
                           </div>
                         </>
                       )}

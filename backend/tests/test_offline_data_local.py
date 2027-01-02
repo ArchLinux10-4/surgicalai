@@ -72,7 +72,7 @@ def cloud(monkeypatch):
     return record
 
 
-def _local_model(monkeypatch, *replies, finished=True):
+def _local_model(monkeypatch, *replies, finished=True, truncated=False):
     """Fake Ollama stream. ``finished=False`` ends without the done chunk."""
     calls: list = []
     queue = list(replies)
@@ -81,7 +81,7 @@ def _local_model(monkeypatch, *replies, finished=True):
         calls.append(messages)
         yield queue.pop(0) if queue else "- local fact"
         if finished:
-            kwargs["status"]["truncated"] = False
+            kwargs["status"]["truncated"] = truncated
 
     monkeypatch.setattr(offline_compaction, "ollama_chat_stream", _stream)
     return calls
@@ -153,6 +153,23 @@ def test_offline_compaction_saves_nothing_when_the_stream_breaks(temp_db, cloud,
     assert asyncio.run(chat_router._compact_session(sid, USER)) == ("", 0)
     assert _state(sid) == ("", 0)
     assert cloud == []
+
+
+@pytest.mark.ollama_down
+def test_offline_compaction_keeps_a_finished_truncated_summary(temp_db, cloud, monkeypatch):
+    _offline()
+    _local_model(monkeypatch, "cut but useful", truncated=True)
+    sid = _session()
+    _add_messages(sid, 16)
+    assert asyncio.run(chat_router._compact_session(sid, USER)) == ("cut but useful", 4)
+    assert cloud == []
+
+
+@pytest.mark.ollama_down
+def test_offline_extraction_drops_a_truncated_reply(temp_db, cloud, monkeypatch):
+    _local_model(monkeypatch, "- half a fac", truncated=True)
+    asyncio.run(user_memory._extract_and_save(USER, "s", "hi", "there", local=True))
+    assert _memory() is None
 
 
 @pytest.mark.ollama_down

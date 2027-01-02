@@ -2080,8 +2080,8 @@ function OfflineModeHelp() {
           offline mode when you start another chat. The app does not check Anthropic credits.
         </p>
         <p>
-          <span className="text-ink">What can still go out:</span> Build and Resume use a cloud model, after you
-          confirm. Continuing an offline chat on a cloud model sends its history and summaries. Turn off any cloud run
+          <span className="text-ink">What can still go out:</span> Resume, and Build with a small local model, use a
+          cloud model after you confirm. The large models below Build on this Mac. Continuing an offline chat on a cloud model sends its history and summaries. Turn off any cloud run
           already in progress yourself; switching offline on does not stop it. A save that fails can send that
           file&apos;s code to Claude. Features you open that use an online service, such as GitHub, still do. While
           offline mode is on, the Mac app checks for updates only when you choose Help, Check for Updates.

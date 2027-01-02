@@ -576,7 +576,7 @@ async def _compact_session(session_id: str, user_id: str) -> tuple[str, int]:
             set_usage_context(session_id, user_id, purpose="compaction")
             if offline:
                 new_chunk_summary = await summarize_locally(
-                    compact_prompt, turns_text, SUMMARY_MAX_TOKENS)
+                    compact_prompt, turns_text, SUMMARY_MAX_TOKENS, keep_truncated=True)
                 used_model = resolve_offline_model()
             elif anthropic_key:
                 from anthropic import AsyncAnthropic as _AsyncAnthropic
@@ -1255,6 +1255,9 @@ def _preserve_plans_and_stop_build(conn, session_id: str) -> None:
         latest = latest_plan_run(session_id)
         if latest and is_active(latest["run_id"]):
             request_stop(latest["run_id"])
+        if latest:
+            from services.offline.offline_plan_build import request_local_stop
+            request_local_stop(latest["run_id"])
     except Exception:
         pass
     row = conn.execute(
@@ -1643,6 +1646,7 @@ async def implement_plan(body: dict, request: Request):
     """
     from fastapi.responses import StreamingResponse
     from services.pipeline import run_natural_pipeline_stream
+    from services.plan_step_events import plan_step_result_events
     from services.plan_artifact import (
         latest_plan_run,
         forced_edit_plan_from_run,
@@ -1689,6 +1693,10 @@ async def implement_plan(body: dict, request: Request):
     run_id = latest["run_id"]
     _after = int((body or {}).get("after") or 0)
     from services.build_supervisor import build_continuation_enabled, is_active, start_build, tail
+    # A local run is not in the supervisor; without this it looks orphaned below.
+    from services.offline.offline_plan_build import is_local_run_active
+    if is_local_run_active(run_id):
+        raise HTTPException(status_code=409, detail="Plan build already running")
     if latest["phase"] == "implementing":
         if build_continuation_enabled() and is_active(run_id):
             async def stream_build_reattach():
@@ -1767,63 +1775,30 @@ async def implement_plan(body: dict, request: Request):
     session_files = _loaded_impl["session_files"]
     project_memory = _loaded_impl["project_memory"]
 
-    def _diff_line_counts(diff: str) -> tuple[int, int]:
-        added = removed = 0
-        for line in (diff or "").splitlines():
-            if line.startswith("+++") or line.startswith("---") or line.startswith("@@"):
-                continue
-            if line.startswith("+"):
-                added += 1
-            elif line.startswith("-"):
-                removed += 1
-        return added, removed
-
-    def _plan_step_result_events(parsed: dict) -> list[dict]:
-        events = []
-        changes_by_file = parsed.get("changes_by_file") if isinstance(parsed, dict) else None
-        if isinstance(changes_by_file, dict):
-            for filename, fd in changes_by_file.items():
-                changes = []
-                name = filename
-                if isinstance(fd, dict):
-                    name = fd.get("filename") or filename
-                    changes = fd.get("changes") or []
-                elif isinstance(fd, list):
-                    changes = fd
-                for change in changes:
-                    if not isinstance(change, dict):
-                        continue
-                    symbol = change.get("symbol")
-                    if isinstance(symbol, dict):
-                        symbol = symbol.get("name") or symbol.get("full_path") or ""
-                    diff = str(change.get("diff") or "")
-                    added, removed = _diff_line_counts(diff)
-                    if not diff:
-                        added = len(str(change.get("new_code") or "").splitlines())
-                        removed = len(str(change.get("original_code") or "").splitlines())
-                    events.append({
-                        "type": "plan_step_result",
-                        "run_id": run_id,
-                        "filename": name,
-                        "symbol": str(symbol or ""),
-                        "added": added,
-                        "removed": removed,
-                        "diff": diff[:8000],
-                    })
-        for created in (parsed.get("new_files") or []) if isinstance(parsed, dict) else []:
-            if not isinstance(created, dict):
-                continue
-            filename = str(created.get("filename") or "")
-            events.append({
-                "type": "plan_step_result",
-                "run_id": run_id,
-                "filename": filename,
-                "symbol": filename,
-                "added": len(str(created.get("content") or "").splitlines()),
-                "removed": 0,
-                "diff": "",
-            })
-        return events
+    # A large local model builds here. The cloud Build below is not involved.
+    from services.pipeline import _should_use_ollama
+    if _should_use_ollama(get_setting("architect_model", ""), current_user_id):
+        from services.offline.offline_client import resolve_offline_model
+        from services.offline.ollama_models import tools_supported
+        if tools_supported(resolve_offline_model()):
+            from services.offline.offline_plan_build import start_local_build
+            local_stream = start_local_build(
+                session_id=session_id, run_id=run_id, user_id=current_user_id,
+                plan_steps=plan_steps, session_files=session_files,
+                conversation_history=conversation_history,
+                session_summary=session_summary, project_memory=project_memory, dlog=_dlog,
+            )
+            if local_stream is None:
+                raise HTTPException(status_code=409, detail="Plan build already running")
+            return StreamingResponse(
+                local_stream,
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "Connection": "keep-alive",
+                    "X-Accel-Buffering": "no",
+                },
+            )
 
     user_request = plan_build_user_request(session_id, plan_steps)
 
@@ -1965,7 +1940,7 @@ async def implement_plan(body: dict, request: Request):
                     "tasks": [serialize_plan_task(t) for t in updated],
                 }) + "\n\n"
             else:
-                for _step_ev in _plan_step_result_events(parsed):
+                for _step_ev in plan_step_result_events(parsed, run_id):
                     yield "data: " + _json.dumps(_step_ev) + "\n\n"
                 if error_message and recovered_from_checkpoint:
                     coverage = coverage_after_crash(
@@ -2068,6 +2043,13 @@ async def build_events(run_id: str, request: Request, after: int = 0):
 @router.post("/builds/{run_id}/stop")
 async def build_stop(run_id: str, request: Request):
     from services.build_supervisor import get_run, request_stop
+    from services.offline.offline_plan_build import local_run_session, request_local_stop
+
+    local_session = local_run_session(run_id)
+    if local_session:
+        require_session_access_from_request(local_session, request)
+        request_local_stop(run_id)
+        return {"ok": True, "run_id": run_id}
 
     run = get_run(run_id)
     if not run or run.done:
@@ -2103,8 +2085,11 @@ async def smart_stream(req: dict, request: Request):
             from services.plan_artifact import latest_plan_run, message_requests_plan_build
             from services.build_supervisor import is_active
             _latest = latest_plan_run(session_id)
-            _busy = bool(_latest and is_active(_latest["run_id"]))
-            _is_build_msg = message_requests_plan_build(message)
+            from services.offline.offline_plan_build import is_local_run_active
+            _local = bool(_latest and is_local_run_active(_latest["run_id"]))
+            _busy = _local or bool(_latest and is_active(_latest["run_id"]))
+            # A cloud Build message reattaches; a local run cannot be joined.
+            _is_build_msg = not _local and message_requests_plan_build(message)
         except Exception:
             _busy, _is_build_msg = False, True
         if _busy and not _is_build_msg:
@@ -2321,17 +2306,16 @@ async def smart_stream(req: dict, request: Request):
             # to it here would make Python treat it as a generator-local and throw
             # UnboundLocalError at that earlier read.
             _eff_mode = mode
-            # Offline (Ollama/Qwen) degrade: Plan is hidden from the offline UI
-            # because a 7B local model produces weak multi-step plans that set a
-            # "now execute" expectation Agent can't honour offline. If a stale
-            # client still sends mode="plan" offline, degrade it to Ask (plain
-            # Q&A) rather than surface a capability we don't offer offline. Both
-            # are text-only — zero edit risk either way. Cloud path untouched.
+            # Offline degrade: only the large local models (with tools) draft
+            # plans. A small one writes weak multi-step plans, so a stale client
+            # sending mode="plan" gets Ask. Both are text-only. Cloud path untouched.
             if _eff_mode == "plan":
                 from database import get_setting as _gs_mode
                 from services.pipeline import _should_use_ollama as _use_offline_check
+                from services.offline.offline_client import resolve_offline_model
+                from services.offline.ollama_models import tools_supported
                 if _use_offline_check(_gs_mode("architect_model", "gpt-4.1"),
-                                      current_user_id):
+                                      current_user_id) and not tools_supported(resolve_offline_model()):
                     _dlog("sse_mode_offline_plan_to_ask", session_id=session_id,
                           user_id=current_user_id)
                     _eff_mode = "ask"
@@ -3077,6 +3061,37 @@ async def smart_stream(req: dict, request: Request):
                             "phase": "implementing",
                             "tasks": [serialize_plan_task(t) for t in _activated],
                         }) + "\n\n"
+            # A typed Build offline is answered here; the offline stream knows
+            # nothing about saved plans.
+            if _pipeline is not run_natural_pipeline_stream and mode in ("edit", "agent"):
+                from services.plan_artifact import message_requests_plan_build, build_saved_plan
+                _typed = (build_saved_plan(session_id)
+                          if message_requests_plan_build(message) else None)
+                if _typed:
+                    from services.offline.offline_client import resolve_offline_model
+                    from services.offline.ollama_models import tools_supported
+                    from services.offline import offline_plan_build
+                    if tools_supported(resolve_offline_model()):
+                        _local = offline_plan_build.start_local_build(
+                            session_id=session_id, run_id=_typed["run_id"],
+                            user_id=current_user_id, plan_steps=_typed["steps"],
+                            session_files=_pipe_kwargs["session_files"],
+                            conversation_history=_pipe_kwargs["conversation_history"],
+                            session_summary=_pipe_kwargs["session_summary"],
+                            project_memory=_pipe_kwargs["project_memory"], dlog=_dlog,
+                        )
+                        if _local is None:
+                            yield "data: " + _json.dumps({
+                                "type": "error",
+                                "content": "A Build is already running in this session.",
+                            }) + "\n\n"
+                            yield 'data: {"type":"done"}\n\n'
+                            return
+                        # The run saves its own reply.
+                        async for chunk in _local:
+                            yield chunk
+                        return
+                    _pipeline, _pipe_kwargs = offline_plan_build.local_build_unavailable, {}
             _handoff = None
             _edit_pq = None  # questions the Edit turn asked instead of editing
             async for chunk in _with_heartbeat(_pipeline(**_pipe_kwargs)):

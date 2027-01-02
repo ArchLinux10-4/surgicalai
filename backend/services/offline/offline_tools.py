@@ -50,6 +50,7 @@ from services.offline.offline_client import (
     OfflineModelError,
     effective_num_ctx,
     get_offline_config,
+    message_chars,
     is_thinking,
     request_timeout_s,
     offline_think_level,
@@ -75,6 +76,16 @@ NO_ANSWER_TEXT = (
 )
 MAX_NEW_FILES = 10
 CTX_GUARD = 0.75
+# Where a trim aims, as a share of the context, once the guard has been crossed.
+CTX_TRIM_TARGET = 0.6
+_CUT_WRITE_NOTE = (
+    "Not recorded: the reply hit the length limit, so this call may be incomplete. "
+    "Use edit_file with a small change, or a smaller write_file."
+)
+_CUT_REPLY_NOTE = (
+    "Your last reply hit the length limit and was cut off. If you were writing or editing "
+    "a file, use edit_file with a small change, or a smaller write_file. Otherwise finish briefly."
+)
 # Same call with the same arguments this many times ends tool use for the turn.
 MAX_SAME_CALL = 3
 
@@ -353,6 +364,13 @@ def local_tool_instructions(
         lines = [
             "You are in offline local mode with a small set of tools. Call one tool at a time.",
             "Read before you answer about code you have not seen.",
+        ]
+    elif m == "plan":
+        lines = [
+            "You are in offline Plan mode: you are drafting a plan. Call one tool at a time.",
+            "Use the reading tools to check the code before you plan changes to it.",
+            "Do not edit or create files. End your reply with the implementation_plan fence, "
+            "unless you are asking the plan questions you were allowed to ask.",
         ]
     else:
         lines = [
@@ -727,6 +745,33 @@ def _build_file_change(
     }
 
 
+_MAX_RISKS = 20
+
+
+def _proposal_risks(changes_by_file: dict, new_files: list) -> list[str]:
+    """Lint findings the proposals introduce, as ``filename:line: message``."""
+    from services.pipeline.qa import diff_introduced_errors
+    from services.repo_lints import _fmt_message, _lint_text
+
+    proposed = []
+    for name, entry in (changes_by_file or {}).items():
+        changes = (entry or {}).get("changes") or []
+        if changes:  # edits are cumulative: first original, last result
+            proposed.append((name, changes[0].get("original_code") or "",
+                             changes[-1].get("new_code") or ""))
+    proposed += [(f.get("filename") or "", "", f.get("content") or "") for f in new_files or []]
+
+    risks: list[str] = []
+    for name, before, after in proposed:
+        try:
+            found = diff_introduced_errors(
+                _lint_text(before, name) if before else [], _lint_text(after, name))
+        except Exception:  # a linter problem must not lose the proposal
+            continue
+        risks += [f"{name}:{e.get('line') or 0}: {_fmt_message(e)}" for e in found]
+    return risks[:_MAX_RISKS]
+
+
 def _resolve_existing_file(
     path: str,
     *,
@@ -780,6 +825,89 @@ def _resolve_existing_file(
     return rel, text, "", None
 
 
+def _indent_of(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _apply_reindented_edit(content: str, old_string: str, new_string: str) -> Optional[str]:
+    """Match whole lines that differ only by one consistent indentation shift.
+
+    ``new_string`` gets the same shift. Returns None unless there is exactly one
+    such place and the shift applies cleanly.
+    """
+    lines = content.split("\n")
+    old_ends_nl = old_string.endswith("\n")
+    old_lines = (old_string[:-1] if old_ends_nl else old_string).split("\n")
+    want = [line.strip(" \t") for line in old_lines]
+    if not any(want):
+        return None
+    size = len(old_lines)
+    # With a trailing newline the matched lines must be newline-terminated.
+    last = len(lines) - size - (1 if old_ends_nl else 0)
+    starts = [
+        i for i in range(last + 1)
+        if all(lines[i + j].strip(" \t") == want[j] for j in range(size))
+    ]
+    if len(starts) != 1:
+        return None
+    start = starts[0]
+
+    shifts = set()
+    for found, old in zip(lines[start:start + size], old_lines):
+        if not old.strip():
+            continue
+        have, gave = _indent_of(found), _indent_of(old)
+        if have.endswith(gave):
+            shifts.add((True, have[: len(have) - len(gave)]))
+        elif gave.endswith(have):
+            shifts.add((False, gave[: len(gave) - len(have)]))
+        else:
+            return None
+    if len(shifts) > 1:
+        # A zero shift reads as "add nothing" or "remove nothing": the same thing.
+        if {prefix for _, prefix in shifts} != {""}:
+            return None
+    add, prefix = next(iter(shifts))
+
+    new_ends_nl = new_string.endswith("\n")
+    new_lines = (new_string[:-1] if new_ends_nl else new_string).split("\n")
+    shifted = []
+    for line in new_lines:
+        if not line.strip() or not prefix:
+            shifted.append(line)
+            continue
+        if add:
+            line = prefix + line
+        elif line.startswith(prefix):
+            line = line[len(prefix):]
+        else:
+            return None
+        if len(set(_indent_of(line))) > 1:
+            return None  # tabs and spaces would mix
+        shifted.append(line)
+
+    head = "".join(line + "\n" for line in lines[:start])
+    matched = "\n".join(lines[start:start + size]) + ("\n" if old_ends_nl else "")
+    replacement = "\n".join(shifted) + ("\n" if new_ends_nl else "")
+    return head + replacement + content[len(head) + len(matched):]
+
+
+def _nearby_lines(content: str, old_string: str, *, around: int = 3) -> str:
+    """Numbered file lines around the first line of ``old_string`` that exists."""
+    lines = content.split("\n")
+    stripped = [line.strip() for line in lines]
+    for wanted in (line.strip() for line in old_string.split("\n")):
+        if len(wanted) < 3 or wanted not in stripped:
+            continue
+        at = stripped.index(wanted)
+        first = max(0, at - around)
+        excerpt = "\n".join(
+            f"{n + 1}| {lines[n][:200]}" for n in range(first, min(len(lines), at + around + 1))
+        )
+        return f"\nThe file reads, near there:\n{excerpt}"
+    return ""
+
+
 def _apply_unique_edit(
     content: str,
     old_string: str,
@@ -790,12 +918,21 @@ def _apply_unique_edit(
     """Return (new_content, error). Mirrors Qwen Code edit uniqueness rules."""
     if old_string == "":
         return None, "old_string must not be empty for edit_file (use write_file to create)."
+    # Models send LF. Match a CRLF file as LF and give it its endings back.
+    if "\r\n" in content and content.count("\r\n") == content.count("\n"):
+        lf = [text.replace("\r\n", "\n") for text in (content, old_string, new_string)]
+        updated, error = _apply_unique_edit(*lf, replace_all=replace_all)
+        return (None if updated is None else updated.replace("\n", "\r\n")), error
     count = content.count(old_string)
     if count == 0:
+        if not replace_all:
+            reindented = _apply_reindented_edit(content, old_string, new_string)
+            if reindented is not None:
+                return reindented, None
         return None, (
             "Failed to edit, 0 occurrences of old_string found. "
             "Re-read the file and call edit_file with the exact text."
-        )
+        ) + _nearby_lines(content, old_string)
     if not replace_all and count > 1:
         return None, (
             f"Failed to edit because old_string matches {count} locations. "
@@ -1122,39 +1259,6 @@ def _chat_sampling(model: str) -> dict:
     return {**sample, "num_predict": 16384 if thinking else 8192}
 
 
-async def _plain_ollama_answer(
-    messages: list,
-    model: str,
-    base_url: str,
-) -> AsyncIterator[str]:
-    sample = _chat_sampling(model)
-    payload = {
-        "model": model,
-        "messages": to_ollama_messages(protect_system_prompt(messages, effective_num_ctx(model))),
-        "stream": True,
-        "keep_alive": DEFAULT_KEEP_ALIVE,
-        **ollama_request_options(model, sample),
-    }
-    round_text = ""
-    thinking_text = ""
-    async for chunk in aiter_sync(ollama_stream_chunks(
-        payload, base_url, timeout=request_timeout_s(model),
-    )):
-        delta = chunk.choices[0].delta
-        rc = getattr(delta, "reasoning_content", None)
-        if rc:
-            thinking_text += rc
-        if getattr(delta, "content", None):
-            round_text += delta.content
-            yield _sse({"type": "token", "content": delta.content})
-    if not round_text.strip():
-        if _thinking_may_be_the_answer(model):
-            fallback = _answer_if_content_empty(round_text, thinking_text)
-            yield _sse({"type": "token", "content": fallback or "The local model returned no text."})
-        else:
-            yield _sse({"type": "token", "content": NO_ANSWER_TEXT})
-
-
 async def run_local_tool_loop(
     *,
     mode: str,
@@ -1326,8 +1430,10 @@ async def run_local_tool_loop(
     # Outside-folder names the user has approved, so write and edit accept them.
     approved_outside: set = {n for n in file_content_lookup if n.startswith(("~", "/"))}
     final_text = ""
-    fail_soft_used = False
     retry_used = False
+    length_retry_used = False
+    trim_reserve = 0
+    just_trimmed = False
     seen_calls: dict[str, int] = {}
     diagrams: list[str] = []
     screenshot_calls = 0
@@ -1364,7 +1470,9 @@ async def run_local_tool_loop(
             if tool_round > 0:
                 yield _sse({"type": "progress", "content": f"Continuing… round {tool_round + 1}"})
 
-            messages = protect_system_prompt(messages, num_ctx, reserve_chars=reserve_chars)
+            messages = protect_system_prompt(
+                messages, num_ctx, reserve_chars=max(reserve_chars, trim_reserve))
+            sent_chars = reserve_chars + sum(message_chars(m) for m in messages)
             sample = _chat_sampling(model)
             if tools_supported(model):
                 # A presence penalty pushes the model away from repeating exact
@@ -1413,16 +1521,7 @@ async def run_local_tool_loop(
                             yield _sse({"type": "progress", "content": format_tool_call_progress(tn)})
             except Exception as round_err:
                 _log("local_tool_round_error", turn=tool_round, error=str(round_err)[:200])
-                if tool_round == 0 and not fail_soft_used:
-                    fail_soft_used = True
-                    yield _sse({
-                        "type": "progress",
-                        "content": "Tools were not available for this reply; answering without tools.",
-                    })
-                    async for ev in _plain_ollama_answer(messages, model, base_url):
-                        yield ev
-                    return
-                if tool_round > 0 and not retry_used:
+                if not retry_used:
                     retry_used = True
                     # The note also changes the request: resending it unchanged can hang.
                     _prepend_note(messages, (
@@ -1441,7 +1540,16 @@ async def run_local_tool_loop(
                     break
                 raise
 
+            cut = getattr(last_chunk, "done_reason", None) == "length"
             if not acc.has_calls():
+                # A call cut off mid-way arrives as no call at all.
+                if cut and mode == "edit" and tools and not length_retry_used:
+                    length_retry_used = True
+                    _log("local_tool_length_retry", turn=tool_round)
+                    messages.append({"role": "assistant", "content": round_text})
+                    messages.append({"role": "user", "injected": True, "content": _CUT_REPLY_NOTE})
+                    tool_round += 1
+                    continue
                 if (
                     not text_nudged
                     and _tool_text_nudge(round_text, tool_name_set)
@@ -1494,6 +1602,9 @@ async def run_local_tool_loop(
             for c in _offered:
                 cid = c.get("id") or ""
                 name = c.get("name") or ""
+                if cut and (name in _OFFLINE_WRITE_TOOLS or name == TOOL_WRITE_NEW_FILE):
+                    results_by_id[cid] = _CUT_WRITE_NOTE
+                    continue
                 if name in _OFFLINE_WRITE_TOOLS:
                     args = _call_args(c)
                     if commands and mac_access and mode == "edit":
@@ -1830,13 +1941,20 @@ async def run_local_tool_loop(
                     "Answer with what you have."
                 ))
 
-            if prompt_eval and prompt_eval >= CTX_GUARD * num_ctx:
+            over = bool(prompt_eval and prompt_eval >= CTX_GUARD * num_ctx)
+            if over and tools and not just_trimmed:
+                # The character estimate missed this; budget by the measured ratio.
+                target = int(sent_chars / prompt_eval * num_ctx * CTX_TRIM_TARGET)
+                trim_reserve = int(num_ctx * 4 * 0.75) - target + reserve_chars
+                _log("local_tool_ctx_trim", turn=tool_round, prompt_eval_count=prompt_eval)
+            elif over:
                 tools = []
                 messages.append({
                     "role": "user",
                     "injected": True,
                     "content": "The conversation is almost out of room. Answer now with what you have read.",
                 })
+            just_trimmed = over and bool(tools)
 
         if mode == "edit" and (new_file_proposals or changes_by_file):
             n_changes = sum(
@@ -1859,7 +1977,7 @@ async def run_local_tool_loop(
                 "intent": intent,
                 "summary": summary,
                 "reasoning": "",
-                "risks": [],
+                "risks": _proposal_risks(changes_by_file, new_file_proposals),
                 "skipped_changes": [],
                 "changes_by_file": changes_by_file,
                 "new_files": new_file_proposals,

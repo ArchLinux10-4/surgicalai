@@ -50,9 +50,8 @@ def isolated_db(monkeypatch):
         shutil.rmtree(tmp_home, ignore_errors=True)
 
 
-def test_offline_edit_save_creates_snapshot_readable_history_and_undo(isolated_db, monkeypatch):
+def test_offline_rewrite_is_a_proposal_and_leaves_the_file_alone(isolated_db, monkeypatch):
     import asyncio
-    import inspect
 
     from services.offline import offline_pipeline as op
 
@@ -61,7 +60,6 @@ def test_offline_edit_save_creates_snapshot_readable_history_and_undo(isolated_d
     _seed_file(database, session_id, file_id, "app.py", "before")
 
     monkeypatch.setattr(op, "get_offline_config", lambda: {"model": "qwen3.8:27b", "base_url": "x"})
-    monkeypatch.setattr("services.repo_apply.maybe_auto_apply", lambda *a, **k: None)
 
     async def _stream(*a, **k):
         yield f"why\n{op.FILE_REWRITE_START}\nafter\n{op.FILE_REWRITE_END}"
@@ -70,39 +68,17 @@ def test_offline_edit_save_creates_snapshot_readable_history_and_undo(isolated_d
     target_file = {"id": file_id, "filename": "app.py", "content": "before"}
 
     async def _run_edit():
-        chunks = []
-        async for chunk in op._run_offline_edit(target_file, "rewrite the file", session_id, "u1"):
-            chunks.append(chunk)
-        return chunks
+        return [c async for c in op._run_offline_edit(
+            target_file, "rewrite the file", session_id, "u1")]
 
-    asyncio.run(_run_edit())
+    chunks = asyncio.run(_run_edit())
 
-    hist = session_files.search_file_version_history(session_id, "app.py", version="last")
-    assert hist["found"] is True
-    assert "before" in hist["content"] and "after" not in hist["content"]
-    with database.get_db_ctx() as conn:
-        row = conn.execute("SELECT content FROM session_files WHERE id = ?", (file_id,)).fetchone()
-    assert row["content"] == "after"
-
-    before_list = session_files.search_file_version_history(session_id, "app.py", view="list")["content"]
-    session_files.search_file_version_history(session_id, "app.py", query="before")
-    after_list = session_files.search_file_version_history(session_id, "app.py", view="list")["content"]
-    assert before_list == after_list
-
-    session_files.undo_session_file(session_id, file_id, request=fake_request())
+    assert any('"smart_result"' in c for c in chunks)
     with database.get_db_ctx() as conn:
         row = conn.execute("SELECT content FROM session_files WHERE id = ?", (file_id,)).fetchone()
     assert row["content"] == "before"
-
-    versions_before = session_files.search_file_version_history(session_id, "app.py", view="list")["content"]
-    monkeypatch.setattr(
-        "routers.session_files._update_session_file_impl", lambda *a, **k: {"ok": False},
-    )
-    fail_chunks = asyncio.run(_run_edit())
-    versions_after = session_files.search_file_version_history(session_id, "app.py", view="list")["content"]
-    assert versions_before == versions_after
-    assert not any("has been saved" in str(c) for c in fail_chunks)
-    assert any("Could not auto-save" in str(c) for c in fail_chunks)
+    assert "after" not in str(session_files.search_file_version_history(
+        session_id, "app.py", view="list"))
 
 
 def _seed_file(database, session_id, file_id, filename, content):

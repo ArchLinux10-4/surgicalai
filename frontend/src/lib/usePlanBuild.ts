@@ -7,7 +7,7 @@ import { canStartBuild } from './planBuildGate'
 import { BUILD_STOP_REQUESTED, buildCoverage } from './buildCoverage'
 import { continueNote, continueTarget } from './planContinueTarget'
 import { useAppStore } from '../stores/appStore'
-import { allowCloudRun } from './offlineMode'
+import { allowCloudRun, isLargeLocalModel } from './offlineMode'
 
 const buildControllers = new Map<string, AbortController>()
 const folderLookups = new Set<string>()
@@ -90,7 +90,9 @@ export function usePlanBuild(sessionId?: string | null) {
       return
     }
     if (!sid) return
-    if (!allowCloudRun(useAppStore.getState().settings, 'Build')) return
+    // A large local model builds on this machine, so there is nothing to confirm.
+    const { settings, availableModels } = useAppStore.getState()
+    if (!isLargeLocalModel(settings, availableModels) && !allowCloudRun(settings, 'Build')) return
     clearPlanBuildError(sid)
     const runId = gate.runId
     const turnStarted = Date.now()

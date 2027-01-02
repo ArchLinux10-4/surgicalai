@@ -11,6 +11,30 @@ export function isOfflineSettings(settings: {
   )
 }
 
+/** True when the model an offline turn uses has tools: it can draft and build plans. */
+export function isLargeLocalModel(
+  settings: { architect_model?: string; ollama_enabled?: boolean; ollama_model?: string } | null | undefined,
+  models: readonly { id: string; tools?: boolean }[],
+): boolean {
+  if (!settings || !isOfflineSettings(settings)) return false
+  // Same pick as backend `resolve_offline_model`.
+  const architect = settings.architect_model || ''
+  const picked = architect.startsWith('ollama:') && architect.length > 'ollama:'.length
+    ? architect
+    : `ollama:${settings.ollama_model || 'qwen2.5-coder:7b'}`
+  return models.some((m) => !!m.tools && m.id.toLowerCase() === picked.toLowerCase())
+}
+
+/** The mode a send actually uses. Offline has no Agent, and Plan needs a large model. */
+export function degradeModeForOffline<M extends 'edit' | 'ask' | 'plan' | 'agent'>(
+  mode: M, offline: boolean, canPlan = false,
+): M | 'edit' | 'ask' {
+  if (!offline) return mode
+  if (mode === 'agent') return 'edit'
+  if (mode === 'plan' && !canPlan) return 'ask'
+  return mode
+}
+
 /** Build and Resume run on a cloud model. Offline, say so before anything is sent. */
 export function allowCloudRun(
   settings: Parameters<typeof isOfflineSettings>[0],

@@ -331,6 +331,8 @@ def offline_model_choices(installed_names):
             "provider": "ollama",
             "cost": 0,
             "installed": ready,
+            "tools": entry.tools,
+            "large": entry.large,
         })
     from services.semantic_models import is_embed_name  # lazy: that module imports this one
 
@@ -349,6 +351,8 @@ def offline_model_choices(installed_names):
             "provider": "ollama",
             "cost": 0,
             "installed": True,
+            "tools": False,
+            "large": False,
         })
     return models
 

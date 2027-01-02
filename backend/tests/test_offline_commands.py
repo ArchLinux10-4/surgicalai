@@ -133,13 +133,11 @@ def test_who_gets_processes_and_git_writes(monkeypatch, model, mode, inbox, offe
     monkeypatch.setattr("services.process_cli.process_agent_tools_enabled", lambda: True)
     monkeypatch.setattr(offline_sandbox, "backend_problem", lambda: "")
 
-    async def plain(*_a, **_k):
-        yield ""
-
-    monkeypatch.setattr(offline_tools, "_plain_ollama_answer", plain)
-    _collect(offline_tools.run_local_tool_loop(
-        mode=mode, messages=[{"role": "user", "content": "run the tests"}], session_files=[],
-        session_id="s1", user_id="u1", client_inbox=asyncio.Queue() if inbox else None))
+    # Every round fails: one retry, then the error is raised.
+    with pytest.raises(RuntimeError, match="enough"):
+        _collect(offline_tools.run_local_tool_loop(
+            mode=mode, messages=[{"role": "user", "content": "run the tests"}], session_files=[],
+            session_id="s1", user_id="u1", client_inbox=asyncio.Queue() if inbox else None))
     assert ("run_process" in seen["tools"]) is offered
     assert ("add, commit" in seen["system"]) is offered
     assert ("waits for the user to approve it" in seen["system"]) is offered
